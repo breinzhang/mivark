@@ -1,0 +1,920 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::assets::AssetRegistry;
+use crate::error::{FileError, FileErrorCode, io_error};
+use crate::files::{self, PAGE_MAX_BYTES};
+use crate::paths::{PathRegistry, ensure_regular_file};
+use crate::types::{
+    AssetInfo, Eol, FileIdentity, FileKind, OpenResult, OverwritePolicy, PageResult, SaveResult,
+};
+use crate::watch::WatchService;
+
+pub struct AppState {
+    pub paths: PathRegistry,
+    pub assets: AssetRegistry,
+    pub watch: std::sync::OnceLock<Arc<WatchService>>,
+    /// Launch-time open requests (CLI args, macOS open-file events) buffered
+    /// until the webview is ready to pull them — the `mivark://open-paths`
+    /// event alone races the listener registration on a cold start
+    /// (user report 2026-11-03: double-clicked files never opened).
+    pub pending_open: Mutex<HashMap<String, Vec<String>>>,
+    /// Windows whose webview has mounted and drained the pending buffer once.
+    /// Dispatches to a ready window are delivered by event only and never
+    /// re-buffered, so a LATER window cannot re-open old paths (N3).
+    pub ready_windows: Mutex<HashSet<String>>,
+    /// Windows whose close the user has confirmed (unsaved-changes guard, R03).
+    pub close_confirmed: Mutex<HashSet<String>>,
+    pending_folders: Mutex<HashMap<String, String>>,
+    window_counter: AtomicU64,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            paths: PathRegistry::new(),
+            assets: AssetRegistry::new(),
+            watch: std::sync::OnceLock::new(),
+            pending_open: Mutex::new(HashMap::new()),
+            ready_windows: Mutex::new(HashSet::new()),
+            close_confirmed: Mutex::new(HashSet::new()),
+            pending_folders: Mutex::new(HashMap::new()),
+            window_counter: AtomicU64::new(1),
+        }
+    }
+
+    pub fn watcher(&self) -> Option<Arc<WatchService>> {
+        self.watch.get().cloned()
+    }
+
+    pub fn take_pending_for_window(&self, label: &str) -> Vec<String> {
+        // Same lock order as dispatch: do not allow an enqueue after a drain
+        // that marked the receiving window ready.
+        let mut ready = self.ready_windows.lock().expect("ready windows poisoned");
+        ready.insert(label.to_string());
+        self.pending_open
+            .lock()
+            .expect("pending open poisoned")
+            .remove(label)
+            .unwrap_or_default()
+    }
+
+    pub fn next_window_label(&self) -> String {
+        let n = self.window_counter.fetch_add(1, Ordering::Relaxed);
+        // The Tauri config already creates `main`; all additional windows
+        // must use a distinct label, including the very first one.
+        format!("main-{n}")
+    }
+}
+
+fn read_text_file(path: &Path, kind: FileKind) -> Result<OpenResult, FileError> {
+    // Stat FIRST so an oversized file is downgraded to paged without ever
+    // being fully read into memory (R08).
+    let size = std::fs::metadata(path)
+        .map_err(|e| io_error(&path.to_string_lossy(), &e))?
+        .len();
+    let token = files::current_token(path)?;
+    let identity = files::file_identity(path, kind, token.clone())?;
+
+    let inline_limit = match kind {
+        FileKind::Markdown => files::MARKDOWN_INLINE_MAX,
+        FileKind::Json => files::JSON_INLINE_MAX,
+        FileKind::Image => files::IMAGE_INLINE_MAX,
+    };
+    if size > inline_limit {
+        return Ok(OpenResult {
+            identity,
+            kind,
+            eol: None,
+            has_bom: None,
+            mixed_eol: None,
+            text: None,
+            paged: true,
+        });
+    }
+    let bytes = std::fs::read(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    let decoded = files::decode_text(&bytes)?;
+    Ok(OpenResult {
+        identity,
+        kind,
+        eol: Some(decoded.eol),
+        has_bom: Some(decoded.has_bom),
+        mixed_eol: Some(decoded.mixed_eol),
+        text: Some(decoded.text),
+        paged: false,
+    })
+}
+
+fn read_image_file(path: &Path) -> Result<OpenResult, FileError> {
+    ensure_regular_file(path)?;
+    let head = files::read_head(path, 16)?;
+    if head.is_empty() {
+        return Err(FileError::new(
+            FileErrorCode::UnsupportedType,
+            "空文件不是有效图片",
+            false,
+        ));
+    }
+    let mime = files::sniff_image_kind(&head).ok_or_else(|| {
+        FileError::new(
+            FileErrorCode::UnsupportedType,
+            "文件内容与图片格式不符(扩展名仅是提示)",
+            false,
+        )
+    })?;
+    let _ = mime; // strict MIME check happens again in register_asset
+    let bytes_meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    if bytes_meta.len() > files::IMAGE_INLINE_MAX {
+        return Err(FileError::new(
+            FileErrorCode::FileTooLarge,
+            format!("图片超过 50MiB 内嵌查看上限({} 字节)", bytes_meta.len()),
+            true,
+        ));
+    }
+    let token = files::current_token(path)?;
+    let identity = files::file_identity(path, FileKind::Image, token)?;
+    Ok(OpenResult {
+        identity,
+        kind: FileKind::Image,
+        eol: None,
+        has_bom: None,
+        mixed_eol: None,
+        text: None,
+        paged: false,
+    })
+}
+
+/// Mark OS-provided paths (drag&drop, CLI args, macOS open-file events, recent
+/// file clicks) as user-authorized. Returns the canonical paths.
+#[tauri::command]
+pub fn authorize_paths(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<String>, FileError> {
+    let raws: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let canonical = state.paths.authorize_all(&raws)?;
+    Ok(canonical
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn pick_open_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, FileError> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<Vec<PathBuf>>>();
+    app.dialog()
+        .file()
+        .add_filter("Markdown", &["md", "markdown", "mdown"])
+        .add_filter("JSON", &["json"])
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"])
+        .add_filter("全部文件", &["*"])
+        .pick_files(move |files| {
+            let _ = tx.send(files.map(|list| {
+                list.into_iter()
+                    .filter_map(|f| f.into_path().ok())
+                    .collect::<Vec<PathBuf>>()
+            }));
+        });
+    let picked = rx
+        .await
+        .map_err(|_| FileError::new(FileErrorCode::Unknown, "文件对话框通道中断", true))?
+        .unwrap_or_default();
+    let raws: Vec<PathBuf> = picked;
+    let canonical = state.paths.authorize_all(&raws)?;
+    Ok(canonical
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn pick_save_destination(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    default_name: String,
+) -> Result<Option<String>, FileError> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog()
+        .file()
+        .add_filter("Markdown", &["md"])
+        .set_file_name(&default_name)
+        .save_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let picked = rx
+        .await
+        .map_err(|_| FileError::new(FileErrorCode::Unknown, "保存对话框通道中断", true))?;
+    match picked {
+        None => Ok(None),
+        Some(fp) => {
+            let raw = fp
+                .into_path()
+                .map_err(|e| FileError::new(FileErrorCode::InvalidPath, format!("{e}"), false))?;
+            let canonical = state.paths.authorize(&raw)?;
+            Ok(Some(canonical.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn open_document(path: String, state: State<'_, AppState>) -> Result<OpenResult, FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    ensure_regular_file(&canonical)?;
+
+    let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
+        FileError::new(
+            FileErrorCode::UnsupportedType,
+            format!("不支持的文件类型: {}", canonical.display()),
+            false,
+        )
+    })?;
+
+    let result = match kind {
+        FileKind::Image => read_image_file(&canonical)?,
+        _ => read_text_file(&canonical, kind)?,
+    };
+
+    if let Some(w) = state.watcher() {
+        let _ = w.watch(&canonical);
+    }
+    // One-line operational log (path only, never content) — also the observable
+    // used by the desktop open-file smoke test.
+    eprintln!("[mivark] opened {}", canonical.display());
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn read_file_page(
+    path: String,
+    file_token: String,
+    byte_offset: u64,
+    max_bytes: u64,
+    state: State<'_, AppState>,
+) -> Result<PageResult, FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    ensure_regular_file(&canonical)?;
+    let max_bytes = max_bytes.min(PAGE_MAX_BYTES);
+
+    // Token is the version guard for paged reads (04-INTERFACES §2).
+    let current = files::current_token(&canonical)?;
+    if current != file_token {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            "文件内容在读取期间被外部修改",
+            true,
+        ));
+    }
+
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f =
+        std::fs::File::open(&canonical).map_err(|e| io_error(&canonical.to_string_lossy(), &e))?;
+    let mut buf = vec![0u8; max_bytes as usize];
+    f.seek(SeekFrom::Start(byte_offset))
+        .map_err(|e| io_error(&canonical.to_string_lossy(), &e))?;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = f
+            .read(&mut buf[filled..])
+            .map_err(|e| io_error(&canonical.to_string_lossy(), &e))?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+
+    // Trim to a UTF-8 boundary so pages never produce replacement characters;
+    // a COMPLETE trailing multibyte char is kept and only cross-page splits
+    // are deferred (R12; see files::utf8_page_prefix for the exact rules).
+    let usable = files::utf8_page_prefix(&buf[..filled]);
+    let text = String::from_utf8_lossy(&buf[..usable]).into_owned();
+    let next = byte_offset + usable as u64;
+    let size = f
+        .metadata()
+        .map_err(|e| io_error(&canonical.to_string_lossy(), &e))?
+        .len();
+    Ok(PageResult {
+        text,
+        next_byte_offset: next,
+        eof: next >= size,
+    })
+}
+
+#[tauri::command]
+pub fn save_markdown(
+    path: String,
+    expected_token: String,
+    text: String,
+    eol: Eol,
+    has_bom: bool,
+    state: State<'_, AppState>,
+) -> Result<SaveResult, FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+
+    // Re-verify the on-disk version right before writing (authoritative check).
+    let current = files::current_token(&canonical)?;
+    if current != expected_token {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            "文件已被外部程序修改;请选择重载或另存为",
+            true,
+        ));
+    }
+
+    let bytes = files::encode_text(&text, eol, has_bom);
+    files::atomic_write(&canonical, &bytes)?;
+
+    // Same algorithm current_token uses (RR06): a sha256-only token here
+    // guaranteed a false conflict on the next save of any >8 MiB file.
+    let new_token = files::token_for_written(&canonical, &bytes)?;
+    if let Some(w) = state.watcher() {
+        // Record the token we just wrote BEFORE the FS echo arrives, so the
+        // watcher does not report our own save as an external change (N2).
+        w.record_self_write(&canonical, &new_token);
+        // Watching is advisory. A re-arm failure must not turn a completed
+        // atomic save into an error and leave the frontend holding the old token.
+        let _ = w.watch(&canonical);
+    }
+    let identity = files::file_identity(&canonical, FileKind::Markdown, new_token.clone())?;
+    Ok(SaveResult { identity })
+}
+
+#[tauri::command]
+pub fn save_markdown_as(
+    path: String,
+    text: String,
+    eol: Eol,
+    has_bom: bool,
+    overwrite_policy: OverwritePolicy,
+    state: State<'_, AppState>,
+) -> Result<FileIdentity, FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+
+    match std::fs::metadata(&canonical) {
+        Ok(_) if overwrite_policy == OverwritePolicy::FailIfExists => {
+            return Err(FileError::new(
+                FileErrorCode::PathExists,
+                "目标文件已存在,需要用户确认覆盖",
+                true,
+            ));
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(io_error(&canonical.to_string_lossy(), &e));
+        }
+        _ => {}
+    }
+
+    let bytes = files::encode_text(&text, eol, has_bom);
+    files::atomic_write(&canonical, &bytes)?;
+
+    // See save_markdown: the written token must match what current_token
+    // will return later (RR06).
+    let new_token = files::token_for_written(&canonical, &bytes)?;
+    if let Some(w) = state.watcher() {
+        w.record_self_write(&canonical, &new_token);
+        // Watching is advisory. A re-arm failure must not turn a completed
+        // atomic save into an error and leave the frontend holding the old token.
+        let _ = w.watch(&canonical);
+    }
+    files::file_identity(&canonical, FileKind::Markdown, new_token)
+}
+
+#[tauri::command]
+pub fn stat_document(path: String, state: State<'_, AppState>) -> Result<FileIdentity, FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    let kind = files::kind_for_extension(&canonical)
+        .ok_or_else(|| FileError::new(FileErrorCode::UnsupportedType, "不支持的文件类型", false))?;
+    let token = files::current_token(&canonical)?;
+    files::file_identity(&canonical, kind, token)
+}
+
+/// Minimal percent-decoding for link references (`%20` etc.). Invalid escape
+/// sequences stay literal; `+` is NOT treated as space (this is a path, not
+/// a form query). Operates on bytes so multi-byte UTF-8 passes through.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let hex = |b: u8| {
+        if b.is_ascii_hexdigit() {
+            (b as char).to_digit(16)
+        } else {
+            None
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Resolve a relative link target (`./next.md`, `../up.md`, `%20` encodings,
+/// `#frag`/`?query` suffixes) against the current document's directory using
+/// REAL path semantics (RR08). The frontend cannot replicate this: Windows
+/// canonical paths use backslashes and possibly extended-length prefixes,
+/// which naive `/`-splitting destroys. Returns the canonical target (missing
+/// leaf allowed), or None when nothing resolvable remains. The result is NOT
+/// authorized here — authorization happens on the explicit open click.
+#[tauri::command]
+pub fn resolve_relative_target(
+    document_path: String,
+    reference: String,
+) -> Result<Option<String>, FileError> {
+    let clean = reference
+        .split('#')
+        .next()
+        .and_then(|s| s.split('?').next())
+        .unwrap_or("");
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let decoded = percent_decode(clean);
+    let rel = Path::new(&decoded);
+    let joined = if rel.is_absolute() {
+        rel.to_path_buf()
+    } else {
+        let base = Path::new(&document_path);
+        let Some(parent) = base.parent() else {
+            return Ok(None);
+        };
+        parent.join(rel)
+    };
+    let canonical = crate::paths::canonicalize_lenient(&joined)?;
+    Ok(Some(canonical.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn bind_document_root(
+    document_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    state.assets.bind_root(&document_id, &canonical)
+}
+
+#[tauri::command]
+pub fn register_asset(
+    document_id: String,
+    reference: String,
+    state: State<'_, AppState>,
+) -> Result<AssetInfo, FileError> {
+    state.assets.register(&document_id, &reference, |p| {
+        state.paths.ensure_authorized(p)
+    })
+}
+
+#[tauri::command]
+pub fn release_document_assets(
+    document_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), FileError> {
+    state.assets.release(&document_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), FileError> {
+    let lower = url.to_ascii_lowercase();
+    let allowed = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:");
+    if !allowed {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            format!("不允许打开的 URL scheme: {url}"),
+            false,
+        ));
+    }
+    app_opener_open(&url)
+}
+
+#[tauri::command]
+pub fn open_external_file(path: String, state: State<'_, AppState>) -> Result<(), FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    ensure_regular_file(&canonical)?;
+    app_opener_open(&canonical.to_string_lossy())
+}
+
+fn app_opener_open(target: &str) -> Result<(), FileError> {
+    tauri_plugin_opener::open_url(target, None::<&str>)
+        .map_err(|e| FileError::new(FileErrorCode::Unknown, format!("系统打开失败: {e}"), true))
+}
+
+/// Emit CLI/open-event file paths to the frontend after authorization.
+/// The event goes to ONE window (focused → main → any); the pending buffer is
+/// only used while that window's webview has not mounted yet, so multiple
+/// windows never each open the same file (N3).
+pub fn dispatch_open_paths(app: &AppHandle, state: &AppState, paths: Vec<PathBuf>) {
+    let canonical: Vec<PathBuf> = match state.paths.authorize_all(&paths) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let payload: Vec<String> = canonical
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if payload.is_empty() {
+        return;
+    }
+    let windows = app.webview_windows();
+    let target = windows
+        .iter()
+        .find(|(_, w)| w.is_focused().unwrap_or(false))
+        .map(|(_, w)| w.clone())
+        .or_else(|| app.get_webview_window("main"))
+        .or_else(|| windows.into_values().next());
+    let Some(target) = target else {
+        return;
+    };
+    let label = target.label().to_string();
+    let ready_windows = state.ready_windows.lock().expect("ready windows poisoned");
+    if !ready_windows.contains(&label) {
+        // Cold start: the event races the listener registration, so buffer as
+        // well. Only the receiving window drains its own queue once.
+        state
+            .pending_open
+            .lock()
+            .expect("pending open poisoned")
+            .entry(label.clone())
+            .or_default()
+            .extend(payload.iter().cloned());
+    }
+    drop(ready_windows);
+    let count = payload.len();
+    let _ = target.emit_to(label.as_str(), "mivark://open-paths", payload);
+    eprintln!("[mivark] dispatched {count} open path(s) to {label}");
+}
+
+#[tauri::command]
+pub fn take_pending_open_paths(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Vec<String> {
+    state.take_pending_for_window(window.label())
+}
+
+/// User confirmed closing `window` (unsaved-changes guard, R03). Marks it so
+/// the CloseRequested interception lets the close through, then closes it.
+#[tauri::command]
+pub fn confirm_close(window: tauri::WebviewWindow, state: State<'_, AppState>) {
+    state
+        .close_confirmed
+        .lock()
+        .expect("close confirmed poisoned")
+        .insert(window.label().to_string());
+    let _ = window.close();
+}
+
+fn next_window_position<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<(f64, f64)> {
+    let windows = app.webview_windows();
+    let parent = windows
+        .values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| windows.get("main"))?;
+    let pos = parent.outer_position().ok()?;
+    let monitor = parent.current_monitor().ok()??;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let min_x = f64::from(area.position.x) / scale;
+    let min_y = f64::from(area.position.y) / scale;
+    let max_x = (min_x + f64::from(area.size.width) / scale - 1180.0).max(min_x);
+    let max_y = (min_y + f64::from(area.size.height) / scale - 780.0).max(min_y);
+    let offset = |value: f64, min: f64, max: f64| {
+        let next = value + 28.0;
+        if next > max { min } else { next.max(min) }
+    };
+    let x = offset(f64::from(pos.x) / scale, min_x, max_x);
+    let y = offset(f64::from(pos.y) / scale, min_y, max_y);
+    Some((x, y))
+}
+
+/// Create an additional main-style window (menu: 新窗口). The new webview
+/// runs the same frontend with its own independent document store.
+pub fn create_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<String> {
+    let state = app.state::<AppState>();
+    let label = state.next_window_label();
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()));
+    if let Some((x, y)) = next_window_position(app) {
+        builder = builder.position(x, y);
+    }
+    builder
+        .title("Mivark")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(640.0, 420.0)
+        .build()?;
+    Ok(label)
+}
+
+#[tauri::command]
+pub async fn pick_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, FileError> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog().file().pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| FileError::new(FileErrorCode::Unknown, "文件夹对话框通道中断", true))?;
+    match picked {
+        None => Ok(None),
+        Some(fp) => {
+            let raw = fp
+                .into_path()
+                .map_err(|e| FileError::new(FileErrorCode::InvalidPath, format!("{e}"), false))?;
+            let canonical = state.paths.authorize(&raw)?;
+            Ok(Some(canonical.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+pub const DIRECTORY_LIST_CAP: usize = 2000;
+
+/// Directory listing for the workspace explorer. The directory itself must be
+/// authorized (user picked it via dialog); the listed ENTRIES are NOT
+/// auto-authorized — opening a file re-enters through the explicit
+/// `authorize_paths` click path. Dotfiles are hidden; listing is capped.
+pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileError> {
+    let meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    if !meta.is_dir() {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            "不是文件夹",
+            false,
+        ));
+    }
+    let mut entries: Vec<crate::types::DirEntry> = Vec::new();
+    let read = std::fs::read_dir(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    let mut truncated = false;
+    for item in read {
+        if entries.len() >= DIRECTORY_LIST_CAP {
+            truncated = true;
+            break;
+        }
+        let Ok(item) = item else { continue };
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = item.file_type() else { continue };
+        let is_dir = ft.is_dir(); // dir symlinks surface as files until opened
+        let child_path = item.path();
+        let size_bytes = if is_dir {
+            0
+        } else {
+            item.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        let file_kind = if is_dir {
+            None
+        } else {
+            files::kind_for_extension(&child_path)
+        };
+        if !is_dir && file_kind.is_none() {
+            continue;
+        }
+        entries.push(crate::types::DirEntry {
+            name: name.clone(),
+            path: child_path.to_string_lossy().into_owned(),
+            is_dir,
+            file_kind,
+            size_bytes,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(crate::types::DirListing {
+        path: path.to_string_lossy().into_owned(),
+        entries,
+        truncated,
+    })
+}
+
+#[tauri::command]
+pub fn list_directory(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<crate::types::DirListing, FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    list_dir_entries(&canonical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_paths_are_only_drained_by_their_receiving_window() {
+        let state = AppState::new();
+        {
+            let mut pending = state.pending_open.lock().unwrap();
+            pending.insert("main".into(), vec!["/a.md".into()]);
+            pending.insert("main-1".into(), vec!["/b.md".into()]);
+        }
+        assert!(state.take_pending_for_window("main-2").is_empty());
+        assert_eq!(state.take_pending_for_window("main-1"), vec!["/b.md"]);
+        assert_eq!(state.take_pending_for_window("main"), vec!["/a.md"]);
+        assert!(state.take_pending_for_window("main").is_empty());
+        assert!(state.ready_windows.lock().unwrap().contains("main-1"));
+    }
+
+    #[test]
+    fn additional_windows_never_reuse_configured_main_label() {
+        let state = AppState::new();
+        let first = state.next_window_label();
+        let second = state.next_window_label();
+        assert_ne!(first, "main", "Tauri configuration already created main");
+        assert_ne!(second, "main");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn percent_decode_handles_valid_and_invalid_escapes() {
+        assert_eq!(percent_decode("a%20b.md"), "a b.md");
+        assert_eq!(percent_decode("a%2fb.md"), "a/b.md");
+        assert_eq!(percent_decode("%E4%B8%AD.md"), "中.md");
+        // Invalid / truncated escapes stay literal; '+' is a path char.
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("a+b.md"), "a+b.md");
+    }
+
+    #[test]
+    fn resolve_relative_target_joins_strips_and_canonicalizes() {
+        let dir = std::env::temp_dir().join(format!("mivark_rel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let doc = dir.join("sub").join("doc.md");
+        std::fs::write(&doc, b"# x").unwrap();
+        let doc_canon = doc.canonicalize().unwrap();
+
+        let join = |p: PathBuf| p.to_string_lossy().into_owned();
+        // Plain relative + ./ prefix resolve inside the doc's directory.
+        assert_eq!(
+            resolve_relative_target(join(doc_canon.clone()), "./next.md".to_string()).unwrap(),
+            Some(join(
+                dir.join("sub").canonicalize().unwrap().join("next.md")
+            ))
+        );
+        // ../ escapes one level, %20 decodes, fragment and query strip.
+        assert_eq!(
+            resolve_relative_target(
+                join(doc_canon.clone()),
+                "../other/a%20b.md#sec?x=1".to_string()
+            )
+            .unwrap(),
+            Some(join(
+                dir.join("other").canonicalize().unwrap().join("a b.md")
+            ))
+        );
+        // Fragment-only / empty references resolve to nothing.
+        assert_eq!(
+            resolve_relative_target(join(doc_canon.clone()), "#anchor".to_string()).unwrap(),
+            None
+        );
+        // Non-existent leaf is still resolvable (open reports NOT_FOUND).
+        assert_eq!(
+            resolve_relative_target(join(doc_canon.clone()), "missing.md".to_string()).unwrap(),
+            Some(join(
+                dir.join("sub").canonicalize().unwrap().join("missing.md")
+            ))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn setup(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mivark_list_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("alpha")).unwrap();
+        std::fs::write(dir.join("b.md"), b"# b").unwrap();
+        std::fs::write(dir.join("a.json"), b"{}").unwrap();
+        std::fs::write(dir.join(".hidden"), b"x").unwrap();
+        std::fs::write(dir.join("z.txt"), b"x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn listing_sorts_dirs_first_and_hides_dotfiles() {
+        let dir = setup("sort");
+        let listing = list_dir_entries(&dir).unwrap();
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "sub", "a.json", "b.md"]);
+        assert!(listing.entries[0].is_dir);
+        assert_eq!(
+            listing.entries[2].file_kind,
+            Some(crate::types::FileKind::Json)
+        );
+        assert_eq!(
+            listing.entries[3].file_kind,
+            Some(crate::types::FileKind::Markdown)
+        );
+        assert!(!listing.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listing_rejects_files_and_reports_truncation() {
+        let dir = setup("cap");
+        // Cap the list.
+        let many = DIRECTORY_LIST_CAP + 5;
+        for i in 0..many {
+            std::fs::write(dir.join(format!("f{i:05}.md")), b"x").unwrap();
+        }
+        // remove earlier fixtures so only numbered files dominate the cap
+        let listing = list_dir_entries(&dir).unwrap();
+        assert!(listing.truncated);
+        assert_eq!(listing.entries.len(), DIRECTORY_LIST_CAP);
+        // A file path is not a directory.
+        let err = list_dir_entries(&dir.join("z.txt")).unwrap_err();
+        assert_eq!(err.code, FileErrorCode::InvalidPath);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tauri::command]
+pub fn path_is_directory(path: String, state: State<'_, AppState>) -> Result<bool, FileError> {
+    let path = state.paths.ensure_authorized(Path::new(&path))?;
+    Ok(std::fs::metadata(&path)
+        .map_err(|e| io_error(&path.to_string_lossy(), &e))?
+        .is_dir())
+}
+
+#[tauri::command]
+pub fn take_pending_folder(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Option<String> {
+    state
+        .pending_folders
+        .lock()
+        .expect("pending folders poisoned")
+        .remove(window.label())
+}
+
+#[tauri::command]
+pub async fn open_folder_window(
+    app: AppHandle,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), FileError> {
+    let path = state.paths.ensure_authorized(Path::new(&path))?;
+    if !path.is_dir() {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            "不是文件夹",
+            false,
+        ));
+    }
+    let label = state.next_window_label();
+    state
+        .pending_folders
+        .lock()
+        .expect("pending folders poisoned")
+        .insert(label.clone(), path.to_string_lossy().into_owned());
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()));
+    if let Some((x, y)) = next_window_position(&app) {
+        builder = builder.position(x, y);
+    }
+    let result = builder
+        .title("Mivark")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(640.0, 420.0)
+        .build();
+    if let Err(error) = result {
+        state
+            .pending_folders
+            .lock()
+            .expect("pending folders poisoned")
+            .remove(&label);
+        return Err(FileError::new(
+            FileErrorCode::Unknown,
+            error.to_string(),
+            true,
+        ));
+    }
+    Ok(())
+}

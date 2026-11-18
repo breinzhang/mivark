@@ -1,0 +1,23 @@
+{
+  "name": "@YOUR_SCOPE/mivark",
+  "version": "0.1.0",
+  "description": "Mivark desktop launcher — starts the precompiled Mivark.app / Mivark.exe",
+  "bin": {
+    "mivark": "bin/mivark.mjs"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "optionalDependencies": {
+    "@YOUR_SCOPE/mivark-darwin-arm64": "0.1.0",
+    "@YOUR_SCOPE/mivark-darwin-x64": "0.1.0",
+    "@YOUR_SCOPE/mivark-win32-x64": "0.1.0"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "license": "Apache-2.0"
+}

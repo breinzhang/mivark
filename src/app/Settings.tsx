@@ -1,0 +1,158 @@
+import { useEffect, useState } from 'react';
+import { useAppStore } from '../documents/store';
+import { invoke } from '../shared/ipc';
+
+export function Settings(): React.ReactElement | null {
+  const open = useAppStore((s) => s.settingsOpen);
+  const prefs = useAppStore((s) => s.prefs);
+  const update = useAppStore((s) => s.updatePrefs);
+  const [fonts, setFonts] = useState<string[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void invoke('list_system_fonts')
+      .then((list) => {
+        if (!cancelled) setFonts(list);
+      })
+      .catch(() => {
+        if (!cancelled) setError('系统字体列表暂不可用，仍可使用系统默认字体。');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+  if (!open) return null;
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="设置"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') useAppStore.setState({ settingsOpen: false });
+      }}
+    >
+      <section className="modal settings">
+        <h2>设置</h2>
+        <label>
+          主题
+          <select
+            value={prefs.theme}
+            onChange={(e) => update({ theme: e.target.value as typeof prefs.theme })}
+          >
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
+        <label>
+          字体
+          <select
+            aria-label="字体"
+            value={prefs.fontFamily}
+            onChange={(e) => update({ fontFamily: e.target.value })}
+          >
+            <option value="">系统默认</option>
+            {fonts.map((font) => (
+              <option key={font}>{font}</option>
+            ))}
+          </select>
+        </label>
+        {error ? <p className="muted">{error}</p> : null}
+        <label>
+          字体大小
+          <input
+            aria-label="字体大小"
+            type="number"
+            min="10"
+            max="40"
+            value={prefs.fontSize}
+            onChange={(e) => update({ fontSize: Number(e.target.value) })}
+          />
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={prefs.autoSave}
+            onChange={(e) => update({ autoSave: e.target.checked })}
+          />
+          自动保存已命名 Markdown
+        </label>
+        <label>
+          自动保存延时（毫秒）
+          <input
+            aria-label="自动保存延时"
+            type="number"
+            min="500"
+            max="60000"
+            step="500"
+            value={prefs.autoSaveDelay}
+            onChange={(e) => update({ autoSaveDelay: Number(e.target.value) })}
+          />
+        </label>
+        <p className="muted">
+          ⌘/Ctrl + 加减号或滚轮调整字体，⌘/Ctrl + 0 复位。发生磁盘冲突时自动保存暂停。
+        </p>
+        <div className="modal-actions">
+          <button autoFocus onClick={() => useAppStore.setState({ settingsOpen: false })}>
+            完成
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function useDocumentPreferences(): void {
+  const prefs = useAppStore((s) => s.prefs);
+  const docs = useAppStore((s) => s.docs);
+  const modal = useAppStore((s) => s.modal);
+  useEffect(() => {
+    const style = document.documentElement.style;
+    style.setProperty('--document-font-size', `${prefs.fontSize}px`);
+    style.setProperty(
+      '--document-font',
+      prefs.fontFamily ? JSON.stringify(prefs.fontFamily) : 'var(--sans)',
+    );
+    style.setProperty(
+      '--document-code-font',
+      prefs.fontFamily ? JSON.stringify(prefs.fontFamily) : 'var(--mono)',
+    );
+    style.setProperty(
+      '--reading-width',
+      prefs.maxReadingWidth > 0 ? `${prefs.maxReadingWidth}px` : '100%',
+    );
+  }, [prefs]);
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if (!event.metaKey && !event.ctrlKey) return;
+      if (!(event.target instanceof Element) || !event.target.closest('.content')) return;
+      if (event.target.closest('.image-viewer')) return;
+      event.preventDefault();
+      const s = useAppStore.getState();
+      s.updatePrefs({ fontSize: s.prefs.fontSize + (event.deltaY < 0 ? 1 : -1) });
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, []);
+  useEffect(() => {
+    if (!prefs.autoSave || modal) return;
+    const pending = docs.filter(
+      (d) =>
+        d.kind === 'markdown' &&
+        d.file &&
+        !d.file.path.startsWith('virtual:') &&
+        !d.paged &&
+        !d.externalChanged &&
+        d.revision !== d.savedRevision,
+    );
+    if (!pending.length) return;
+    const timer = setTimeout(() => {
+      const s = useAppStore.getState();
+      if (s.modal) return;
+      for (const d of pending) void s.save(d.id);
+    }, prefs.autoSaveDelay);
+    return () => clearTimeout(timer);
+  }, [docs, modal, prefs.autoSave, prefs.autoSaveDelay]);
+}

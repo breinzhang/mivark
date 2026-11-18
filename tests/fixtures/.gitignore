@@ -1,0 +1,4 @@
+# generated bulk fixtures (deterministic; regenerate with npm run fixtures:generate)
+huge-*.md
+oversize.json
+huge-*.bmp

@@ -1,0 +1,238 @@
+import { test, expect, type Page } from '@playwright/test';
+import { externalWrite, installMockIpc } from './helpers/mock-ipc';
+type Harness = {
+  __mivark: {
+    openPaths(paths: string[]): Promise<void>;
+    runMenuAction(action: string): Promise<void>;
+    docState(): { guardBanner: string | null; canonicalText: string };
+    setPref(patch: Record<string, unknown>): void;
+  };
+};
+const open = async (page: Page, text: string) => {
+  await installMockIpc(page, { files: { '/proj/a.md': { kind: 'markdown', text } } });
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+  await page.evaluate(() => (window as unknown as Harness).__mivark.openPaths(['/proj/a.md']));
+};
+test('B01 rich quotation and table have visible formatting', async ({ page }) => {
+  await open(page, '# Heading\n\n> quotation\n\n| A | B |\n| - | - |\n| a | b |\n');
+  await expect(page.locator('.ProseMirror')).toBeVisible();
+  expect(
+    await page
+      .locator('.ProseMirror blockquote')
+      .evaluate((el) => parseFloat(getComputedStyle(el).borderLeftWidth)),
+  ).toBeGreaterThan(0);
+  expect(
+    await page
+      .locator('.ProseMirror th')
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).not.toBe('rgba(0, 0, 0, 0)');
+});
+test('B02 irregular table stays editable without rewriting unedited source', async ({ page }) => {
+  const text = '| A | B | C |\n| - | - | - |\n| a | b | c | extra |\n| short |\n';
+  await open(page, text);
+  await expect(page.locator('.ProseMirror')).toBeVisible();
+  await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as Harness).__mivark.docState().guardBanner))
+    .toBeNull();
+  await page.getByTestId('mode-source').click();
+  expect(
+    await page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+  ).toBe(text);
+});
+test('B03 choosing another folder closes old tabs', async ({ page }) => {
+  await open(page, '# old');
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('open-folder'));
+  await expect(page.getByTestId('tab')).toHaveCount(0);
+});
+
+test('find and replace highlight matches and preserve edits', async ({ page }) => {
+  await open(page, '# apple\n\napple apple\n');
+  await page.keyboard.press('Control+h');
+  await expect(page.locator('.cm-search')).toBeVisible();
+  await page.locator('input[name="search"]').pressSequentially('apple');
+  await expect(page.locator('.cm-searchMatch')).toHaveCount(3);
+  await page.locator('input[name="replace"]').fill('orange');
+  await page.locator('button[name="replaceAll"]').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+    )
+    .toBe('# orange\n\norange orange\n');
+});
+
+test('split updates preview and synchronizes scrolling both ways', async ({ page }) => {
+  await open(
+    page,
+    Array.from({ length: 100 }, (_, i) => `## Heading ${i}\n\nParagraph ${i}\n`).join('\n'),
+  );
+  await page.getByTestId('mode-split').click();
+  await expect(page.locator('.split-reader h2')).toHaveCount(100);
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('Updated ');
+  await expect(page.locator('.split-reader')).toContainText('Updated');
+  await page.locator('.cm-scroller').evaluate((el) => {
+    el.scrollTop = 600;
+  });
+  await expect
+    .poll(() => page.locator('.split-reader').evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  await page.locator('.split-reader').evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect
+    .poll(() =>
+      page
+        .locator('.cm-scroller')
+        .evaluate((el) => el.scrollTop / (el.scrollHeight - el.clientHeight)),
+    )
+    .toBeGreaterThan(0.95);
+});
+
+const diskText = (page: Page, path: string) =>
+  page.evaluate(
+    (p) =>
+      (window as unknown as { __MIVARK_MOCK_FILES__: Record<string, { text: string }> })
+        .__MIVARK_MOCK_FILES__[p]?.text,
+    path,
+  );
+
+test('settings persist font size and delayed autosave uses the save path', async ({ page }) => {
+  await open(page, '# initial\n');
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  await page.getByLabel('字体', { exact: true }).selectOption('Menlo');
+  await page.getByLabel('字体大小', { exact: true }).fill('20');
+  await page.getByLabel('自动保存已命名 Markdown').check();
+  await page.getByLabel('自动保存延时', { exact: true }).fill('500');
+  await page.getByRole('button', { name: '完成' }).click();
+  await page.getByTestId('mode-source').click();
+  expect(
+    await page.locator('.cm-scroller').evaluate((el) => getComputedStyle(el).fontFamily),
+  ).toContain('Menlo');
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('saved automatically');
+  await expect.poll(() => diskText(page, '/proj/a.md')).toContain('saved automatically');
+  await page.keyboard.press('Control+=');
+  expect(await page.locator('.cm-editor').evaluate((el) => getComputedStyle(el).fontSize)).toBe(
+    '21px',
+  );
+  await page.reload();
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  await expect(page.getByLabel('字体大小', { exact: true })).toHaveValue('21');
+});
+
+test('wide reader table scrolls inside the content width', async ({ page }) => {
+  const row = '| ' + Array.from({ length: 30 }, (_, i) => `Column ${i}`).join(' | ') + ' |';
+  await open(page, `${row}\n| ${Array(30).fill('---').join(' | ')} |\n${row}\n`);
+  await page.getByTestId('mode-read').click();
+  const sizes = await page.locator('.table-scroll').evaluate((el) => ({
+    client: el.clientWidth,
+    scroll: el.scrollWidth,
+    outer: el.closest('.document-view')!.clientWidth,
+  }));
+  expect(sizes.scroll).toBeGreaterThan(sizes.client);
+  expect(sizes.client).toBeLessThan(sizes.outer);
+  expect(await page.locator('.document-view').evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(
+    1280,
+  );
+});
+
+test('JSON folding arrows and VSCode shortcuts keep original text', async ({ page }) => {
+  await installMockIpc(page, {
+    files: { '/data.json': { kind: 'json', text: '{\n  "nested": {\n    "value": 1\n  }\n}\n' } },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+  await page.evaluate(() => (window as unknown as Harness).__mivark.openPaths(['/data.json']));
+  await expect(page.locator('.cm-foldGutter')).toBeVisible();
+  await page
+    .locator('.cm-foldGutter .cm-gutterElement:visible')
+    .filter({ hasText: '▾' })
+    .first()
+    .click();
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1);
+  await page
+    .locator('.cm-foldGutter .cm-gutterElement:visible')
+    .filter({ hasText: '▸' })
+    .first()
+    .click();
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0);
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Control+0');
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1);
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Control+j');
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0);
+  expect(await diskText(page, '/data.json')).toContain('"value": 1');
+});
+
+test('dirty folder switch can be cancelled or saved before switching', async ({ page }) => {
+  await open(page, '# original');
+  await page.getByTestId('mode-source').click();
+  await page.locator('.cm-content').click();
+  await page.keyboard.type('Edited ');
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('open-folder'));
+  await expect(page.getByTestId('modal-confirm-folder')).toBeVisible();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(page.getByTestId('tab')).toHaveCount(1);
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('open-folder'));
+  await page.getByRole('button', { name: '保存全部并切换', exact: true }).click();
+  await expect(page.getByTestId('tab')).toHaveCount(0);
+  expect(await diskText(page, '/proj/a.md')).toContain('Edited');
+});
+
+test('autosave stops on a real disk conflict without overwriting it', async ({ page }) => {
+  await open(page, '# original');
+  await page.evaluate(() =>
+    (window as unknown as Harness).__mivark.setPref({ autoSave: true, autoSaveDelay: 500 }),
+  );
+  await page.getByTestId('mode-source').click();
+  await externalWrite(page, '/proj/a.md', '# external version');
+  await page.locator('.cm-content').click();
+  await page.keyboard.type('Draft ');
+  await expect(page.getByTestId('modal-conflict')).toBeVisible();
+  expect(await diskText(page, '/proj/a.md')).toBe('# external version');
+  expect(
+    await page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+  ).toContain('Draft');
+});
+
+test('blank tab bar double-click creates a new tab', async ({ page }) => {
+  await open(page, '# original');
+  const bar = page.getByTestId('tab-bar');
+  const rect = await bar.boundingBox();
+  if (!rect) throw new Error('missing tab bar');
+  await bar.dblclick({ position: { x: rect.width - 20, y: rect.height / 2 } });
+  await expect(page.getByTestId('tab')).toHaveCount(2);
+});
+
+test('legacy preferences migrate to full width and modified wheel scales the page', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'mivark.prefs',
+      JSON.stringify({
+        theme: 'light',
+        maxReadingWidth: 800,
+        showLineNumbers: true,
+        recentFilesEnabled: true,
+      }),
+    ),
+  );
+  await open(page, '# Heading\n\nA paragraph');
+  await page.getByTestId('mode-read').click();
+  expect(await page.locator('.reader').evaluate((el) => el.clientWidth)).toBeGreaterThan(1100);
+  await page.locator('.reader').hover();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -100);
+  await page.keyboard.up('Control');
+  await expect
+    .poll(() => page.locator('.reader').evaluate((el) => parseFloat(getComputedStyle(el).fontSize)))
+    .toBeGreaterThan(16);
+});

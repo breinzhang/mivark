@@ -1,0 +1,482 @@
+// Typora-style slash command menu (user goal 2026-11-04): typing "/" at the
+// start of a paragraph/heading pops a floating filterable menu ("/code"
+// inserts a code block, "/mermaid" a diagram block, ...). Built directly on
+// @milkdown/plugin-slash (slashFactory + SlashProvider) and the
+// preset-commonmark/gfm command surface — the same mechanism Crepe's own AI
+// menu uses, but as dependency-free vanilla DOM (no Vue island).
+import type { Ctx } from '@milkdown/kit/ctx';
+import { commandsCtx, editorViewCtx } from '@milkdown/kit/core';
+import {
+  blockquoteSchema,
+  bulletListSchema,
+  codeBlockSchema,
+  headingSchema,
+  hrSchema,
+  listItemSchema,
+  orderedListSchema,
+  selectTextNearPosCommand,
+  setBlockTypeCommand,
+  wrapInBlockTypeCommand,
+  addBlockTypeCommand,
+} from '@milkdown/kit/preset/commonmark';
+import { createTable } from '@milkdown/kit/preset/gfm';
+import { imageBlockSchema } from '@milkdown/kit/component/image-block';
+import { slashFactory, SlashProvider } from '@milkdown/kit/plugin/slash';
+import type { EditorView } from '@milkdown/kit/prose/view';
+import type { Node as PMNode } from '@milkdown/kit/prose/model';
+import { TextSelection, type EditorState } from '@milkdown/kit/prose/state';
+
+export interface SlashMenuItem {
+  key: string;
+  label: string;
+  /** Extra match terms beyond the label (latin aliases: code, mermaid, h1…). */
+  keywords: string[];
+  icon: string;
+  onRun: (ctx: Ctx) => void;
+}
+
+/** Pure filter — unit-testable without an editor. */
+export function filterSlashItems(items: SlashMenuItem[], query: string): SlashMenuItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter(
+    (item) =>
+      item.label.toLowerCase().includes(q) ||
+      item.keywords.some((k) => k.toLowerCase().startsWith(q)),
+  );
+}
+
+const icon = (paths: string): string =>
+  `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+const ICONS = {
+  h1: icon('<path d="M4 6v12M12 6v12M4 12h8M17 11l3-2v9"/>'),
+  h2: icon('<path d="M4 6v12M12 6v12M4 12h8M16 10a2 2 0 0 1 4 0c0 1.5-4 3-4 5h4"/>'),
+  h3: icon('<path d="M4 6v12M12 6v12M4 12h8M16 9a2 2 0 1 1 4 1c0 1.5-4 1.7-4 4h4"/>'),
+  quote: icon('<path d="M3 21c3-1 5-4 5-8V5H3v6h5M14 21c3-1 5-4 5-8V5h-5v6h5"/>'),
+  code: icon('<polyline points="8 6 3 12 8 18"/><polyline points="16 6 21 12 16 18"/>'),
+  mermaid: icon(
+    '<rect x="3" y="4" width="7" height="5" rx="1"/><rect x="14" y="4" width="7" height="5" rx="1"/><rect x="8.5" y="15" width="7" height="5" rx="1"/><path d="M6.5 9v3h11V9M12 12v3"/>',
+  ),
+  math: icon('<path d="M18 5H8l6 7-6 7h10"/>'),
+  bullet: icon(
+    '<line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  ),
+  ordered: icon(
+    '<line x1="10" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="10" y1="18" x2="20" y2="18"/><path d="M4 5h1v3M4 11.5h2l-2 3h2"/>',
+  ),
+  task: icon(
+    '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m4.5 8 1 1 2-2.5M12 8h8M12 6v4"/><path d="M4 17h16"/>',
+  ),
+  table: icon(
+    '<rect x="3" y="4" width="18" height="16" rx="1"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/>',
+  ),
+  divider: icon(
+    '<line x1="4" y1="12" x2="20" y2="12"/><circle cx="7" cy="7" r="1"/><circle cx="17" cy="17" r="1"/>',
+  ),
+  image: icon(
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/>',
+  ),
+};
+
+/** The default slash menu catalog. */
+export function defaultSlashItems(): SlashMenuItem[] {
+  const heading = (level: 1 | 2 | 3, label: string, kw: string): SlashMenuItem => ({
+    key: `h${level}`,
+    label,
+    keywords: [kw, `h${level}`, `heading${level}`, 'biaoti'],
+    icon: level === 1 ? ICONS.h1 : level === 2 ? ICONS.h2 : ICONS.h3,
+    onRun: (ctx) => {
+      const commands = ctx.get(commandsCtx);
+      commands.call(setBlockTypeCommand.key, {
+        nodeType: headingSchema.type(ctx),
+        attrs: { level },
+      });
+    },
+  });
+  return [
+    heading(1, '标题 1', 'h1'),
+    heading(2, '标题 2', 'h2'),
+    heading(3, '标题 3', 'h3'),
+    {
+      key: 'quote',
+      label: '引用块',
+      keywords: ['quote', 'blockquote', 'yin yong', 'yinYong'],
+      icon: ICONS.quote,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(wrapInBlockTypeCommand.key, { nodeType: blockquoteSchema.type(ctx) });
+      },
+    },
+    {
+      key: 'code',
+      label: '代码块',
+      keywords: ['code', 'codeblock', 'daima'],
+      icon: ICONS.code,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx) });
+      },
+    },
+    {
+      key: 'mermaid',
+      label: 'Mermaid 图表',
+      keywords: ['mermaid', 'diagram', 'chart', 'tubiao'],
+      icon: ICONS.mermaid,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(setBlockTypeCommand.key, {
+          nodeType: codeBlockSchema.type(ctx),
+          attrs: { language: 'mermaid' },
+        });
+      },
+    },
+    {
+      key: 'math',
+      label: '数学公式块',
+      keywords: ['math', 'latex', 'gongshi'],
+      icon: ICONS.math,
+      // 'LaTeX'-labeled code blocks are rendered as math by the Crepe Latex
+      // feature (same convention as Crepe's own Math slash item).
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(setBlockTypeCommand.key, {
+          nodeType: codeBlockSchema.type(ctx),
+          attrs: { language: 'LaTeX' },
+        });
+      },
+    },
+    {
+      key: 'bullet-list',
+      label: '无序列表',
+      keywords: ['bullet', 'list', 'ul', 'liebiao'],
+      icon: ICONS.bullet,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(wrapInBlockTypeCommand.key, { nodeType: bulletListSchema.type(ctx) });
+      },
+    },
+    {
+      key: 'ordered-list',
+      label: '有序列表',
+      keywords: ['ordered', 'ol', 'numbered', 'youxu'],
+      icon: ICONS.ordered,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(wrapInBlockTypeCommand.key, { nodeType: orderedListSchema.type(ctx) });
+      },
+    },
+    {
+      key: 'task-list',
+      label: '任务列表',
+      keywords: ['task', 'todo', 'checkbox', 'renwu'],
+      icon: ICONS.task,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(wrapInBlockTypeCommand.key, {
+          nodeType: listItemSchema.type(ctx),
+          attrs: { checked: false },
+        });
+      },
+    },
+    {
+      key: 'table',
+      label: '表格',
+      keywords: ['table', 'biaoge'],
+      icon: ICONS.table,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        const view = ctx.get(editorViewCtx);
+        const { from } = view.state.selection;
+        commands.call(addBlockTypeCommand.key, { nodeType: createTable(ctx, 3, 3) });
+        commands.call(selectTextNearPosCommand.key, { pos: from });
+      },
+    },
+    {
+      key: 'divider',
+      label: '分割线',
+      keywords: ['hr', 'divider', 'fengexian'],
+      icon: ICONS.divider,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(addBlockTypeCommand.key, { nodeType: hrSchema.type(ctx) });
+      },
+    },
+    {
+      key: 'image',
+      label: '图片',
+      keywords: ['image', 'img', 'picture', 'tupian'],
+      icon: ICONS.image,
+      onRun: (ctx) => {
+        const commands = ctx.get(commandsCtx);
+        commands.call(addBlockTypeCommand.key, { nodeType: imageBlockSchema.type(ctx) });
+      },
+    },
+  ];
+}
+
+function ancestorsOfType(state: EditorState, names: ReadonlySet<string>): boolean {
+  for (let d = state.selection.$from.depth; d > 0; d--) {
+    if (names.has(state.selection.$from.node(d).type.name)) return true;
+  }
+  return false;
+}
+
+/**
+ * A '/' triggers the menu when it sits at block start or after whitespace or
+ * a CJK character/punctuation (zh input rarely uses spaces), but never inside
+ * an ASCII word — typing URLs or paths stays undisturbed.
+ */
+function isSlashBoundary(ch: string): boolean {
+  // charAt returns '' one before the start — that IS the block start.
+  if (!ch) return true;
+  return /[\s\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]/.test(ch);
+}
+
+function isSelectionAtEnd(state: EditorState): boolean {
+  const { $head } = state.selection;
+  if (!(state.selection instanceof TextSelection)) return false;
+  return $head.parentOffset === $head.parent.content.size;
+}
+
+/** The slash plugin tuple — register with `editor.use(mivarkSlashMenu)`. */
+export const mivarkSlashMenu = slashFactory('MIVARK_SLASH');
+
+/**
+ * Lifecycle handle the adapter uses to park a cached (stashed) editor's menu
+ * (H01): a stashed editor keeps its ProseMirror view alive with the DOM
+ * detached, so its menu must stop listening, hide, and drop pending provider
+ * updates until the editor is reattached.
+ */
+export interface SlashMenuHandle {
+  pause(): void;
+  resume(): void;
+}
+
+class MivarkSlashView implements SlashMenuHandle {
+  private readonly content: HTMLElement;
+  private readonly provider: SlashProvider;
+  private readonly view: EditorView;
+  private readonly items: SlashMenuItem[];
+  private filtered: SlashMenuItem[] = [];
+  private hover = 0;
+  private visible = false;
+  private filter = '';
+  /** Stashed editor: keys and transactions from other views must be ignored. */
+  private paused = false;
+  /**
+   * H01: the menu may only act for THIS editor while it is the live, focused
+   * one — a cached/stashed editor (DOM detached) or a destroyed view must
+   * never swallow keys or dispatch background transactions.
+   */
+  private isViewActive(): boolean {
+    return (
+      !this.paused && !this.view.isDestroyed && this.view.dom.isConnected && this.view.hasFocus()
+    );
+  }
+  private readonly onKeydown = (e: KeyboardEvent): void => {
+    if (!this.visible || this.paused || e.isComposing) return;
+    if (!this.isViewActive()) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.provider.hide();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.hover = Math.min(this.hover + 1, this.filtered.length - 1);
+      this.paintSelection();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.hover = Math.max(this.hover - 1, 0);
+      this.paintSelection();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.run(this.hover);
+    }
+  };
+
+  constructor(
+    private readonly ctx: Ctx,
+    view: EditorView,
+    root: HTMLElement,
+    items: SlashMenuItem[],
+    onCreate?: (handle: SlashMenuHandle) => void,
+  ) {
+    this.items = items;
+    this.view = view;
+    const content = document.createElement('div');
+    content.className = 'mivark-slash-menu';
+    content.dataset.show = 'false';
+    this.content = content;
+    // shouldShow needs provider.getContent, but the provider does not exist
+    // until after the constructor — late-bind through this ref.
+    let providerRef: SlashProvider | null = null;
+    this.provider = new SlashProvider({
+      content,
+      debounce: 20,
+      // Outside view.dom: ProseMirror reconciles its own children strictly.
+      root,
+      shouldShow: (view2: EditorView): boolean => {
+        if (
+          ancestorsOfType(
+            view2.state,
+            new Set(['code_block', 'bullet_list', 'ordered_list', 'list_item']),
+          )
+        )
+          return false;
+        const text = providerRef?.getContent(view2, (node: PMNode) =>
+          ['paragraph', 'heading'].includes(node.type.name),
+        );
+        if (text === undefined || text === null) return false;
+        if (!isSelectionAtEnd(view2.state)) return false;
+        // Typora/Obsidian-style trigger: the LAST '/' before the cursor must
+        // sit at block start or right after whitespace, and the command word
+        // must still be a single whitespace-free token.
+        const slashIdx = text.lastIndexOf('/');
+        if (slashIdx < 0) return false;
+        if (!isSlashBoundary(text.charAt(slashIdx - 1))) return false;
+        const filter = text.slice(slashIdx + 1);
+        if (/\s/.test(filter)) return false;
+        this.filter = filter;
+        return true;
+      },
+    });
+    providerRef = this.provider;
+    this.provider.onShow = () => {
+      this.visible = true;
+      this.render();
+    };
+    this.provider.onHide = () => {
+      this.visible = false;
+      this.content.dataset.show = 'false';
+    };
+    window.addEventListener('keydown', this.onKeydown, { capture: true });
+    onCreate?.(this);
+    this.update(view);
+  }
+
+  update = (view: EditorView): void => {
+    if (this.paused) return; // no provider updates from a stashed editor (H01)
+    this.provider.update(view);
+  };
+
+  pause = (): void => {
+    this.paused = true;
+    // provider.destroy() cancels the pending debounced update; hide() makes
+    // sure a stale popup does not survive into the next mount (H01).
+    this.provider.destroy();
+    this.provider.hide();
+  };
+
+  resume = (): void => {
+    this.paused = false; // re-shows naturally on the next editor transaction
+  };
+
+  destroy = (): void => {
+    window.removeEventListener('keydown', this.onKeydown, {
+      capture: true,
+    } as EventListenerOptions);
+    this.provider.destroy();
+    this.content.remove();
+  };
+
+  private render(): void {
+    this.filtered = filterSlashItems(this.items, this.filter);
+    this.hover = Math.min(this.hover, Math.max(this.filtered.length - 1, 0));
+    this.content.replaceChildren();
+    if (this.filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'mivark-slash-empty';
+      empty.textContent = `无匹配指令:${this.filter}`;
+      this.content.appendChild(empty);
+    } else {
+      const list = document.createElement('ul');
+      this.filtered.forEach((item, index) => {
+        const li = document.createElement('li');
+        li.dataset.index = String(index);
+        if (index === this.hover) li.classList.add('hover');
+        const iconEl = document.createElement('span');
+        iconEl.className = 'mivark-slash-icon';
+        iconEl.innerHTML = item.icon;
+        const label = document.createElement('span');
+        label.textContent = item.label;
+        li.append(iconEl, label);
+        li.addEventListener('mousedown', (e) => {
+          // Keep the editor focus: no blur between click and command run.
+          e.preventDefault();
+        });
+        li.addEventListener('pointerup', () => this.run(index));
+        li.addEventListener('pointerenter', () => {
+          this.hover = index;
+          this.paintSelection();
+        });
+        list.appendChild(li);
+      });
+      this.content.appendChild(list);
+    }
+    this.content.dataset.show = 'true';
+  }
+
+  private paintSelection(): void {
+    for (const li of Array.from(this.content.querySelectorAll('li'))) {
+      li.classList.toggle('hover', Number(li.dataset.index) === this.hover);
+    }
+    this.content
+      .querySelector(`li[data-index="${this.hover}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /**
+   * Delete ONLY the "/command" text (from the trigger slash through the
+   * cursor), leaving any text the user wrote before it intact — unlike the
+   * whole-block clear Crepe's own menu does, this makes mid-paragraph "/code"
+   * safe. Returns false when no deletable slash range exists (stale state).
+   */
+  private clearSlashText(): boolean {
+    const { state } = this.view;
+    if (!(state.selection instanceof TextSelection)) return false;
+    const { $head, to } = state.selection;
+    const text = $head.parent.textBetween(0, $head.parentOffset, undefined, '￼');
+    const slashIdx = text.lastIndexOf('/');
+    if (slashIdx < 0) return false;
+    if (!isSlashBoundary(text.charAt(slashIdx - 1))) return false;
+    const from = $head.start() + slashIdx;
+    if (from >= to) return false;
+    this.view.dispatch(state.tr.delete(from, to));
+    return true;
+  }
+
+  private run(index: number): void {
+    const item = this.filtered[index];
+    if (!item) return;
+    this.provider.hide();
+    // H01: never act for a stashed/unfocused editor — the old code dispatched
+    // clearSlashText + the command into a background (cached) editor, silently
+    // mutating a document the user was not looking at.
+    if (!this.isViewActive()) return;
+    // Stale menu state (selection moved elsewhere): without a deletable
+    // "/command" range the command must not run either — the slash text IS
+    // the command's context.
+    if (!this.clearSlashText()) return;
+    item.onRun(this.ctx);
+  }
+}
+
+/**
+ * Wire the slash menu spec: call inside `editor.config()` BEFORE `create()`.
+ * `root` is the adapter host element (never `view.dom`). `onCreate` receives
+ * the view's lifecycle handle once the plugin instantiates it (during
+ * `editor.create()`), so the adapter can pause/resume it across stash.
+ */
+export function configureSlashMenu(
+  ctx: Ctx,
+  root: HTMLElement,
+  onCreate?: (handle: SlashMenuHandle) => void,
+): void {
+  ctx.set(mivarkSlashMenu.key, {
+    view: (view: EditorView) => new MivarkSlashView(ctx, view, root, defaultSlashItems(), onCreate),
+  });
+}

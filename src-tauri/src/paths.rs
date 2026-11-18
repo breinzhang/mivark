@@ -1,0 +1,232 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::error::{FileError, FileErrorCode, io_error};
+
+/// Session-scoped table of paths the user explicitly authorized
+/// (file dialogs, OS drag&drop/open events, CLI arguments, or an explicit
+/// click on a recent-file entry). Nothing outside this table may be read,
+/// written, or served through the asset protocol (02-ARCHITECTURE.md §5).
+///
+/// Authorization is exact-path OR directory-scoped: authorizing a DIRECTORY
+/// (workspace folder pick) covers its whole canonical subtree, so explorer
+/// navigation into child files/dirs does not re-prompt. Symlinks are resolved
+/// by canonicalization BEFORE the containment check, so a link inside the
+/// tree pointing outside is rejected (02-ARCHITECTURE.md §5 fix for R06).
+#[derive(Default)]
+pub struct PathRegistry {
+    inner: Mutex<HashSet<PathBuf>>,
+    dirs: Mutex<Vec<PathBuf>>,
+}
+
+impl PathRegistry {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(HashSet::new()),
+            dirs: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Canonicalize and remember a path. Existing paths are canonicalized
+    /// (resolving symlinks); for not-yet-existing save targets the parent
+    /// directory is canonicalized instead. Directories additionally grant
+    /// their canonical descendants.
+    pub fn authorize(&self, raw: &Path) -> Result<PathBuf, FileError> {
+        let canonical = canonicalize_lenient(raw)?;
+        if std::fs::metadata(&canonical)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            let mut dirs = self.dirs.lock().expect("path registry poisoned");
+            if !dirs.contains(&canonical) {
+                dirs.push(canonical.clone());
+            }
+        }
+        self.inner
+            .lock()
+            .expect("path registry poisoned")
+            .insert(canonical.clone());
+        Ok(canonical)
+    }
+
+    pub fn authorize_all(&self, raws: &[PathBuf]) -> Result<Vec<PathBuf>, FileError> {
+        raws.iter().map(|p| self.authorize(p)).collect()
+    }
+
+    /// Canonicalize and check membership (exact path or descendant of an
+    /// authorized directory); returns the canonical path.
+    pub fn ensure_authorized(&self, raw: &Path) -> Result<PathBuf, FileError> {
+        let canonical = canonicalize_lenient(raw)?;
+        if self
+            .inner
+            .lock()
+            .expect("path registry poisoned")
+            .contains(&canonical)
+        {
+            return Ok(canonical);
+        }
+        let ok = self
+            .dirs
+            .lock()
+            .expect("path registry poisoned")
+            .iter()
+            .any(|d| canonical.starts_with(d));
+        if ok {
+            Ok(canonical)
+        } else {
+            Err(FileError::not_authorized(&canonical.to_string_lossy()))
+        }
+    }
+}
+
+/// Canonicalize a path; when the leaf itself does not exist yet (save target),
+/// canonicalize its parent and re-attach the leaf name. This resolves symlink
+/// and `..` games for both cases while rejecting garbage.
+pub fn canonicalize_lenient(raw: &Path) -> Result<PathBuf, FileError> {
+    if raw.as_os_str().is_empty() {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            "路径为空",
+            false,
+        ));
+    }
+    match std::fs::canonicalize(raw) {
+        Ok(p) => Ok(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = raw.parent().ok_or_else(|| {
+                FileError::new(FileErrorCode::InvalidPath, "路径缺少父目录", false)
+            })?;
+            let canonical_parent = std::fs::canonicalize(parent)
+                .map_err(|pe| io_error(&parent.to_string_lossy(), &pe))?;
+            Ok(canonical_parent.join(raw.file_name().ok_or_else(|| {
+                FileError::new(FileErrorCode::InvalidPath, "路径缺少文件名", false)
+            })?))
+        }
+        Err(e) => Err(io_error(&raw.to_string_lossy(), &e)),
+    }
+}
+
+/// Require a regular file (no directories, no fifo fun).
+pub fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
+    let meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    if meta.is_file() {
+        Ok(())
+    } else {
+        Err(FileError::new(
+            FileErrorCode::UnsupportedType,
+            format!("不是常规文件: {}", path.display()),
+            false,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalize_resolves_dotdot() {
+        let base = std::env::temp_dir().join("mivark_paths_test");
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let tricky = base
+            .join("..")
+            .join(base.file_name().unwrap())
+            .join("a.txt");
+        let canonical = canonicalize_lenient(&tricky).unwrap();
+        assert_eq!(canonical, file.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn canonicalize_lenient_accepts_missing_leaf() {
+        let base = std::env::temp_dir().join("mivark_paths_test_missing");
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("does-not-exist-yet.md");
+        let canonical = canonicalize_lenient(&target).unwrap();
+        assert_eq!(
+            canonical,
+            base.canonicalize().unwrap().join("does-not-exist-yet.md")
+        );
+    }
+
+    #[test]
+    fn registry_rejects_unauthorized() {
+        let reg = PathRegistry::new();
+        let base = std::env::temp_dir().join("mivark_paths_test_reg");
+        std::fs::create_dir_all(&base).unwrap();
+        let a = base.join("a.md");
+        std::fs::write(&a, b"hello").unwrap();
+        let b = base.join("b.md");
+        std::fs::write(&b, b"secret").unwrap();
+
+        reg.authorize(&a).unwrap();
+        assert!(reg.ensure_authorized(&a).is_ok());
+        let err = reg.ensure_authorized(&b).unwrap_err();
+        assert_eq!(err.code, FileErrorCode::NotAuthorized);
+        // `..` traversal to an authorized file is fine (same canonical path).
+        let tricky = base.join("..").join(base.file_name().unwrap()).join("a.md");
+        assert!(reg.ensure_authorized(&tricky).is_ok());
+    }
+
+    #[test]
+    fn directory_grant_covers_descendants_but_not_siblings() {
+        let reg = PathRegistry::new();
+        let root = std::env::temp_dir().join("mivark_paths_dir_grant");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub").join("deep")).unwrap();
+        std::fs::write(root.join("sub").join("note.md"), b"# x").unwrap();
+        std::fs::write(root.join("other.txt"), b"x").unwrap();
+
+        reg.authorize(&root).unwrap(); // workspace folder pick
+        // Child file, nested dir, and grandchild all authorized.
+        assert!(
+            reg.ensure_authorized(&root.join("sub").join("note.md"))
+                .is_ok()
+        );
+        assert!(
+            reg.ensure_authorized(&root.join("sub").join("deep"))
+                .is_ok()
+        );
+        assert!(
+            reg.ensure_authorized(&root.join("sub").join("deep").join("a.md"))
+                .is_ok()
+        );
+        // Paths outside the granted tree stay rejected.
+        let err = reg
+            .ensure_authorized(
+                &root
+                    .parent()
+                    .unwrap()
+                    .join("mivark_paths_test_reg")
+                    .join("a.md"),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, FileErrorCode::NotAuthorized);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn directory_grant_symlink_escape_is_rejected() {
+        #[cfg(unix)]
+        {
+            let reg = PathRegistry::new();
+            let root = std::env::temp_dir().join("mivark_paths_dir_symlink");
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let outside = root
+                .parent()
+                .unwrap()
+                .join("mivark_paths_outside_secret.md");
+            std::fs::write(&outside, b"secret").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("leak.md")).unwrap();
+
+            reg.authorize(&root).unwrap();
+            let err = reg.ensure_authorized(&root.join("leak.md")).unwrap_err();
+            assert_eq!(err.code, FileErrorCode::NotAuthorized);
+            let _ = std::fs::remove_file(&outside);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}

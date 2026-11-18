@@ -1,0 +1,111 @@
+import { useEffect } from 'react';
+import { useAppStore } from '../documents/store';
+import { flushDoc as flushEditor } from '../documents/editorRegistry';
+import { DocumentView } from './DocumentView';
+import Explorer from './Explorer';
+import { TabBar } from './TabBar';
+import { StatusBar } from './StatusBar';
+import { Toolbar } from './Toolbar';
+import { ExternalChangeBanner, GuardBanner, Modals, Toasts } from './Overlays';
+import { useShortcuts } from './useShortcuts';
+import { useAppEvents } from './useAppEvents';
+import { Settings, useDocumentPreferences } from './Settings';
+import { useTheme } from './theme';
+import { Welcome } from './Welcome';
+
+export default function App(): React.ReactElement {
+  const docs = useAppStore((s) => s.docs);
+  const activeId = useAppStore((s) => s.activeId);
+  const workspaceDir = useAppStore((s) => s.workspaceDir);
+  const openPaths = useAppStore((s) => s.openPaths);
+  const updatePrefs = useAppStore((s) => s.updatePrefs);
+  const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
+
+  useTheme();
+  useDocumentPreferences();
+  useShortcuts();
+  useAppEvents();
+
+  useEffect(() => {
+    // Expose a minimal hook for E2E harnesses (dev/test mode only).
+    if (!import.meta.env.DEV) return;
+    (window as unknown as Record<string, unknown>).__mivark = {
+      openPaths: (paths: string[]) => void openPaths(paths),
+      openText: (name: string, text: string) => {
+        const { openTextDoc } = useAppStore.getState();
+        return openTextDoc(name, text);
+      },
+      docState: (index?: number) => {
+        const state = useAppStore.getState();
+        const d =
+          index === undefined ? state.docs.find((x) => x.id === state.activeId) : state.docs[index];
+        if (!d) return null;
+        return {
+          id: d.id,
+          mode: d.mode,
+          dirty: d.revision !== d.savedRevision,
+          revision: d.revision,
+          savedRevision: d.savedRevision,
+          preview: d.preview,
+          guardBanner: d.guardBanner,
+          richEligibility: d.richEligibility,
+          externalChanged: d.externalChanged,
+          canonicalText: d.canonicalText,
+        };
+      },
+      editorText: (docId: string) => flushEditor(docId),
+      runMenuAction: (action: string) => {
+        const { runMenuAction } = useAppStore.getState();
+        return runMenuAction(action as Parameters<typeof runMenuAction>[0]);
+      },
+      setPref: updatePrefs,
+    };
+    return () => {
+      delete (window as unknown as Record<string, unknown>).__mivark;
+    };
+  }, [openPaths, updatePrefs]);
+
+  // Window title follows the active document (also the observable used by the
+  // desktop open-file smoke: launching with a file changes the title).
+  useEffect(() => {
+    const name = activeDoc?.file?.displayName ?? null;
+    const dirty = activeDoc && activeDoc.revision !== activeDoc.savedRevision ? '● ' : '';
+    const title = name ? `${dirty}Mivark — ${name}` : 'Mivark';
+    document.title = title;
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    void import('@tauri-apps/api/window')
+      .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
+      .catch(() => undefined);
+  }, [activeDoc]);
+
+  const doc = docs.find((d) => d.id === activeId) ?? null;
+
+  return (
+    <div className="app-shell">
+      <div className="app-main-row">
+        {workspaceDir ? <Explorer key={workspaceDir} /> : null}
+        <div className="app-column">
+          <div className="tab-row">
+            <TabBar />
+            <Toolbar />
+          </div>
+          <GuardBanner />
+          <ExternalChangeBanner />
+          <main className="content">
+            {doc ? (
+              // Remount on reload (generation bump) so no editor keeps stale
+              // content or can flush stale text over the fresh version (R07).
+              <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
+            ) : (
+              <Welcome />
+            )}
+          </main>
+          <StatusBar />
+        </div>
+      </div>
+      <Modals />
+      <Settings />
+      <Toasts />
+    </div>
+  );
+}

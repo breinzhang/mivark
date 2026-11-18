@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <script type="text/javascript">window.__svgPwned = true;</script>
+  <rect width="64" height="64" fill="navy"/>
+  <circle cx="32" cy="32" r="20" fill="gold"/>
+  <image href="https://example.com/track.png" width="1" height="1"/>
+  <a href="https://example.com"><text x="4" y="60" fill="white" font-size="8">evil</text></a>
+</svg>

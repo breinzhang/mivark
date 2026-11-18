@@ -1,0 +1,17 @@
+{
+  "name": "@YOUR_SCOPE/mivark-win32-x64",
+  "version": "0.1.0",
+  "description": "Mivark precompiled desktop payload for Windows x64 (consumed by @YOUR_SCOPE/mivark CLI)",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "payload/",
+    "README.md",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "license": "Apache-2.0"
+}

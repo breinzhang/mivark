@@ -1,0 +1,20 @@
+{
+  "name": "micromark-util-edit-map",
+  "version": "1.0.0-mivark.1",
+  "private": true,
+  "description": "MIT micromark edit map with bounded linear event merging",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "types": "./index.d.ts",
+    "default": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "license"
+  ],
+  "dependencies": {
+    "micromark-util-types": "^2.0.0"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "string": "héllo 世界",
+  "number": 3.25,
+  "negative": -12,
+  "boolTrue": true,
+  "nothing": null,
+  "object": {
+    "nested": {
+      "deep": "value"
+    }
+  },
+  "array": [
+    1,
+    "two",
+    {
+      "three": 3
+    },
+    [
+      4,
+      5
+    ]
+  ],
+  "unicode": "🎉"
+}

@@ -1,0 +1,1027 @@
+import { create } from 'zustand';
+import { invoke } from '../shared/ipc';
+import { isFileError, type MarkdownMode, type OpenResult } from '../shared/types';
+import { describeFileError } from '../shared/errors';
+import { assessRichEditEligibility } from '../features/markdown/guard';
+import { dropStashedRichEditor } from '../features/markdown/richStash';
+import { dropEditorState, flushDoc as flushEditor } from './editorRegistry';
+import {
+  docFromOpenResult,
+  fileKindForPath,
+  isDirty,
+  newUntitledMarkdown,
+  type DocRecord,
+} from './model';
+
+export interface ModalState {
+  kind:
+    | 'about'
+    | 'confirm-close'
+    | 'conflict'
+    | 'overwrite'
+    | 'confirm-quit'
+    | 'confirm-folder'
+    | 'open-folder-window';
+  docId: string;
+  /** SaveAs destination awaiting overwrite confirmation (R01). */
+  targetPath?: string;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+}
+
+export interface Prefs {
+  theme: 'system' | 'light' | 'dark';
+  maxReadingWidth: number;
+  showLineNumbers: boolean;
+  recentFilesEnabled: boolean;
+  fontFamily: string;
+  fontSize: number;
+  autoSave: boolean;
+  autoSaveDelay: number;
+}
+
+const DEFAULT_PREFS: Prefs = {
+  theme: 'system',
+  maxReadingWidth: 0,
+  showLineNumbers: true,
+  recentFilesEnabled: true,
+  fontFamily: '',
+  fontSize: 16,
+  autoSave: false,
+  autoSaveDelay: 1500,
+};
+
+const RECENT_KEY = 'mivark.recentFiles';
+const PREFS_KEY = 'mivark.prefs';
+
+function loadPrefs(): Prefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const stored = JSON.parse(raw) as Partial<Prefs>;
+      return {
+        ...DEFAULT_PREFS,
+        ...stored,
+        // Previous versions persisted the fixed 800px default even though
+        // no reading-width setting existed. Adopt the requested full width.
+        maxReadingWidth: stored.fontSize === undefined ? 0 : (stored.maxReadingWidth ?? 0),
+      };
+    }
+  } catch {
+    /* corrupted prefs fall back to defaults */
+  }
+  return DEFAULT_PREFS;
+}
+
+function loadRecent(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    if (raw) return JSON.parse(raw) as string[];
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+let idCounter = 0;
+const nextId = () => `doc-${Date.now().toString(36)}-${idCounter++}`;
+
+// Serialize saves per document (R02): concurrent save/saveAs on the same doc
+// would race the token check against each other and surface a spurious
+// EXTERNAL_MODIFICATION conflict.
+const saveQueues = new Map<string, Promise<unknown>>();
+
+function serializeSave<T>(docId: string, task: () => Promise<T>): Promise<T> {
+  const prev = saveQueues.get(docId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  saveQueues.set(docId, next);
+  void next.finally(() => {
+    if (saveQueues.get(docId) === next) saveQueues.delete(docId);
+  });
+  return next;
+}
+
+/**
+ * In-flight open_document calls keyed by requested path (G02): two open
+ * requests racing for the same file (repeat OS open event, double-click
+ * racing a menu action) share ONE IPC call and produce ONE tab instead of
+ * two independent buffers for the same path.
+ */
+const externalChecks = new Map<string, number>();
+
+const openInFlight = new Map<string, Promise<OpenResult>>();
+
+function openDocumentOnce(path: string): Promise<OpenResult> {
+  const existing = openInFlight.get(path);
+  if (existing) return existing;
+  const call = invoke('open_document', { path }).finally(() => {
+    if (openInFlight.get(path) === call) openInFlight.delete(path);
+  });
+  openInFlight.set(path, call);
+  return call;
+}
+
+/**
+ * Move a document to a new asset root (R09/RR09): release every asset id
+ * resolved against the OLD root, then bind the new directory. Awaited —
+ * callers bump `assetRootRevision` only afterwards so re-resolution sees the
+ * new root. Returns false when the bind failed (first bind errors must not
+ * be swallowed silently).
+ */
+async function rebindDocumentRoot(documentId: string, path: string): Promise<boolean> {
+  await invoke('release_document_assets', { documentId }).catch(() => undefined);
+  try {
+    await invoke('bind_document_root', { documentId, path });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface AppStore {
+  docs: DocRecord[];
+  activeId: string | null;
+  modal: ModalState | null;
+  toasts: Toast[];
+  prefs: Prefs;
+  recentFiles: string[];
+  /** Authorized workspace directory for the explorer (VSCode-style). */
+  workspaceDir: string | null;
+  settingsOpen: boolean;
+  searchRequest: number;
+
+  // actions
+  openPaths(paths: string[], opts?: { preview?: boolean }): Promise<void>;
+  openFromExplorer(path: string, pin: boolean): Promise<void>;
+  openFolder(): Promise<void>;
+  switchFolder(path: string): void;
+  dropPaths(paths: string[]): Promise<void>;
+  closeFolder(): void;
+  saveAll(): Promise<number>;
+  /** Test/E2E-only: open an in-memory markdown document. */
+  openTextDoc(name: string, text: string): string;
+  openNewMarkdown(): void;
+  activate(id: string): void;
+  applyEdit(id: string, text: string): void;
+  setMode(id: string, mode: MarkdownMode): { ok: boolean; reasons?: string[] };
+  setRichEligibility(id: string, allowed: boolean, reasons: string[]): void;
+  setGuardBanner(id: string, message: string | null): void;
+  setJsonMode(id: string, mode: 'raw' | 'tree'): void;
+  setZoom(id: string, zoom: number, fitToWindow: boolean): void;
+  save(id: string): Promise<boolean>;
+  saveAs(id: string, destination?: string): Promise<boolean>;
+  /** Native close/quit request: intercept, protect unsaved edits (R03). */
+  requestWindowClose(): Promise<void>;
+  reload(id: string): Promise<void>;
+  requestClose(id: string): void;
+  closeDoc(id: string): void;
+  resolveModal(
+    action:
+      | 'save'
+      | 'discard'
+      | 'cancel'
+      | 'reload'
+      | 'saveAs'
+      | 'overwrite'
+      | 'newWindow'
+      | 'currentWindow',
+  ): Promise<void>;
+  runMenuAction(
+    action:
+      | 'settings'
+      | 'about'
+      | 'open'
+      | 'new'
+      | 'save'
+      | 'save-as'
+      | 'close-tab'
+      | 'open-folder'
+      | 'close-folder'
+      | 'save-all'
+      | 'new-window',
+  ): Promise<void>;
+  markExternalChange(path: string): Promise<void>;
+  dismissExternalChange(id: string): void;
+  pushToast(text: string): void;
+  dismissToast(id: number): void;
+  updatePrefs(patch: Partial<Prefs>): void;
+  /** Re-read prefs from localStorage after another window changed them. */
+  syncPrefsFromStorage(): void;
+  clearRecentFiles(): void;
+}
+
+function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): DocRecord[] {
+  return docs.map((d) => (d.id === id ? { ...d, ...patch } : d));
+}
+
+export const useAppStore = create<AppStore>((set, get) => {
+  let workspaceEpoch = 0;
+  /**
+   * Pull pending debounced input out of EVERY mounted editor into the store
+   * (RR05/F02). Any code that judges dirtiness after an await must go through
+   * this first — a clean store snapshot is not proof the editors are empty.
+   */
+  const flushAllEditors = () => {
+    for (const d of get().docs) {
+      const flushed = flushEditor(d.id);
+      if (flushed !== null) get().applyEdit(d.id, flushed);
+    }
+  };
+
+  /**
+   * Flush the editor and hand back the CURRENT doc record (F03): every write
+   * entry that just awaited something (native dialog, save IPC, modal) must
+   * re-acquire its snapshot through this — re-reading the store alone misses
+   * input still parked in editor debounce.
+   */
+  const acquireWritableSnapshot = (id: string): DocRecord | null => {
+    const flushed = flushEditor(id);
+    if (flushed !== null) get().applyEdit(id, flushed);
+    return get().docs.find((d) => d.id === id) ?? null;
+  };
+
+  const performSave = async (id: string): Promise<boolean> => {
+    const doc = acquireWritableSnapshot(id);
+    if (!doc) return false;
+    if (doc.kind !== 'markdown') return false; // JSON/image are always read-only
+    // Paged documents carry only a partial streamed preview; writing their
+    // (partial/empty) canonicalText would produce truncated or empty files
+    // (RR03). Reject at EVERY write entry point.
+    if (doc.paged) {
+      get().pushToast('超过 5 MiB 的分页文档为只读,不支持保存;如需副本请在文件系统中复制。');
+      return false;
+    }
+    if (!doc.file) return performSaveAs(id);
+    // Nothing to write: a double-fire (menu accelerator + keydown) or an
+    // explicit second Cmd+S on a clean document must not touch the disk.
+    if (!isDirty(doc)) return true;
+    // Bind the request to the text/revision being written (R02): edits made
+    // while the request is in flight keep the document dirty.
+    const revisionAtSave = doc.revision;
+    const textAtSave = doc.canonicalText;
+    try {
+      const { identity } = await invoke('save_markdown', {
+        path: doc.file.path,
+        expectedToken: doc.file.fileToken,
+        text: textAtSave,
+        eol: doc.eol,
+        hasBom: doc.hasBom,
+      });
+      set((s) => ({
+        docs: updateDoc(s.docs, id, {
+          file: identity,
+          savedRevision: revisionAtSave,
+          externalChanged: false,
+        }),
+      }));
+      return true;
+    } catch (e) {
+      if (isFileError(e)) {
+        if (e.code === 'EXTERNAL_MODIFICATION') {
+          set((s) => ({
+            docs: updateDoc(s.docs, id, { externalChanged: true }),
+            // RR07: this document's own close-confirmation is superseded by
+            // the conflict — the close cannot proceed until the user resolves
+            // reload/saveAs. An unrelated open modal (another doc's dialog,
+            // saveAll over many docs, N13) stays untouched; that doc surfaces
+            // the external-change banner instead.
+            modal:
+              !s.modal || (s.modal.kind === 'confirm-close' && s.modal.docId === id)
+                ? { kind: 'conflict' as const, docId: id }
+                : s.modal,
+          }));
+          return false;
+        }
+        get().pushToast(describeFileError(e));
+        return false;
+      }
+      get().pushToast(`保存失败:${String(e)}`);
+      return false;
+    }
+  };
+
+  const performSaveAs = async (id: string, destination?: string): Promise<boolean> => {
+    // Flush BEFORE anything else so the write snapshot includes the last
+    // keystrokes (R04).
+    let doc = acquireWritableSnapshot(id);
+    if (!doc || doc.kind !== 'markdown') return false;
+    // Hard reject (RR03): the paged preview holds no full text — a "saved"
+    // copy would be empty/partial, and overwriting the source path would
+    // destroy the original content.
+    if (doc.paged) {
+      get().pushToast('超过 5 MiB 的分页文档为只读,不支持另存为;如需副本请在文件系统中复制。');
+      return false;
+    }
+    let target = destination ?? null;
+    if (!target) {
+      const suggested = doc.file?.displayName ?? 'untitled.md';
+      const picked = await invoke('pick_save_destination', { defaultName: suggested });
+      if (!picked) return false; // user cancelled: keep buffer intact
+      target = picked;
+    }
+    // Re-acquire AFTER the await (F03): input produced while the dialog was
+    // open may still sit in editor debounce — re-reading the store alone
+    // would write the pre-dialog snapshot. Kind/paged are re-validated too:
+    // a reload during the dialog may have swapped the record.
+    doc = acquireWritableSnapshot(id);
+    if (!doc || doc.kind !== 'markdown') return false;
+    if (doc.paged) {
+      get().pushToast('超过 5 MiB 的分页文档为只读,不支持另存为;如需副本请在文件系统中复制。');
+      return false;
+    }
+    const revisionAtSave = doc.revision;
+    try {
+      // Explicit user pick through the native dialog; an existing target still
+      // routes through the PATH_EXISTS confirmation (01-06).
+      const identity = await invoke('save_markdown_as', {
+        path: target,
+        text: doc.canonicalText,
+        eol: doc.eol,
+        hasBom: doc.hasBom,
+        overwritePolicy: 'failIfExists',
+      });
+      // Rebind the asset root BEFORE bumping the revision, so re-resolution
+      // sees the new directory (RR09). Release old asset ids: they resolved
+      // against the previous root and must not be served anymore.
+      const bound = await rebindDocumentRoot(id, target);
+      set((s) => ({
+        docs: updateDoc(s.docs, id, {
+          file: identity,
+          savedRevision: revisionAtSave,
+          externalChanged: false,
+          assetRootRevision: (s.docs.find((d) => d.id === id)?.assetRootRevision ?? 0) + 1,
+        }),
+        modal: null,
+      }));
+      if (!bound) get().pushToast('图片根目录绑定失败,相对图片引用可能无法解析。');
+      return true;
+    } catch (e) {
+      if (isFileError(e)) {
+        if (e.code === 'PATH_EXISTS') {
+          // Remember WHICH destination the user chose (R01): the confirm
+          // dialog must overwrite the picked target, not the original file.
+          set({ modal: { kind: 'overwrite', docId: id, targetPath: target } });
+          return false;
+        }
+        if (e.code === 'EXTERNAL_MODIFICATION') {
+          set((s) => ({ docs: updateDoc(s.docs, id, { externalChanged: true }) }));
+          return false;
+        }
+        get().pushToast(describeFileError(e));
+        return false;
+      }
+      get().pushToast(`另存为失败:${String(e)}`);
+      return false;
+    }
+  };
+
+  return {
+    docs: [],
+    activeId: null,
+    modal: null,
+    toasts: [],
+    prefs: loadPrefs(),
+    recentFiles: loadRecent(),
+    workspaceDir: null,
+    settingsOpen: false,
+    searchRequest: 0,
+
+    openPaths: async (paths, opts) => {
+      const epoch = workspaceEpoch;
+      const preview = opts?.preview ?? false;
+      for (const path of paths) {
+        const kind = fileKindForPath(path);
+        if (!kind) {
+          get().pushToast(`不支持的文件类型:${path}`);
+          continue;
+        }
+        const existing = get().docs.find((d) => d.file?.path === path);
+        if (existing) {
+          // Same path: focus the existing tab, never clobber a dirty buffer (02-02).
+          // A non-preview open (double-click, menu/OS open) also PINS an
+          // existing preview tab (H04): pin intent upgrades monotonically and
+          // is never downgraded by a later preview request.
+          if (!preview && existing.preview) {
+            set((s) => ({ docs: updateDoc(s.docs, existing.id, { preview: false }) }));
+          }
+          set({ activeId: existing.id });
+          continue;
+        }
+        try {
+          const open = await openDocumentOnce(path);
+          if (epoch !== workspaceEpoch) return;
+          // Re-check duplicates AFTER the await (G02): an equivalent path
+          // (different string, same file → same canonical identity) may have
+          // created a tab while this request was in flight — the pre-await
+          // check could not see it. Focus the existing tab; no second buffer,
+          // no second root bind / asset registration for the same file.
+          const dup = get().docs.find((d) => d.file?.path === open.identity.path);
+          if (dup) {
+            // Merged-open pin intent (H04): a double-click racing the first
+            // read shares ONE tab via G02 — the pin request must pin that
+            // tab, not be silently dropped by the dedup.
+            if (!preview && dup.preview) {
+              set((s) => ({ docs: updateDoc(s.docs, dup.id, { preview: false }) }));
+            }
+            set({ activeId: dup.id });
+            continue;
+          }
+          // VSCode semantics: a preview tab replaces the previous preview tab.
+          // Flush first and judge dirty AFTER, so the last debounce input is
+          // never silently dropped (R05); an edited preview gets pinned
+          // instead of deleted.
+          if (preview) {
+            for (const cand of get().docs.filter((d) => d.preview)) {
+              const flushed = flushEditor(cand.id);
+              if (flushed !== null) get().applyEdit(cand.id, flushed);
+            }
+            for (const stale of get().docs.filter((d) => d.preview && !isDirty(d))) {
+              get().closeDoc(stale.id);
+            }
+            set((s) => ({
+              docs: s.docs.map((d) => (d.preview && isDirty(d) ? { ...d, preview: false } : d)),
+            }));
+          }
+          const id = nextId();
+          const doc = docFromOpenResult(id, open);
+          doc.preview = preview;
+          set((s) => ({ docs: [...s.docs, doc], activeId: id }));
+          if (kind === 'image') {
+            try {
+              await invoke('bind_document_root', { documentId: id, path });
+              const asset = await invoke('register_asset', { documentId: id, reference: path });
+              set((s) => ({
+                docs: updateDoc(s.docs, id, { assetId: asset.assetId, imageMime: asset.mime }),
+              }));
+            } catch (e) {
+              set((s) => ({
+                docs: updateDoc(s.docs, id, {
+                  assetError: isFileError(e) ? describeFileError(e) : String(e),
+                }),
+              }));
+            }
+          }
+          if (kind === 'markdown') {
+            // Relative image references resolve against the document's own
+            // directory (R09: previously only image docs bound a root). A
+            // failed bind just leaves relative images unresolved.
+            void rebindDocumentRoot(id, path);
+          }
+          if (get().prefs.recentFilesEnabled) {
+            const list = [path, ...get().recentFiles.filter((p) => p !== path)].slice(0, 20);
+            set({ recentFiles: list });
+            try {
+              localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+            } catch {
+              /* storage full/unavailable: recents are best-effort */
+            }
+          }
+        } catch (e) {
+          get().pushToast(
+            `打开「${path.split(/[\\/]/).pop() ?? path}」失败：${isFileError(e) ? describeFileError(e) : String(e)}`,
+          );
+        }
+      }
+    },
+
+    openNewMarkdown: () => {
+      const id = nextId();
+      const doc = newUntitledMarkdown(id);
+      set((s) => ({ docs: [...s.docs, doc], activeId: id }));
+    },
+
+    openTextDoc: (name, text) => {
+      const id = nextId();
+      const doc = newUntitledMarkdown(id);
+      doc.file = {
+        path: `virtual:/${name}`,
+        displayName: name,
+        kind: 'markdown',
+        fileToken: 'virtual',
+        sizeBytes: text.length,
+        modifiedAtMs: 0,
+      };
+      doc.canonicalText = text;
+      const guard = assessRichEditEligibility(text);
+      doc.richEligibility = { allowed: guard.allowed, reasons: guard.reasons };
+      if (!guard.allowed) {
+        doc.mode = 'source';
+        doc.guardBanner = `富文本编辑不可用：${guard.reasons.join('；')}。已使用源码模式。`;
+      }
+      set((s) => ({ docs: [...s.docs, doc], activeId: id }));
+      return id;
+    },
+
+    openFromExplorer: async (path, pin) => {
+      // Single-click previews; double-click pins. An existing tab is focused
+      // and pinned on double-click; a preview is replaced on next preview.
+      const existing = get().docs.find((d) => d.file?.path === path);
+      if (existing) {
+        if (pin && existing.preview) {
+          set((s) => ({ docs: updateDoc(s.docs, existing.id, { preview: false }) }));
+        }
+        set({ activeId: existing.id });
+        return;
+      }
+      await get().openPaths([path], { preview: !pin });
+    },
+
+    openFolder: async () => {
+      const dir = await invoke('pick_folder');
+      if (!dir) return; // cancelled
+      get().switchFolder(dir);
+    },
+
+    dropPaths: async (paths) => {
+      const authorized = await invoke('authorize_paths', { paths });
+      for (const path of authorized) {
+        if (await invoke('path_is_directory', { path })) {
+          if (get().workspaceDir || get().docs.length) {
+            set({ modal: { kind: 'open-folder-window', docId: '', targetPath: path } });
+            return;
+          }
+          get().switchFolder(path);
+        } else await get().openPaths([path]);
+      }
+    },
+
+    switchFolder: (path) => {
+      if (path === get().workspaceDir) return;
+      flushAllEditors();
+      if (get().docs.some(isDirty)) {
+        set({ modal: { kind: 'confirm-folder', docId: get().activeId ?? '', targetPath: path } });
+        return;
+      }
+      workspaceEpoch++;
+      for (const d of [...get().docs]) get().closeDoc(d.id);
+      set({ workspaceDir: path });
+    },
+
+    closeFolder: () => set({ workspaceDir: null }),
+
+    saveAll: async () => {
+      // Flush EVERY markdown editor first (RR05): pending debounced input
+      // must land in the store before dirty is judged — filtering first
+      // silently skipped clean-but-just-typed docs.
+      flushAllEditors();
+      let saved = 0;
+      for (const doc of get().docs) {
+        if (doc.kind === 'markdown' && isDirty(doc)) {
+          const ok = await get().save(doc.id);
+          if (ok) saved++;
+        }
+      }
+      return saved;
+    },
+
+    activate: (id) => {
+      // Flush before switching tabs so the outgoing editor's state is captured.
+      const outgoing = get().activeId;
+      if (outgoing) {
+        const flushed = flushEditor(outgoing);
+        if (flushed !== null) get().applyEdit(outgoing, flushed);
+      }
+      set({ activeId: id });
+    },
+
+    applyEdit: (id, text) =>
+      set((s) => {
+        const doc = s.docs.find((d) => d.id === id);
+        if (!doc || doc.kind !== 'markdown') return s;
+        if (text === doc.canonicalText) return s;
+        const guard = doc.mode === 'wysiwyg' ? assessRichEditEligibility(text) : null;
+        const fallback: Partial<DocRecord> =
+          guard && !guard.allowed
+            ? {
+                mode: 'source',
+                richEligibility: { allowed: false, reasons: guard.reasons },
+                guardBanner: `富文本编辑不可用：${guard.reasons.join('；')}。已使用源码模式，修改已保留。`,
+              }
+            : {};
+        return {
+          docs: updateDoc(s.docs, id, {
+            canonicalText: text,
+            revision: doc.revision + 1,
+            ...fallback,
+          }),
+        };
+      }),
+
+    setMode: (id, mode) => {
+      let doc = get().docs.find((d) => d.id === id);
+      if (!doc || doc.kind !== 'markdown') return { ok: false, reasons: ['不是 Markdown 文档'] };
+      if (doc.mode === mode) return { ok: true };
+      // Flush any pending editor text BEFORE switching so no mode can observe
+      // stale canonicalText (02-ARCHITECTURE.md §4.2).
+      const flushed = flushEditor(id);
+      if (flushed !== null) get().applyEdit(id, flushed);
+      doc = get().docs.find((d) => d.id === id);
+      if (!doc || doc.kind !== 'markdown') return { ok: false, reasons: ['不是 Markdown 文档'] };
+      if (mode === 'wysiwyg') {
+        if (doc.paged) {
+          get().setGuardBanner(id, '文件过大(>5 MiB),WYSIWYG 已禁用;请使用源码模式。');
+          return { ok: false, reasons: ['文件过大'] };
+        }
+        if (doc.mixedEol) {
+          get().setGuardBanner(
+            id,
+            '文件包含混合换行符(LF/CRLF 混用),WYSIWYG 已禁用以避免规范化丢失;请使用源码模式。',
+          );
+          return { ok: false, reasons: ['混合换行符'] };
+        }
+        // Re-assess on every entry so source edits that removed unsafe syntax
+        // re-enable WYSIWYG (fixture-driven allowlist, 04-03).
+        const guard = assessRichEditEligibility(doc.canonicalText);
+        set((s) => ({
+          docs: updateDoc(s.docs, id, {
+            richEligibility: { allowed: guard.allowed, reasons: guard.reasons },
+          }),
+        }));
+        if (!guard.allowed) {
+          get().setGuardBanner(
+            id,
+            `富文本编辑不可用：${guard.reasons.join('；')}。请使用源码模式。`,
+          );
+          return { ok: false, reasons: guard.reasons };
+        }
+      }
+      set((s) => ({ docs: updateDoc(s.docs, id, { mode, guardBanner: null }) }));
+      return { ok: true };
+    },
+
+    setRichEligibility: (id, allowed, reasons) =>
+      set((s) => ({ docs: updateDoc(s.docs, id, { richEligibility: { allowed, reasons } }) })),
+
+    setGuardBanner: (id, message) =>
+      set((s) => ({ docs: updateDoc(s.docs, id, { guardBanner: message }) })),
+
+    setJsonMode: (id, mode) => set((s) => ({ docs: updateDoc(s.docs, id, { jsonMode: mode }) })),
+
+    setZoom: (id, zoom, fitToWindow) =>
+      set((s) => ({ docs: updateDoc(s.docs, id, { zoom, fitToWindow }) })),
+
+    save: (id) => serializeSave(id, () => performSave(id)),
+
+    saveAs: (id, destination) => serializeSave(id, () => performSaveAs(id, destination)),
+
+    requestWindowClose: async () => {
+      // Native close/quit was requested (R03). Flush every mounted editor
+      // BEFORE judging dirty state so debounced input is never lost.
+      flushAllEditors();
+      const dirty = get().docs.some((d) => d.kind === 'markdown' && isDirty(d));
+      if (!dirty) {
+        await invoke('confirm_close').catch(() => undefined);
+        return;
+      }
+      const docId = get().activeId ?? get().docs.find((d) => isDirty(d))?.id ?? '';
+      set({ modal: { kind: 'confirm-quit', docId } });
+    },
+
+    reload: async (id) => {
+      // Pull debounced editor input into the store FIRST (G01): the revision
+      // recorded below must already include every keystroke typed so far —
+      // input still inside the 200 ms debounce window would otherwise be
+      // misread as "no new input" and overwritten by the disk response.
+      const flushed = flushEditor(id);
+      if (flushed !== null) get().applyEdit(id, flushed);
+      const doc = get().docs.find((d) => d.id === id);
+      if (!doc?.file) return;
+      const pathAtRequest = doc.file.path;
+      const revisionAtRequest = doc.revision;
+      const generationAtRequest = doc.generation;
+      try {
+        const open = await invoke('open_document', { path: pathAtRequest });
+        // Flush again after the await (G01): input typed while the request
+        // was in flight is exactly what a blind "apply fresh" would destroy.
+        const late = flushEditor(id);
+        if (late !== null) get().applyEdit(id, late);
+        const current = get().docs.find((d) => d.id === id);
+        // Stale response (G01): the tab was closed, saveAs moved the file to
+        // another path, or a newer reload already replaced the buffer.
+        if (!current?.file || current.file.path !== pathAtRequest) return;
+        if (current.generation !== generationAtRequest) return;
+        if (current.revision !== revisionAtRequest) {
+          // The user edited during the reload wait: applying the disk text
+          // now would silently drop unsaved input. Keep the buffer dirty and
+          // let the user re-confirm; never force-clear dirty (G01).
+          get().pushToast('重载期间有新的编辑,已保留当前内容;请重新确认后再重载。');
+          return;
+        }
+        const fresh = docFromOpenResult(id, open);
+        set((s) => ({
+          docs: updateDoc(s.docs, id, {
+            ...fresh,
+            generation: generationAtRequest + 1,
+            file: open.identity,
+          }),
+          modal: null,
+        }));
+      } catch (e) {
+        get().pushToast(isFileError(e) ? describeFileError(e) : `重载失败:${String(e)}`);
+      }
+    },
+
+    requestClose: (id) => {
+      // Pull the final text out of any mounted editor BEFORE the dirty check so
+      // the last keystrokes are never silently dropped by the debounce.
+      const flushed = flushEditor(id);
+      if (flushed !== null) get().applyEdit(id, flushed);
+      const doc = get().docs.find((d) => d.id === id);
+      if (!doc) return;
+      if (isDirty(doc)) {
+        set({ modal: { kind: 'confirm-close', docId: id } });
+        return;
+      }
+      get().closeDoc(id);
+    },
+
+    closeDoc: (id) => {
+      void invoke('release_document_assets', { documentId: id }).catch(() => undefined);
+      dropEditorState(id); // cached undo history dies with the document (R13)
+      dropStashedRichEditor(id); // stashed WYSIWYG editor too (R13)
+      set((s) => {
+        const idx = s.docs.findIndex((d) => d.id === id);
+        const docs = s.docs.filter((d) => d.id !== id);
+        let activeId = s.activeId;
+        if (s.activeId === id) {
+          activeId = docs[Math.min(idx, docs.length - 1)]?.id ?? null;
+        }
+        return { docs, activeId, modal: null };
+      });
+    },
+
+    resolveModal: async (action) => {
+      const { modal } = get();
+      if (!modal) return;
+      const { kind, docId } = modal;
+      if (kind === 'about') {
+        set({ modal: null });
+        return;
+      }
+      if (kind === 'open-folder-window') {
+        if (action === 'currentWindow' && modal.targetPath) {
+          set({ modal: null });
+          get().switchFolder(modal.targetPath);
+          return;
+        }
+        if (action === 'newWindow' && modal.targetPath) {
+          try {
+            await invoke('open_folder_window', { path: modal.targetPath });
+          } catch (e) {
+            get().pushToast(`新窗口打开失败:${isFileError(e) ? describeFileError(e) : String(e)}`);
+            return;
+          }
+        }
+        set({ modal: null });
+        return;
+      }
+      if (kind === 'confirm-folder') {
+        if (action === 'cancel') {
+          set({ modal: null });
+          return;
+        }
+        if (action === 'save') {
+          await get().saveAll();
+          flushAllEditors();
+          if (get().docs.some(isDirty)) return;
+        } else if (action !== 'discard') return;
+        workspaceEpoch++;
+        for (const d of [...get().docs]) get().closeDoc(d.id);
+        set({ workspaceDir: modal.targetPath ?? null, modal: null });
+        return;
+      }
+      if (kind === 'confirm-close') {
+        if (action === 'cancel') {
+          // T-007: cancel keeps tab + edits + disk untouched.
+          set({ modal: null });
+          return;
+        }
+        if (action === 'discard') {
+          get().closeDoc(docId);
+          return;
+        }
+        if (action === 'save') {
+          const ok = await get().save(docId);
+          if (!ok) return; // failed / conflict: tab stays (conflict modal took over, RR07)
+          // Re-check AFTER the save (RR04): a snapshot that wrote
+          // successfully is not proof the CURRENT buffer is saved — edits
+          // that landed while the request was in flight keep the tab open.
+          const current = acquireWritableSnapshot(docId);
+          if (!current) return;
+          if (isDirty(current)) {
+            get().pushToast('保存期间有新的输入,标签页已保留;请再次保存。');
+            return; // confirm-close stays up for another round
+          }
+          get().closeDoc(docId);
+          return;
+        }
+      }
+      if (kind === 'conflict') {
+        if (action === 'cancel') set({ modal: null });
+        if (action === 'reload') await get().reload(docId);
+        if (action === 'saveAs') await get().saveAs(docId);
+        return;
+      }
+      if (kind === 'overwrite') {
+        // Overwrite the destination the user actually picked in the save
+        // dialog (R01) — falling back to the current file only when the
+        // modal carries no target (should not happen).
+        const target =
+          modal.targetPath ?? get().docs.find((d) => d.id === docId)?.file?.path ?? null;
+        if (action === 'overwrite' && target) {
+          await serializeSave(docId, async () => {
+            // Snapshot AFTER the modal await (F03): late editor input must be
+            // part of the overwritten file, not left behind in the buffer.
+            const doc = acquireWritableSnapshot(docId);
+            if (!doc) {
+              set({ modal: null });
+              return;
+            }
+            // Defensive (RR03): paged docs can no longer reach the overwrite
+            // dialog, but the write entry stays guarded anyway.
+            if (doc.paged) {
+              get().pushToast('超过 5 MiB 的分页文档为只读,不支持覆盖保存。');
+              set({ modal: null });
+              return;
+            }
+            const revisionAtSave = doc.revision;
+            try {
+              const identity = await invoke('save_markdown_as', {
+                path: target,
+                text: doc.canonicalText,
+                eol: doc.eol,
+                hasBom: doc.hasBom,
+                overwritePolicy: 'overwrite',
+              });
+              const bound = await rebindDocumentRoot(docId, target);
+              set((s) => ({
+                docs: updateDoc(s.docs, docId, {
+                  file: identity,
+                  savedRevision: revisionAtSave,
+                  externalChanged: false,
+                  assetRootRevision:
+                    (s.docs.find((d) => d.id === docId)?.assetRootRevision ?? 0) + 1,
+                }),
+                modal: null,
+              }));
+              if (!bound) get().pushToast('图片根目录绑定失败,相对图片引用可能无法解析。');
+            } catch (e) {
+              get().pushToast(isFileError(e) ? describeFileError(e) : `保存失败:${String(e)}`);
+              set({ modal: null });
+            }
+          });
+        } else {
+          set({ modal: null });
+        }
+        return;
+      }
+      if (kind === 'confirm-quit') {
+        set({ modal: null });
+        if (action === 'cancel') return;
+        if (action === 'discard') {
+          for (const d of [...get().docs]) get().closeDoc(d.id);
+          await invoke('confirm_close').catch(() => undefined);
+          return;
+        }
+        if (action === 'save') {
+          await get().saveAll();
+          // Final flush (F02): input that landed while the save requests were
+          // in flight may still sit in editor debounce — pulling it out now
+          // is the only proof the CURRENT buffers, not just the written
+          // snapshots, are saved. Same contract as confirm-close (RR04).
+          flushAllEditors();
+          const stillDirty = get().docs.some((d) => d.kind === 'markdown' && isDirty(d));
+          if (!stillDirty) {
+            await invoke('confirm_close').catch(() => undefined);
+          } else {
+            get().pushToast('保存期间有新的输入,窗口已保留;请再次保存。');
+          }
+          // Otherwise: keep the window open — the per-doc conflict banners
+          // show what needs resolving; quitting stays blocked.
+        }
+      }
+    },
+
+    runMenuAction: async (action) => {
+      const store = get();
+      const activeId = store.activeId;
+      switch (action) {
+        case 'settings':
+          set({ settingsOpen: true });
+          break;
+        case 'about':
+          set({ modal: { kind: 'about', docId: '' } });
+          break;
+        case 'open': {
+          const paths = await invoke('pick_open_files');
+          await store.openPaths(paths as string[]);
+          break;
+        }
+        case 'open-folder':
+          await store.openFolder();
+          break;
+        case 'close-folder':
+          store.closeFolder();
+          break;
+        case 'new':
+          store.openNewMarkdown();
+          break;
+        case 'new-window':
+          // Handled natively by the Rust menu handler; nothing to do here.
+          break;
+        case 'save':
+          if (activeId) void store.save(activeId);
+          break;
+        case 'save-as':
+          if (activeId) void store.saveAs(activeId);
+          break;
+        case 'save-all':
+          void store.saveAll();
+          break;
+        case 'close-tab':
+          if (activeId) store.requestClose(activeId);
+          break;
+      }
+    },
+
+    markExternalChange: async (path) => {
+      // Watcher notifications can arrive before OR after the save response.
+      // Wait for our queued writes, then compare the actual disk version.
+      const ids = get()
+        .docs.filter((d) => d.file?.path === path)
+        .map((d) => d.id);
+      await Promise.all(ids.map((id) => saveQueues.get(id)?.catch(() => undefined)));
+      const check = (externalChecks.get(path) ?? 0) + 1;
+      externalChecks.set(path, check);
+      const before = new Map(get().docs.map((d) => [d.id, d.file?.fileToken]));
+      try {
+        const disk = await invoke('stat_document', { path });
+        if (externalChecks.get(path) !== check) return;
+        set((s) => ({
+          docs: s.docs.map((d) =>
+            d.file?.path === path && before.get(d.id) === d.file.fileToken
+              ? { ...d, externalChanged: d.file.fileToken !== disk.fileToken }
+              : d,
+          ),
+        }));
+      } catch {
+        if (externalChecks.get(path) !== check) return;
+        set((s) => ({
+          docs: s.docs.map((d) =>
+            d.file?.path === path && before.get(d.id) === d.file.fileToken
+              ? { ...d, externalChanged: true }
+              : d,
+          ),
+        }));
+      }
+    },
+
+    dismissExternalChange: (id) =>
+      set((s) => ({ docs: updateDoc(s.docs, id, { externalChanged: false }) })),
+
+    pushToast: (text) =>
+      set((s) => ({ toasts: [...s.toasts, { id: Date.now() + Math.random(), text }] })),
+
+    dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+    updatePrefs: (patch) =>
+      set((s) => {
+        const prefs = { ...s.prefs, ...patch };
+        prefs.fontSize = Math.max(
+          10,
+          Math.min(40, Number.isFinite(prefs.fontSize) ? prefs.fontSize : 16),
+        );
+        prefs.autoSaveDelay = Math.max(
+          500,
+          Math.min(60000, Number.isFinite(prefs.autoSaveDelay) ? prefs.autoSaveDelay : 1500),
+        );
+        try {
+          localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+        } catch {
+          /* best-effort */
+        }
+        return { prefs };
+      }),
+
+    syncPrefsFromStorage: () =>
+      set((s) => {
+        const prefs = loadPrefs();
+        // No write-back: the storage event already means the key changed.
+        return prefs === s.prefs || JSON.stringify(prefs) === JSON.stringify(s.prefs)
+          ? s
+          : { prefs };
+      }),
+
+    clearRecentFiles: () => {
+      set({ recentFiles: [] });
+      try {
+        localStorage.removeItem(RECENT_KEY);
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+});

@@ -1,0 +1,557 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+use crate::error::{FileError, FileErrorCode, io_error};
+use crate::types::{Eol, FileIdentity, FileKind};
+
+/// Inline text thresholds from 01-PRODUCT-SPEC.md §6. Larger files are opened
+/// paged (text omitted; the UI drives `read_file_page`).
+pub const MARKDOWN_INLINE_MAX: u64 = 5 * 1024 * 1024;
+pub const JSON_INLINE_MAX: u64 = 32 * 1024 * 1024;
+pub const IMAGE_INLINE_MAX: u64 = 50 * 1024 * 1024;
+/// Hard cap for a single `read_file_page` call (04-INTERFACES §2).
+pub const PAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+pub const MARKDOWN_EXTS: &[&str] = &["md", "markdown", "mdown"];
+pub const JSON_EXTS: &[&str] = &["json"];
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"];
+
+pub fn kind_for_extension(path: &Path) -> Option<FileKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if MARKDOWN_EXTS.contains(&ext.as_str()) {
+        Some(FileKind::Markdown)
+    } else if JSON_EXTS.contains(&ext.as_str()) {
+        Some(FileKind::Json)
+    } else if IMAGE_EXTS.contains(&ext.as_str()) {
+        Some(FileKind::Image)
+    } else {
+        None
+    }
+}
+
+/// Content-sniff image families by magic bytes. The extension is only a hint;
+/// the payload must agree (05-QUALITY §6, fake-extension fixtures).
+pub fn sniff_image_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff] {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 2 && bytes[..2] == [0x42, 0x4d] {
+        return Some("image/bmp");
+    }
+    if bytes.starts_with(b"<?xml") || bytes.starts_with(b"<svg") || bytes.starts_with(b"<!--") {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// Token for a not-yet-existing file; cannot collide with sha256 hex output.
+pub const MISSING_FILE_TOKEN: &str = "missing";
+
+pub fn file_identity(
+    path: &Path,
+    kind: FileKind,
+    token: String,
+) -> Result<FileIdentity, FileError> {
+    let meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    let modified_at_ms = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(FileIdentity {
+        path: path.to_string_lossy().into_owned(),
+        display_name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+        kind,
+        file_token: token,
+        size_bytes: meta.len(),
+        modified_at_ms,
+    })
+}
+
+/// Token of the current on-disk content, or MISSING_FILE_TOKEN. Files up to
+/// `CONTENT_HASH_LIMIT` are hashed byte-exactly; larger ones get a lightweight
+/// size+mtime identity so paged reads / watcher events / stat checks never
+/// re-read a whole huge file just for the version guard (R08).
+pub const CONTENT_HASH_LIMIT: u64 = 8 * 1024 * 1024;
+
+pub fn current_token(path: &Path) -> Result<String, FileError> {
+    let meta = match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(MISSING_FILE_TOKEN.to_string());
+        }
+        Err(e) => return Err(io_error(&path.to_string_lossy(), &e)),
+        Ok(m) => m,
+    };
+    if meta.len() > CONTENT_HASH_LIMIT {
+        let mtime_ms = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        return Ok(format!("lite:{}:{}", meta.len(), mtime_ms));
+    }
+    let bytes = std::fs::read(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    Ok(sha256_hex(&bytes))
+}
+
+/// Token for content we just wrote (RR06): MUST be byte-identical in format
+/// to what `current_token` returns for the same file, so the post-save
+/// identity, the next save's expected-token check, `stat_document` and the
+/// watcher's self-write echo comparison can never disagree. Previously the
+/// save path always returned a sha256 hex while reads returned `lite:…` for
+/// files over the limit — a guaranteed false EXTERNAL_MODIFICATION on the
+/// second save of any >8 MiB document. Bytes below the limit are hashed in
+/// memory (no re-read); larger files take the on-disk lite token.
+pub fn token_for_written(path: &Path, bytes: &[u8]) -> Result<String, FileError> {
+    if bytes.len() as u64 <= CONTENT_HASH_LIMIT {
+        return Ok(sha256_hex(bytes));
+    }
+    current_token(path)
+}
+
+/// How many bytes of `buf` form text that ends on a UTF-8 character boundary:
+/// a multi-byte char that CONTINUES in the next page is deferred (trimmed),
+/// while a complete trailing char is kept (R12 — the old trim dropped it and
+/// could stall `next_byte_offset`). Leading continuation bytes (offset landed
+/// mid-char) are skipped so every non-EOF page makes progress. Invalid lead
+/// bytes (0x80..=0xC1, 0xF5..=0xFF) are dropped rather than replaced.
+pub fn utf8_page_prefix(buf: &[u8]) -> usize {
+    let filled = buf.len();
+    let mut start = 0;
+    while start < filled && (buf[start] & 0xc0) == 0x80 {
+        start += 1;
+    }
+    let body = &buf[start..];
+    let body_len = body.len();
+    let mut i = body_len;
+    while i > 0 && (body[i - 1] & 0xc0) == 0x80 {
+        i -= 1;
+    }
+    if i == 0 {
+        // The whole body is one truncated char: defer it all.
+        return start;
+    }
+    let lead = body[i - 1];
+    let expected = match lead {
+        0x00..=0x7F => 0,
+        0xC2..=0xDF => 1,
+        0xE0..=0xEF => 2,
+        0xF0..=0xF4 => 3,
+        _ => return start + i - 1, // invalid lead byte: drop it
+    };
+    if expected == 0 {
+        if body_len > i {
+            // Trailing continuation bytes with no lead byte (orphan tail).
+            return start + i;
+        }
+        start + body_len // ends exactly on a boundary
+    } else if body_len - i >= expected {
+        start + body_len // complete trailing char: keep it (R12)
+    } else {
+        start + i - 1 // char splits across pages: defer to the next page
+    }
+}
+
+#[derive(Debug)]
+pub struct DecodedText {
+    pub text: String,
+    pub eol: Eol,
+    pub has_bom: bool,
+    pub mixed_eol: bool,
+}
+
+/// Decode file bytes as UTF-8, stripping a UTF-8 BOM when present.
+/// Any other BOM (UTF-16/32) or invalid UTF-8 is a hard error — we never
+/// silently transcode user files (01-PRODUCT-SPEC.md §5).
+pub fn decode_text(bytes: &[u8]) -> Result<DecodedText, FileError> {
+    if bytes.len() >= 2 && bytes[..2] == [0xff, 0xfe] {
+        return Err(FileError::new(
+            FileErrorCode::InvalidUtf8,
+            "文件是 UTF-16(LE BOM);Mivark 仅支持 UTF-8 文本,请先转码",
+            false,
+        ));
+    }
+    if bytes.len() >= 2 && bytes[..2] == [0xfe, 0xff] {
+        return Err(FileError::new(
+            FileErrorCode::InvalidUtf8,
+            "文件是 UTF-16(BE BOM);Mivark 仅支持 UTF-8 文本,请先转码",
+            false,
+        ));
+    }
+    let (has_bom, body) = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf][..]) {
+        Some(rest) => (true, rest),
+        None => (false, bytes),
+    };
+    let text = String::from_utf8(body.to_vec()).map_err(|e| {
+        FileError::new(
+            FileErrorCode::InvalidUtf8,
+            format!(
+                "文件不是有效 UTF-8(位置 {} 附近)",
+                e.utf8_error().valid_up_to()
+            ),
+            false,
+        )
+    })?;
+    let has_crlf = text.contains("\r\n");
+    let has_bare_lf = text.replace("\r\n", "").contains('\n');
+    let has_bare_cr = text.replace("\r\n", "").contains('\r');
+    let eol = if has_crlf { Eol::Crlf } else { Eol::Lf };
+    let mixed_eol = (has_crlf && has_bare_lf) || has_bare_cr;
+    Ok(DecodedText {
+        text,
+        eol,
+        has_bom,
+        mixed_eol,
+    })
+}
+
+/// Encode canonical LF text back to the file's EOL/BOM style.
+pub fn encode_text(text: &str, eol: Eol, has_bom: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 4);
+    if has_bom {
+        out.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+    }
+    match eol {
+        Eol::Lf => out.extend_from_slice(text.as_bytes()),
+        Eol::Crlf => {
+            // Text is canonical LF internally.
+            let mut first = true;
+            for segment in text.split('\n') {
+                if !first {
+                    out.extend_from_slice(b"\r\n");
+                }
+                out.extend_from_slice(segment.trim_end_matches('\r').as_bytes());
+                first = false;
+            }
+        }
+    }
+    out
+}
+
+/// Read the first bytes of a file for sniffing.
+pub fn read_head(path: &Path, n: u64) -> Result<Vec<u8>, FileError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+    let limit = n.min(PAGE_MAX_BYTES);
+    let mut buf = vec![0u8; limit as usize];
+    let mut read_total = 0usize;
+    while read_total < buf.len() {
+        let n = f
+            .read(&mut buf[read_total..])
+            .map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+        if n == 0 {
+            break;
+        }
+        read_total += n;
+    }
+    buf.truncate(read_total);
+    let _ = f.seek(SeekFrom::Start(0));
+    Ok(buf)
+}
+
+/// Atomic replace: write to a unique temp file in the same directory, flush +
+/// fsync, then rename over the target. std::fs::rename is atomic on POSIX and
+/// maps to MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows/NTFS. Original
+/// permissions are carried over; the temp file is removed on any failure so a
+/// failed save never truncates or corrupts the existing file.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "目标路径缺少父目录", false))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "目标路径缺少文件名", false))?;
+
+    let original_mode = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(path).ok().map(|m| m.permissions().mode())
+        }
+        #[cfg(not(unix))]
+        {
+            None::<u32>
+        }
+    };
+
+    let mut tmp = dir.to_path_buf();
+    let tmp_name = format!(
+        ".{}.mivark-tmp-{}",
+        file_name.to_string_lossy(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    tmp.push(tmp_name);
+
+    let write_all = |tmp: &PathBuf| -> Result<(), FileError> {
+        let mut f = std::fs::File::create(tmp).map_err(|e| io_error(&tmp.to_string_lossy(), &e))?;
+        f.write_all(bytes)
+            .map_err(|e| io_error(&tmp.to_string_lossy(), &e))?;
+        f.sync_all()
+            .map_err(|e| io_error(&tmp.to_string_lossy(), &e))?;
+        Ok(())
+    };
+
+    let result = write_all(&tmp);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    #[cfg(unix)]
+    if let Some(mode) = original_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+    }
+
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_error(&path.to_string_lossy(), &e));
+    }
+
+    // Best-effort directory fsync so the rename itself is durable.
+    #[cfg(unix)]
+    {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mivark_files_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn kind_detection_by_extension() {
+        assert_eq!(
+            kind_for_extension(Path::new("a/b.MD")),
+            Some(FileKind::Markdown)
+        );
+        assert_eq!(
+            kind_for_extension(Path::new("x.json")),
+            Some(FileKind::Json)
+        );
+        assert_eq!(
+            kind_for_extension(Path::new("x.PNG")),
+            Some(FileKind::Image)
+        );
+        assert_eq!(kind_for_extension(Path::new("x.exe")), None);
+    }
+
+    #[test]
+    fn image_sniffing_detects_real_content() {
+        let png = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        assert_eq!(sniff_image_kind(&png), Some("image/png"));
+        assert_eq!(sniff_image_kind(b"GIF89a---"), Some("image/gif"));
+        assert_eq!(sniff_image_kind(b"RIFF1234WEBPVP8"), Some("image/webp"));
+        assert_eq!(sniff_image_kind(b"<svg xmlns='..."), Some("image/svg+xml"));
+        assert_eq!(sniff_image_kind(b"hello world, not an image"), None);
+    }
+
+    #[test]
+    fn decode_rejects_invalid_utf8_and_utf16() {
+        let err = decode_text(&[0x68, 0xff, 0x65]).unwrap_err();
+        assert_eq!(err.code, FileErrorCode::InvalidUtf8);
+        let err16 = decode_text(&[0xff, 0xfe, 0x68, 0x00]).unwrap_err();
+        assert_eq!(err16.code, FileErrorCode::InvalidUtf8);
+    }
+
+    #[test]
+    fn decode_strips_bom_and_detects_eol() {
+        let d = decode_text("﻿line1\r\nline2\r\n".as_bytes()).unwrap();
+        assert!(d.has_bom);
+        assert_eq!(d.eol, Eol::Crlf);
+        assert_eq!(d.text, "line1\r\nline2\r\n");
+
+        let d2 = decode_text(b"a\nb\r\nc").unwrap();
+        assert!(!d2.has_bom);
+        assert!(d2.mixed_eol);
+
+        let d3 = decode_text(b"a\rbb\rc").unwrap();
+        assert!(d3.mixed_eol); // bare CR
+    }
+
+    #[test]
+    fn encode_roundtrip_lf_crlf_bom() {
+        let text = "a\nb\nc";
+        assert_eq!(encode_text(text, Eol::Lf, false), b"a\nb\nc");
+        assert_eq!(encode_text(text, Eol::Crlf, false), b"a\r\nb\r\nc");
+        let with_bom = encode_text("x", Eol::Lf, true);
+        assert_eq!(&with_bom[..3], &[0xef, 0xbb, 0xbf]);
+        // round-trip: decode preserves the file's EOLs (the UI layer normalizes
+        // to LF and re-encodes on save — 04-INTERFACES "文本版本规则").
+        let d = decode_text(&encode_text(text, Eol::Crlf, true)).unwrap();
+        assert_eq!(d.text, "a\r\nb\r\nc");
+        assert!(d.has_bom);
+        assert_eq!(d.eol, Eol::Crlf);
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_preserves() {
+        let dir = tmpdir("atomic");
+        let target = dir.join("note.md");
+        std::fs::write(&target, b"old-bytes").unwrap();
+        let before = std::fs::read(&target).unwrap();
+
+        atomic_write(&target, b"new-bytes!").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-bytes!");
+        // No temp residue left behind.
+        let residue: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("mivark-tmp"))
+            .collect();
+        assert!(residue.is_empty());
+        assert_ne!(before, b"new-bytes!".to_vec());
+    }
+
+    #[test]
+    fn atomic_write_failure_keeps_original() {
+        let dir = tmpdir("atomic_fail");
+        let target = dir.join("note.md");
+        std::fs::write(&target, b"precious").unwrap();
+        // A directory cannot replace a file via rename; forces an error path.
+        let blocker = dir.join("blocker");
+        std::fs::create_dir(&blocker).unwrap();
+        // Target itself stays a file; simulate failure by making the temp
+        // creation fail: use a read-only parent on unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&dir).unwrap().permissions();
+            perm.set_mode(0o500);
+            std::fs::set_permissions(&dir, perm.clone()).unwrap();
+            let err = atomic_write(&target, b"nope");
+            perm.set_mode(0o700);
+            std::fs::set_permissions(&dir, perm).unwrap();
+            assert!(err.is_err(), "write into read-only dir must fail");
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"precious",
+                "original must survive"
+            );
+        }
+        let _ = blocker; // silence unused on non-unix
+    }
+
+    #[test]
+    fn token_changes_when_content_changes() {
+        let dir = tmpdir("token");
+        let f = dir.join("t.md");
+        assert_eq!(current_token(&f).unwrap(), MISSING_FILE_TOKEN);
+        std::fs::write(&f, b"v1").unwrap();
+        let t1 = current_token(&f).unwrap();
+        std::fs::write(&f, b"v2").unwrap();
+        let t2 = current_token(&f).unwrap();
+        assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn token_stays_exact_for_large_files_across_accesses() {
+        let dir = tmpdir("token_lite");
+        let f = dir.join("big.bin");
+        let big = vec![b'a'; (CONTENT_HASH_LIMIT + 1) as usize];
+        std::fs::write(&f, &big).unwrap();
+        let t1 = current_token(&f).unwrap();
+        let t2 = current_token(&f).unwrap();
+        assert!(t1.starts_with("lite:"), "large file uses lite token: {t1}");
+        assert_eq!(t1, t2, "lite token must be stable across reads");
+        // Shrinking below the limit switches back to exact content hashing.
+        std::fs::write(&f, b"small").unwrap();
+        let small = current_token(&f).unwrap();
+        assert_eq!(small.len(), 64, "small files hash to hex sha256: {small}");
+        assert_eq!(small, sha256_hex(b"small"));
+    }
+
+    #[test]
+    fn token_for_written_matches_current_token_at_the_boundary() {
+        // RR06: whatever the save path returns must equal what the NEXT
+        // current_token call produces, or the second save always conflicts.
+        let dir = tmpdir("token_written");
+        for (name, payload) in [
+            ("under", vec![b'x'; (CONTENT_HASH_LIMIT - 1) as usize]),
+            ("exact", vec![b'x'; CONTENT_HASH_LIMIT as usize]),
+            ("over", vec![b'x'; (CONTENT_HASH_LIMIT + 1) as usize]),
+        ] {
+            let f = dir.join(format!("{name}.md"));
+            atomic_write(&f, &payload).unwrap();
+            let written = token_for_written(&f, &payload).unwrap();
+            let reread = current_token(&f).unwrap();
+            assert_eq!(
+                written, reread,
+                "{name}: save token must match re-read token"
+            );
+            if payload.len() as u64 <= CONTENT_HASH_LIMIT {
+                assert_eq!(written.len(), 64, "{name}: small writes hash to sha256");
+            } else {
+                assert!(
+                    written.starts_with("lite:"),
+                    "{name}: big writes use lite token"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn utf8_page_prefix_keeps_complete_trailing_char() {
+        // "abc" + complete U+4E2D (E4 B8 AD): everything is usable text.
+        assert_eq!(utf8_page_prefix(b"abc\xe4\xb8\xad"), 6);
+        // ASCII only.
+        assert_eq!(utf8_page_prefix(b"abc"), 3);
+        // Empty page.
+        assert_eq!(utf8_page_prefix(b""), 0);
+    }
+
+    #[test]
+    fn utf8_page_prefix_defers_split_char() {
+        // "abc" + lead + first continuation of a 3-byte char: defer the char.
+        assert_eq!(utf8_page_prefix(b"abc\xe4\xb8"), 3);
+        // Lead byte alone at the end.
+        assert_eq!(utf8_page_prefix(b"abc\xe4"), 3);
+    }
+
+    #[test]
+    fn utf8_page_prefix_drops_invalid_lead_and_resyncs() {
+        // 0xF5 is never a valid lead byte: dropped, prefix keeps "ab".
+        assert_eq!(utf8_page_prefix(b"ab\xf5"), 2);
+        // Page starting mid-char (continuation bytes first) resyncs past them.
+        assert_eq!(utf8_page_prefix(b"\xb8\xad\x61"), 3);
+        // A page that is ONLY continuation bytes makes progress (skip all).
+        assert_eq!(utf8_page_prefix(b"\xb8\xad"), 2);
+        // Lone continuation at the very end of an otherwise-good page.
+        assert_eq!(utf8_page_prefix(b"ab\xb8"), 2);
+    }
+}

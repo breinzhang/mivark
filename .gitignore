@@ -1,0 +1,40 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# local run artifacts
+artifacts/
+playwright-report/
+test-results/
+coverage/
+
+# project documentation, kept locally only (not part of the repository)
+Docs/
+
+# Generated release payloads and license copies
+/packaging/npm-platforms/*/payload/
+/packaging/npm-platforms/*/LICENSE
+/packaging/npm-platforms/*/THIRD_PARTY_NOTICES.txt
+/packaging/npm-cli/LICENSE
+/packaging/npm-cli/THIRD_PARTY_NOTICES.txt

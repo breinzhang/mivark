@@ -1,0 +1,11 @@
+dist
+node_modules
+src-tauri/target
+package-lock.json
+coverage
+playwright-report
+test-results
+artifacts
+tests/fixtures
+src-tauri/gen
+*.md

@@ -1,0 +1,109 @@
+// Typed IPC layer. In the packaged Tauri app this forwards to
+// window.__TAURI_INTERNALS__.invoke. In plain-browser mode (vite dev without
+// Tauri, Playwright E2E, unit tests) a pluggable backend implementing the
+// exact same command surface is used, so app logic is testable end-to-end.
+import type {
+  AssetInfo,
+  DirListing,
+  FileIdentity,
+  OpenResult,
+  OverwritePolicy,
+  PageResult,
+} from './types';
+import type { Eol } from './types';
+
+export interface IpcBackend {
+  list_system_fonts(): Promise<string[]>;
+  path_is_directory(args: { path: string }): Promise<boolean>;
+  open_folder_window(args: { path: string }): Promise<void>;
+  take_pending_folder(): Promise<string | null>;
+  authorize_paths(args: { paths: string[] }): Promise<string[]>;
+  pick_open_files(): Promise<string[]>;
+  pick_save_destination(args: { defaultName: string }): Promise<string | null>;
+  open_document(args: { path: string }): Promise<OpenResult>;
+  read_file_page(args: {
+    path: string;
+    fileToken: string;
+    byteOffset: number;
+    maxBytes: number;
+  }): Promise<PageResult>;
+  save_markdown(args: {
+    path: string;
+    expectedToken: string;
+    text: string;
+    eol: Eol;
+    hasBom: boolean;
+  }): Promise<{ identity: FileIdentity }>;
+  save_markdown_as(args: {
+    path: string;
+    text: string;
+    eol: Eol;
+    hasBom: boolean;
+    overwritePolicy: OverwritePolicy;
+  }): Promise<FileIdentity>;
+  stat_document(args: { path: string }): Promise<FileIdentity>;
+  /**
+   * Resolve a relative link against the document's directory ON THE RUST
+   * side (RR08): fragment/query stripped, percent-decoded, joined and
+   * canonicalized with real path semantics (Windows backslashes, UNC, drive
+   * letters). NOT authorized here — authorization happens on open.
+   */
+  resolve_relative_target(args: {
+    documentPath: string;
+    reference: string;
+  }): Promise<string | null>;
+  bind_document_root(args: { documentId: string; path: string }): Promise<void>;
+  register_asset(args: { documentId: string; reference: string }): Promise<AssetInfo>;
+  release_document_assets(args: { documentId: string }): Promise<void>;
+  open_external_url(args: { url: string }): Promise<void>;
+  open_external_file(args: { path: string }): Promise<void>;
+  take_pending_open_paths(): Promise<string[]>;
+  /** Let the native close through after the unsaved-changes check (R03). */
+  confirm_close(): Promise<void>;
+  pick_folder(): Promise<string | null>;
+  list_directory(args: { path: string }): Promise<DirListing>;
+}
+
+export type IpcCommand = keyof IpcBackend;
+
+let injected: IpcBackend | null = null;
+
+/** Install a mock backend (tests / browser dev mode). Pass null to reset. */
+export function setIpcBackend(backend: IpcBackend | null): void {
+  injected = backend;
+}
+
+export function hasInjectedBackend(): boolean {
+  return injected !== null;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+// Dev/E2E seam: Playwright installs window.__MIVARK_MOCK_IPC__ via an init
+// script that runs before this module loads. Never active in Tauri builds.
+if (import.meta.env.DEV && typeof window !== 'undefined' && !isTauriRuntime()) {
+  const mock = (window as unknown as Record<string, unknown>).__MIVARK_MOCK_IPC__;
+  if (mock) injected = mock as IpcBackend;
+}
+
+export async function invoke<C extends IpcCommand>(
+  cmd: C,
+  ...args: Parameters<IpcBackend[C]> extends [] ? [] : [Parameters<IpcBackend[C]>[0]]
+): Promise<Awaited<ReturnType<IpcBackend[C]>>> {
+  if (injected) {
+    const fn = injected[cmd];
+    if (!fn) throw new Error(`mock backend missing command: ${cmd}`);
+    return (fn as (a: unknown) => Promise<unknown>)(args[0]) as Awaited<ReturnType<IpcBackend[C]>>;
+  }
+  if (isTauriRuntime()) {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    return internals.invoke(cmd, args[0]) as Awaited<ReturnType<IpcBackend[C]>>;
+  }
+  throw new Error('IPC 不可用:既非 Tauri 运行时也未注入测试后端');
+}

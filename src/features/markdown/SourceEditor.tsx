@@ -1,0 +1,88 @@
+import { useEffect, useRef } from 'react';
+import type { EditorState } from '@codemirror/state';
+import { createSourceMarkdownAdapter, type SourceMarkdownAdapterLike } from './sourceAdapter';
+import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
+import { useAppStore } from '../../documents/store';
+
+/**
+ * Source mode: CodeMirror 6. Uncontrolled — mounts once per (docId, mode)
+ * entry, pushes edits to the store debounced, and registers a synchronous
+ * flush so saves never lose the last keystroke. Undo history, selection and
+ * scroll survive mode/tab switches via the editor-state cache (R13).
+ */
+export default function SourceEditor(props: { docId: string; text: string }): React.ReactElement {
+  const { docId, text } = props;
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const adapterRef = useRef<SourceMarkdownAdapterLike | null>(null);
+  const searchRequest = useAppStore((s) => s.searchRequest);
+  const applyEdit = useAppStore((s) => s.applyEdit);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const adapter = createSourceMarkdownAdapter();
+    adapterRef.current = adapter;
+    const cached = loadEditorState(docId);
+    adapter.mount(
+      host,
+      text,
+      cached ? { anchor: cached.anchor, scrollTop: cached.scrollTop } : undefined,
+      cached?.editorState as EditorState | undefined,
+    );
+
+    // Track what has already been pushed to the store: on unmount only
+    // genuinely unsynced input is applied, and only while this editor is
+    // still current — a reloaded/replaced document (generation bump) must
+    // never be clobbered by a stale editor (T-002/T-008, R07).
+    const mountedGeneration =
+      useAppStore.getState().docs.find((d) => d.id === docId)?.generation ?? 0;
+    const isStale = () => {
+      const cur = useAppStore.getState().docs.find((d) => d.id === docId);
+      return !cur || cur.generation !== mountedGeneration;
+    };
+    let lastPushed = text;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const push = (doc: string) => {
+      if (isStale()) return;
+      lastPushed = doc;
+      applyEdit(docId, doc);
+    };
+    // A stale editor (document reloaded underneath) flushes to null: the
+    // store's canonical text is already the fresh disk version (R07).
+    const unregisterFlush = registerFlush(docId, () => (isStale() ? null : adapter.flush()));
+    const off = adapter.onTransaction((doc) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        push(doc);
+      }, 150);
+    });
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      const final = adapter.flush();
+      if (final !== null && final !== lastPushed && !isStale()) {
+        push(final);
+      }
+      // Keep undo history / view state for the next mount of this document.
+      const vs = adapter.getViewState();
+      const st = adapter.exportState();
+      if (st && !isStale())
+        saveEditorState(docId, { editorState: st, anchor: vs.anchor, scrollTop: vs.scrollTop });
+      off();
+      unregisterFlush();
+      adapter.dispose();
+      adapterRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount exactly once per key
+  }, [docId]);
+
+  useEffect(() => {
+    if (searchRequest) {
+      adapterRef.current?.openSearch();
+      useAppStore.setState({ searchRequest: 0 });
+    }
+  }, [searchRequest]);
+
+  return <div className="source-editor-wrap" ref={hostRef} />;
+}
