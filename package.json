@@ -18,7 +18,8 @@
     "test:integration": "vitest run --project integration",
     "test:e2e:web": "playwright test",
     "fixtures:generate": "node scripts/generate-fixtures.mjs",
-    "test:launcher": "node --test tests/launcher/*.test.mjs"
+    "test:launcher": "node --test tests/launcher/*.test.mjs",
+    "release:version": "node scripts/release-version.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.9.0",

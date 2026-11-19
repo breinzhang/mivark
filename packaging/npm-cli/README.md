@@ -2,8 +2,6 @@
 
 启动预编译 Mivark 桌面应用的命令行工具。**不包含 Rust 编译,不做任何网络下载**;应用二进制由同版本的 npm 平台包(`@YOUR_SCOPE/mivark-<platform>-<arch>`)提供。
 
-> **命名提示**:`@YOUR_SCOPE` 是待确认占位符。若 unscoped `mivark` 包名经人工核验可用且获批准,本包与三个平台包将统一改为 `mivark` / `mivark-darwin-arm64` 等,CLI 命令名保持 `mivark` 不变。
-
 ## 用法
 
 ```bash

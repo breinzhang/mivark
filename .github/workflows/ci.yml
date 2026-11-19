@@ -20,6 +20,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: node scripts/release-version.mjs
       - run: npm run fixtures:generate
       - run: npm run typecheck
       - run: npm run lint

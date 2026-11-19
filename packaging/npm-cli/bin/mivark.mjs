@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mivark CLI launcher (06-DISTRIBUTION.md §2). Responsibilities:
+// Mivark CLI launcher responsibilities:
 //   --version / --help without starting the GUI
 //   platform resolution → optional platform package → payload verification
 //   macOS: unpack .app.zip into a versioned cache, codesign check, `open -a`
@@ -12,8 +12,11 @@ import path from 'node:path';
 import process from 'node:process';
 import { launchDetached, prepareMacCache, runChecked, sha256File } from './runtime.mjs';
 
-const CLI_VERSION = '0.1.0';
-const SCOPE_PLACEHOLDER = '@YOUR_SCOPE';
+const {
+  name: cliName,
+  version: CLI_VERSION,
+  optionalDependencies,
+} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 const fail = (msg, code = 1) => {
   console.error(`mivark: ${msg}`);
@@ -47,13 +50,8 @@ if (flagArgs.includes('--version') || flagArgs.includes('-V')) {
 // ---------- platform resolution ----------
 const platform = process.platform; // darwin | win32 | ...
 const arch = process.arch; // arm64 | x64
-const SUPPORTED = {
-  'darwin-arm64': `${SCOPE_PLACEHOLDER}/mivark-darwin-arm64`,
-  'darwin-x64': `${SCOPE_PLACEHOLDER}/mivark-darwin-x64`,
-  'win32-x64': `${SCOPE_PLACEHOLDER}/mivark-win32-x64`,
-};
 const key = `${platform}-${arch}`;
-const pkgName = SUPPORTED[key];
+const pkgName = Object.keys(optionalDependencies).find((name) => name.endsWith(`/mivark-${key}`));
 if (!pkgName) {
   fail(`不支持的平台 ${key}。支持: darwin-arm64, darwin-x64, win32-x64。`, 1);
 }
@@ -83,7 +81,7 @@ try {
   fail(
     `缺少平台包 ${pkgName}(错误: ${err instanceof Error ? (err.code ?? err.message) : String(err)})。
 修复方式:
-  npm install -g ${SCOPE_PLACEHOLDER}/mivark@${CLI_VERSION}
+  npm install -g ${cliName}@${CLI_VERSION}
   # 或显式安装平台包: npm install -g ${pkgName}@${CLI_VERSION}
   # 注意: 不要使用 --omit=optional 安装。`,
     1,

@@ -16,7 +16,7 @@ Mivark 是面向 macOS 和 Windows 的本地 Markdown 桌面编辑器，也可�
 | macOS Apple Silicon 和 Intel | 对应架构的 `.dmg` |
 | Windows x64 | `-setup.exe` |
 
-也可按下文从源码构建。
+发布仓库配置对应渠道后，也可通过 npm 安装预编译的 `mivark` 启动器，或通过 Homebrew Tap 安装 macOS 应用。也可按下文从源码构建。
 
 ## 从源码运行
 
@@ -47,9 +47,9 @@ Web 界面端到端测试使用 Playwright。首次运行前执行 `npm run fixt
 
 ## 发布
 
-推送与应用版本一致的 `vX.Y.Z` 标签后，[Release 工作流](.github/workflows/release.yml) 会构建 macOS Apple Silicon、macOS Intel 和 Windows x64 安装包，计算 SHA-256 并创建 GitHub Release 草稿。工作流产物未经过正式签名与公证。维护者可在验证产物后通过 GitHub 发布草稿。
+启用自动发布后，在 `main` 上推送版本升级提交，[Release 工作流](.github/workflows/release.yml) 会从同一提交构建 macOS Apple Silicon、macOS Intel 和 Windows x64，分发到 GitHub Releases、npm 和 Homebrew Tap。
 
-正式发布前需配置独立的应用标识。npm 和 Homebrew 的打包定义位于 `packaging/`，启用这些渠道前需配置实际的 npm 包名和 Homebrew Tap。
+运行 `npm run release:version -- X.Y.Z` 同步版本号。维护者可以在 GitHub Actions 手动运行 Release 并保持 `publish` 关闭，下载构建产物演练。
 
 ## 许可证
 
