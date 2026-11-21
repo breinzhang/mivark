@@ -1,0 +1,164 @@
+<p align="center">
+  <img src="assets/brand/mivark-icon.png" alt="Mivark 图标" width="96" height="96" />
+</p>
+
+<h1 align="center">Mivark</h1>
+
+<p align="center">
+  面向 macOS 和 Windows 的本地优先 Markdown 桌面编辑器，同时支持只读 JSON 和常见图片查看。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey.svg" alt="Platform: macOS | Windows" />
+  <img src="https://img.shields.io/badge/Built%20with-Tauri%202%20%2B%20React%20%2B%20Rust-orange.svg" alt="Built with Tauri 2, React, and Rust" />
+</p>
+
+---
+
+## 核心特性
+
+- **Markdown 三模式编辑**
+  - 支持在 **富文本（所见即所得）**、**阅读**、**源码** 三种视图间无缝切换，底层始终维护唯一一份规范的 Markdown 文本状态。
+  - 内置 **保真往返守卫**：当文档包含富文本编辑器无法无损保留的语法时，自动禁用富文本并保留源码模式，绝不静默改写原始字节。
+  - 支持 GitHub Flavored Markdown（GFM）、Mermaid 图表、斜杠菜单（`/`），以及浅色 / 深色 / 跟随系统主题。
+  - **安全保存**：默认手动保存（可在设置中按需开启自动保存），写入前检查磁盘文件是否被外部修改，并使用原子替换写入。
+- **JSON 查看器（只读）**
+  - 支持带语法高亮的 **原文视图** 与懒展开虚拟滚动的 **解析树视图**。
+  - 在 Web Worker 独立线程中解析 JSON，打开大文件也不会卡顿主界面。
+- **图片查看器**
+  - 支持 **PNG、JPEG、WebP、GIF、BMP、SVG**，提供缩放与适应窗口控制。
+- **桌面端集成**
+  - 支持多标签页、左侧文件夹浏览器、拖放打开文件、系统文件关联以及单实例窗口聚焦。
+
+## 安全与隐私
+
+- **100% 本地优先**：无需注册账号、无遥测上报，完全离线可用。
+- **不信任内容隔离**：将 Markdown、JSON 和 SVG 均视为不可信输入，绝不执行内嵌脚本，也不会自动加载 Markdown 中引用的远程资源。
+- **显式文件授权**：所有本地文件访问均经由 Tauri Rust 后端白名单与用户显式操作授权。
+
+## 安装方式
+
+### 1. GitHub Releases 直接下载（推荐）
+
+前往 [GitHub Releases](../../releases) 下载对应系统的预编译安装包：
+
+| 平台 | 安装包 |
+| --- | --- |
+| macOS（Apple 芯片 M1/M2/M3/M4） | `Mivark-<version>-darwin-arm64.dmg` |
+| macOS（Intel 芯片） | `Mivark-<version>-darwin-x64.dmg` |
+| Windows（64 位 x64） | `Mivark-<version>-win32-x64-setup.exe`（安装版）或 `Mivark-<version>-win32-x64.exe`（便携版） |
+
+每次发布均附带 `SHA256SUMS.txt`，可用于校验安装包完整性。
+
+### 2. 通过 npm 安装启动器（macOS / Windows 通用，安装后离线可用）
+
+若维护者已发布至 npm，可通过命令行全局安装预编译桌面启动器（需 **Node.js 20+**；不包含 Rust 编译，运行时不会从 GitHub 下载任何文件）：
+
+```sh
+npm install -g @<scope>/mivark
+mivark --version
+mivark /path/to/README.md
+```
+
+### 3. 通过 Homebrew Cask 安装（macOS）
+
+若维护者已配置 Homebrew Tap：
+
+```sh
+brew install --cask <owner>/mivark/mivark
+```
+
+### 首次打开提示（无商业签名证书版本）
+
+如果当前发布版本采用免费 ad-hoc 签名（未购买 Apple Developer ID 或 Windows 商业签名证书）：
+
+- **macOS**：将 `Mivark.app` 拖入「应用程序」后首次打开若被系统拦截，请前往 **系统设置 → 隐私与安全性**，滑到底部点击 **仍要打开**。若新版 macOS 提示“已损坏，无法打开”，请在终端执行一次以下命令清除下载隔离属性即可正常打开：
+  ```sh
+  xattr -cr /Applications/Mivark.app
+  ```
+- **Windows**：若弹出 Windows SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。
+
+## 从源码构建
+
+### 环境要求
+
+- **Node.js** `22.12+`（含 `npm`）
+- **Rust** 稳定版工具链（`rustup`、`cargo`）
+- 对应平台的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)
+
+### 本地开发运行
+
+```sh
+npm ci
+npm run tauri dev
+```
+
+### 构建本机安装包
+
+```sh
+npm run tauri build
+```
+
+生成的安装包与应用程序位于 `src-tauri/target/release/bundle/`。
+
+## 测试与质量验证
+
+在本地运行完整检查：
+
+```sh
+npm run typecheck
+npm run lint
+npm run format:check
+npm run test:unit
+npm run test:integration
+npm run test:launcher
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+### Web 端到端测试（Playwright）
+
+首次运行前先生成测试样例并安装 Chromium：
+
+```sh
+npm run fixtures:generate
+npx playwright install chromium
+npm run test:e2e:web
+```
+
+## 技术栈
+
+- **桌面容器与后端**：[Tauri 2](https://v2.tauri.app/)（Rust）
+- **前端界面**：React 19、TypeScript、Vite、Zustand
+- **编辑与查看组件**：Milkdown Crepe（所见即所得）、CodeMirror 6（源码与 JSON 原文）、`react-markdown` + `remark-gfm`（阅读渲染）、Mermaid、`@tanstack/react-virtual`（JSON 虚拟树）、DOMPurify
+
+## 自动发布
+
+在 `main` 分支启用自动发布后，推送版本升级提交会自动触发 [.github/workflows/release.yml](.github/workflows/release.yml)，基于同一提交构建 macOS Apple Silicon、macOS Intel 和 Windows x64 产物，并同步分发到 GitHub Releases、npm 与 Homebrew Tap。
+
+- 使用以下命令同步更新 npm、Cargo 和 Tauri 配置中的版本号：
+  ```sh
+  npm run release:version -- X.Y.Z
+  ```
+- 维护者可在 GitHub Actions 手动运行 **Release** 工作流并保持 `publish` 未勾选，下载 `distribution` 产物进行演练验证。
+- macOS Apple Developer ID 签名/公证与 Windows Authenticode 签名均为可选项：不配置对应 Secrets 时自动走免费 ad-hoc / 未签名构建；配置完整 Secrets 后自动启用正式签名流程。
+
+## 参与贡献
+
+欢迎提交 Issue 反馈问题或发起 Pull Request！报告问题时请尽量附上：
+
+- Mivark 版本号、操作系统及 CPU 架构
+- 清晰的复现步骤
+- 可公开的最小复现样例文件（如有）
+
+提交 Pull Request 前请先运行[测试与质量验证](#测试与质量验证)中的命令。
+
+## 许可证
+
+Mivark 基于 [Apache License 2.0](LICENSE) 开源。
+
+随项目分发的第三方组件保留各自的许可证与版权声明，详见 [第三方声明](public/THIRD_PARTY_NOTICES.txt) 与 `vendor/`。

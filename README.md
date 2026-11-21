@@ -1,37 +1,114 @@
-# Mivark
+<p align="center">
+  <img src="assets/brand/mivark-icon.png" alt="Mivark icon" width="96" height="96" />
+</p>
 
-Mivark 是面向 macOS 和 Windows 的本地 Markdown 桌面编辑器，也可以查看 JSON 和常见图片格式。
+<h1 align="center">Mivark</h1>
 
-- **Markdown** 支持富文本编辑、阅读和源码模式。遇到无法保真编辑的语法时，可继续使用源码模式。默认手动保存，也可在设置中启用自动保存。应用写入前会检查磁盘上的文件是否已被修改。
-- **JSON** 提供只读原文和可展开的解析树。
-- **图片** 支持 PNG、JPEG、WebP、GIF、BMP 和 SVG，可缩放或适应窗口。
-- **文件浏览** 支持拖放打开、多标签页以及文件夹浏览。应用处理本地文件时无需账号，也不会自动加载 Markdown 引用的远程资源。
+<p align="center">
+  A local-first desktop Markdown editor, plus a read-only JSON and image viewer, for macOS and Windows.
+</p>
 
-## 安装
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-发布后，可从本仓库的 [GitHub Releases](../../releases) 下载对应架构的安装包。
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey.svg" alt="Platform: macOS | Windows" />
+  <img src="https://img.shields.io/badge/Built%20with-Tauri%202%20%2B%20React%20%2B%20Rust-orange.svg" alt="Built with Tauri 2, React, and Rust" />
+</p>
 
-| 平台 | 安装包 |
+---
+
+## Features
+
+- **Markdown Editing (Three Modes)**
+  - Switch seamlessly between **Rich (WYSIWYG)**, **Reader**, and **Source** modes while preserving a single canonical Markdown text state.
+  - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, Mivark automatically keeps it in Source mode so your original bytes are never silently rewritten.
+  - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, slash commands, and light/dark/system themes.
+  - **Safe saving**: manual save by default (optional auto-save in Settings), disk modification conflict detection before writing, and atomic file replacement.
+- **JSON Viewer (Read-Only)**
+  - Switch between a syntax-highlighted **Raw** view and a lazy-expanded virtualized **Tree** view.
+  - Parses JSON off the main thread in a Web Worker to keep the UI responsive on large files.
+- **Image Viewer**
+  - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
+- **Desktop Workflow**
+  - Multi-tab workspace, folder explorer sidebar, drag-and-drop file opening, OS file associations, and single-instance window focus.
+
+## Security & Privacy
+
+- **100% local-first**: works completely offline with no account or telemetry.
+- **Untrusted content isolation**: Markdown, JSON, and SVG files are treated as untrusted — embedded scripts are never executed and remote resources referenced in Markdown are never loaded automatically.
+- **Explicit file access**: filesystem operations are scoped through Tauri's Rust backend allowlist and explicit user actions.
+
+## Installation
+
+### 1. GitHub Releases (Recommended)
+
+Download the prebuilt installer for your platform from [GitHub Releases](../../releases):
+
+| Platform | Package |
 | --- | --- |
-| macOS Apple Silicon 和 Intel | 对应架构的 `.dmg` |
-| Windows x64 | `-setup.exe` |
+| macOS (Apple Silicon — M1/M2/M3/M4) | `Mivark-<version>-darwin-arm64.dmg` |
+| macOS (Intel) | `Mivark-<version>-darwin-x64.dmg` |
+| Windows (x64) | `Mivark-<version>-win32-x64-setup.exe` (installer) or `Mivark-<version>-win32-x64.exe` (portable) |
 
-发布仓库配置对应渠道后，也可通过 npm 安装预编译的 `mivark` 启动器，或通过 Homebrew Tap 安装 macOS 应用。也可按下文从源码构建。
+Every release includes `SHA256SUMS.txt` for verifying download integrity.
 
-## 从源码运行
+### 2. npm CLI Launcher (macOS & Windows, Offline-Ready)
 
-准备 Node.js 22.12 或更高版本、稳定版 Rust，以及对应平台的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)。
+If published to npm under a maintainer scope, you can install the precompiled desktop launcher globally (requires **Node.js 20+**; no Rust compilation and no runtime downloads from GitHub):
+
+```sh
+npm install -g @<scope>/mivark
+mivark --version
+mivark /path/to/README.md
+```
+
+### 3. Homebrew Cask (macOS)
+
+If published to a Homebrew Tap:
+
+```sh
+brew install --cask <owner>/mivark/mivark
+```
+
+### First-Launch Notice (Unsigned / Ad-hoc Builds)
+
+If a release is distributed without a paid Apple Developer ID or Windows Authenticode certificate:
+
+- **macOS**: After dragging `Mivark.app` into `/Applications`, if macOS blocks the first launch, open **System Settings → Privacy & Security**, scroll down to Security, and click **Open Anyway**. If newer macOS versions report that the app "is damaged and can't be opened", clear the quarantine attribute once in Terminal:
+  ```sh
+  xattr -cr /Applications/Mivark.app
+  ```
+- **Windows**: If Windows SmartScreen appears, click **More info → Run anyway**.
+
+## Build from Source
+
+### Prerequisites
+
+- **Node.js** `22.12+` (with `npm`)
+- **Rust** stable toolchain (`rustup`, `cargo`)
+- Platform-specific [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+### Development
 
 ```sh
 npm ci
 npm run tauri dev
 ```
 
-运行 `npm run tauri build` 生成本机安装包。构建结果位于 `src-tauri/target/release/bundle/`。
+### Production Bundle
 
-## 贡献与测试
+```sh
+npm run tauri build
+```
 
-欢迎通过 GitHub Issues 报告问题，或提交 Pull Request。报告问题时可附上 Mivark 版本、操作系统、复现步骤及可公开的最小样例。
+Generated installers and application bundles are written to `src-tauri/target/release/bundle/`.
+
+## Testing & Validation
+
+Run the full verification suite locally:
 
 ```sh
 npm run typecheck
@@ -43,14 +120,45 @@ npm run test:launcher
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Web 界面端到端测试使用 Playwright。首次运行前执行 `npm run fixtures:generate` 和 `npx playwright install chromium`，然后运行 `npm run test:e2e:web`。
+### Web End-to-End Tests (Playwright)
 
-## 发布
+Before the first run, generate test fixtures and install Chromium:
 
-启用自动发布后，在 `main` 上推送版本升级提交，[Release 工作流](.github/workflows/release.yml) 会从同一提交构建 macOS Apple Silicon、macOS Intel 和 Windows x64，分发到 GitHub Releases、npm 和 Homebrew Tap。
+```sh
+npm run fixtures:generate
+npx playwright install chromium
+npm run test:e2e:web
+```
 
-运行 `npm run release:version -- X.Y.Z` 同步版本号。维护者可以在 GitHub Actions 手动运行 Release 并保持 `publish` 关闭，下载构建产物演练。
+## Tech Stack
 
-## 许可证
+- **Desktop Shell & Backend**: [Tauri 2](https://v2.tauri.app/) (Rust)
+- **Frontend**: React 19, TypeScript, Vite, Zustand
+- **Editors & Viewers**: Milkdown Crepe (WYSIWYG), CodeMirror 6 (Source & JSON Raw), `react-markdown` + `remark-gfm` (Reader), Mermaid, `@tanstack/react-virtual` (JSON Tree), DOMPurify
 
-Mivark 采用 [Apache License 2.0](LICENSE)。随项目分发的第三方组件保留各自的许可证与版权声明，详见 [第三方声明](public/THIRD_PARTY_NOTICES.txt) 和 `vendor/`。
+## Release Automation
+
+When automated publishing is enabled on `main`, pushing a version-bump commit triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build macOS Apple Silicon, macOS Intel, and Windows x64 from the same commit and distribute them to GitHub Releases, npm, and Homebrew Tap.
+
+- Sync versions across npm, Cargo, and Tauri configs with:
+  ```sh
+  npm run release:version -- X.Y.Z
+  ```
+- Maintainers can run the **Release** workflow manually via `workflow_dispatch` with `publish` unchecked to test cross-platform builds and download the `distribution` artifact without publishing.
+- Apple Developer ID signing/notarization and Windows Authenticode signing are both optional: leave their secrets unset for ad-hoc / unsigned builds, or configure them to enable signed releases.
+
+## Contributing
+
+Issues and Pull Requests are welcome! When reporting a bug, please include:
+
+- Mivark version and operating system (including CPU architecture)
+- Clear reproduction steps
+- A minimal, non-sensitive sample file if applicable
+
+Please run the [Testing & Validation](#testing--validation) checks before submitting a Pull Request.
+
+## License
+
+Mivark is licensed under the [Apache License 2.0](LICENSE).
+
+Bundled third-party components retain their respective licenses and copyright notices; see [THIRD_PARTY_NOTICES.txt](public/THIRD_PARTY_NOTICES.txt) and `vendor/`.
