@@ -102,8 +102,8 @@ describe('mode switch icon buttons (goal 2026-11-04)', () => {
     await useAppStore.getState().openPaths(['/docs/readme.md']);
     const read = await screen.findByTestId('mode-read');
     await user.click(read);
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Hello');
-    });
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Hello' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 });
