@@ -6,7 +6,7 @@ const files = [
   ['package-lock.json', /^( {6}"version": ")([^"]+)(")/m],
   ['src-tauri/tauri.conf.json', /^( {2}"version": ")([^"]+)(")/m],
   ['src-tauri/Cargo.toml', /^(version = ")([^"]+)(")/m],
-  ['src-tauri/Cargo.lock', /^(name = "mivark"\nversion = ")([^"]+)(")/m],
+  ['src-tauri/Cargo.lock', /^(name = "mivark"\r?\nversion = ")([^"]+)(")/m],
 ];
 const sources = new Map(files.map(([file]) => [file, readFileSync(file, 'utf8')]));
 const versions = files.map(([file, pattern]) => sources.get(file).match(pattern)?.[2]);

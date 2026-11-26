@@ -182,6 +182,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             match event {
+                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                 RunEvent::Opened { urls } => {
                     // macOS Dock / open-with events arrive as file:// URLs.
                     let state: State<AppState> = app.state();

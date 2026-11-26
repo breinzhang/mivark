@@ -289,17 +289,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
         .file_name()
         .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "目标路径缺少文件名", false))?;
 
-    let original_mode = {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(path).ok().map(|m| m.permissions().mode())
-        }
-        #[cfg(not(unix))]
-        {
-            None::<u32>
-        }
-    };
+    #[cfg(unix)]
+    let original_permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
 
     let mut tmp = dir.to_path_buf();
     let tmp_name = format!(
@@ -328,9 +319,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     }
 
     #[cfg(unix)]
-    if let Some(mode) = original_mode {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+    if let Some(permissions) = original_permissions {
+        let _ = std::fs::set_permissions(&tmp, permissions);
     }
 
     if let Err(e) = std::fs::rename(&tmp, path) {

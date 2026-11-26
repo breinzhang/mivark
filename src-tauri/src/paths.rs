@@ -173,11 +173,13 @@ mod tests {
     #[test]
     fn directory_grant_covers_descendants_but_not_siblings() {
         let reg = PathRegistry::new();
-        let root = std::env::temp_dir().join("mivark_paths_dir_grant");
-        let _ = std::fs::remove_dir_all(&root);
+        let base =
+            std::env::temp_dir().join(format!("mivark_paths_dir_grant_{}", std::process::id()));
+        let root = base.join("workspace");
+        let sibling = base.join("sibling.md");
         std::fs::create_dir_all(root.join("sub").join("deep")).unwrap();
         std::fs::write(root.join("sub").join("note.md"), b"# x").unwrap();
-        std::fs::write(root.join("other.txt"), b"x").unwrap();
+        std::fs::write(&sibling, b"outside the workspace").unwrap();
 
         reg.authorize(&root).unwrap(); // workspace folder pick
         // Child file, nested dir, and grandchild all authorized.
@@ -194,17 +196,9 @@ mod tests {
                 .is_ok()
         );
         // Paths outside the granted tree stay rejected.
-        let err = reg
-            .ensure_authorized(
-                &root
-                    .parent()
-                    .unwrap()
-                    .join("mivark_paths_test_reg")
-                    .join("a.md"),
-            )
-            .unwrap_err();
+        let err = reg.ensure_authorized(&sibling).unwrap_err();
         assert_eq!(err.code, FileErrorCode::NotAuthorized);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
