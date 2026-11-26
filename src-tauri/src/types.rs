@@ -8,6 +8,7 @@ pub enum FileKind {
     Markdown,
     Json,
     Image,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

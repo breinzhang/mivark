@@ -41,7 +41,6 @@ export function Settings(): React.ReactElement | null {
             value={prefs.theme}
             onChange={(e) => update({ theme: e.target.value as typeof prefs.theme })}
           >
-            <option value="system">跟随系统</option>
             <option value="light">浅色</option>
             <option value="dark">深色</option>
           </select>
@@ -128,7 +127,10 @@ export function useDocumentPreferences(): void {
     const onWheel = (event: WheelEvent) => {
       if (!event.metaKey && !event.ctrlKey) return;
       if (!(event.target instanceof Element) || !event.target.closest('.content')) return;
-      if (event.target.closest('.image-viewer')) return;
+      if (
+        event.target.closest('.document-view[data-kind="image"], .document-view[data-kind="pdf"]')
+      )
+        return;
       event.preventDefault();
       const s = useAppStore.getState();
       s.updatePrefs({ fontSize: s.prefs.fontSize + (event.deltaY < 0 ? 1 : -1) });

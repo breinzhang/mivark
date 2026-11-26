@@ -12,11 +12,13 @@ use crate::types::{Eol, FileIdentity, FileKind};
 pub const MARKDOWN_INLINE_MAX: u64 = 5 * 1024 * 1024;
 pub const JSON_INLINE_MAX: u64 = 32 * 1024 * 1024;
 pub const IMAGE_INLINE_MAX: u64 = 50 * 1024 * 1024;
+pub const PDF_PREVIEW_MAX: u64 = 128 * 1024 * 1024;
 /// Hard cap for a single `read_file_page` call (04-INTERFACES §2).
 pub const PAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 pub const MARKDOWN_EXTS: &[&str] = &["md", "markdown", "mdown"];
 pub const JSON_EXTS: &[&str] = &["json"];
+pub const PDF_EXTS: &[&str] = &["pdf"];
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"];
 
 pub fn kind_for_extension(path: &Path) -> Option<FileKind> {
@@ -27,6 +29,8 @@ pub fn kind_for_extension(path: &Path) -> Option<FileKind> {
         Some(FileKind::Json)
     } else if IMAGE_EXTS.contains(&ext.as_str()) {
         Some(FileKind::Image)
+    } else if PDF_EXTS.contains(&ext.as_str()) {
+        Some(FileKind::Pdf)
     } else {
         None
     }

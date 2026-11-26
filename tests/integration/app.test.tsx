@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../../src/app/App';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
@@ -69,6 +69,9 @@ function backendWith(
   files: Record<string, { kind: 'markdown' | 'json' | 'image'; text: string }>,
 ): IpcBackend {
   return {
+    read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
+    reveal_path: () => Promise.resolve(),
+    sync_recent_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),
@@ -154,13 +157,20 @@ function backendWith(
     confirm_close: () => Promise.resolve(),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
+    workspace_file_action: () => Promise.resolve(null),
   };
 }
 
 describe('App shell integration', () => {
   beforeEach(() => {
     localStorage.clear();
-    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
+    useAppStore.setState({
+      docs: [],
+      activeId: null,
+      welcomeTabOpen: true,
+      modal: null,
+      toasts: [],
+    });
   });
   afterEach(() => {
     cleanup();
@@ -290,27 +300,31 @@ describe('App shell integration', () => {
     expect(saveCalls).toBe(1);
   });
 
-  it('status-bar theme toggle cycles system → light → dark and applies to <html>', async () => {
+  it('switches between dark and light themes using the status-bar icon', async () => {
     const user = userEvent.setup();
     setIpcBackend(backendWith({}));
     render(<App />);
     const btn = screen.getByTestId('theme-toggle');
-    // jsdom matchMedia stub reports a light OS, so system resolves to light.
-    expect(btn).toHaveTextContent('跟随系统');
+    expect(btn).toHaveAccessibleName('切换为深色模式');
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    await user.click(btn); // system → light
-    expect(document.documentElement.dataset.theme).toBe('light');
-    expect(screen.getByTestId('theme-toggle')).toHaveTextContent('浅色');
-    expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"light"');
-
-    await user.click(btn); // light → dark
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    await user.click(btn);
     expect(document.documentElement.style.colorScheme).toBe('dark');
-    expect(screen.getByTestId('theme-toggle')).toHaveTextContent('深色');
+    expect(btn).toHaveAccessibleName('切换为浅色模式');
+    expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"dark"');
 
-    await user.click(btn); // dark → system
+    await user.click(btn);
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"system"');
+    expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"light"');
+  });
+
+  it('closes the start tab and reopens it via the menu action', async () => {
+    const user = userEvent.setup();
+    setIpcBackend(backendWith({}));
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: '关闭起始页' }));
+    expect(screen.queryByRole('tab', { name: '起始页' })).not.toBeInTheDocument();
+    await act(() => useAppStore.getState().runMenuAction('open-welcome'));
+    expect(screen.getByRole('tab', { name: '起始页' })).toHaveAttribute('aria-selected', 'true');
   });
 });

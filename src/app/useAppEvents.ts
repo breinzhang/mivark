@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { isTauriRuntime } from '../shared/ipc';
+import { invoke, isTauriRuntime } from '../shared/ipc';
 import { useAppStore } from '../documents/store';
-import type { Prefs } from '../documents/store';
+import { isFileError, type RecentEntry } from '../shared/types';
+import { describeFileError } from '../shared/errors';
 import { fireOnce } from './actionDedup';
 
 type UnlistenFn = () => void;
@@ -12,13 +13,21 @@ type UnlistenFn = () => void;
  * the Playwright harness drives the store directly.
  */
 export function useAppEvents(): void {
+  const recentFiles = useAppStore((s) => s.recentFiles);
+  const recentEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void invoke('sync_recent_menu', { entries: recentEnabled ? recentFiles : [] }).catch(
+      console.error,
+    );
+  }, [recentFiles, recentEnabled]);
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let disposed = false;
     const unlisten: UnlistenFn[] = [];
 
-    void import('../shared/ipc')
-      .then(({ invoke }) => invoke('take_pending_folder'))
+    void invoke('take_pending_folder')
       .then((path) => {
         if (path) useAppStore.getState().switchFolder(path);
       })
@@ -53,21 +62,36 @@ export function useAppEvents(): void {
     })
       .then(async () => {
         if (disposed) return;
-        const { invoke } = await import('../shared/ipc');
-        if (disposed) return;
         const paths = await invoke('take_pending_open_paths');
         if (!disposed && paths.length) await useAppStore.getState().openPaths(paths);
       })
       .catch(() => undefined);
     void listen('mivark://menu', (payload) => {
-      const p = payload as { action?: string } | null;
+      const p = payload as { action?: string; recent?: RecentEntry } | null;
       const action = p?.action;
       if (!action) return;
-      // Theme entries act on prefs only (no document interaction), so they are
-      // handled here instead of runMenuAction's document switch.
-      if (action === 'theme-light' || action === 'theme-dark' || action === 'theme-system') {
-        const theme = action.slice('theme-'.length) as Prefs['theme'];
-        useAppStore.getState().updatePrefs({ theme });
+      if (action === 'theme-light' || action === 'theme-dark') {
+        useAppStore.getState().updatePrefs({ theme: action === 'theme-light' ? 'light' : 'dark' });
+        return;
+      }
+      if (action === 'open-recent') {
+        const recent = p?.recent;
+        if (!recent) return;
+        const store = useAppStore.getState();
+        const entry = store.recentFiles.find(
+          (item) => item.path === recent.path && item.directory === recent.directory,
+        );
+        if (entry && store.prefs.recentFilesEnabled) {
+          void fireOnce(`${action}:${entry.path}`, () =>
+            store
+              .openRecent(entry)
+              .catch((error: unknown) =>
+                store.pushToast(
+                  `打开失败：${isFileError(error) ? describeFileError(error) : String(error)}`,
+                ),
+              ),
+          );
+        }
         return;
       }
       const { runMenuAction } = useAppStore.getState();
@@ -81,6 +105,7 @@ export function useAppEvents(): void {
     // lands in shared localStorage; keep this window's prefs in sync.
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'mivark.prefs') useAppStore.getState().syncPrefsFromStorage();
+      if (e.key === 'mivark.recentFiles') useAppStore.getState().syncRecentFiles();
     };
     window.addEventListener('storage', onStorage);
     unlisten.push(() => window.removeEventListener('storage', onStorage));

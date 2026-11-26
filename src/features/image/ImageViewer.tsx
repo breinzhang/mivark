@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { buildAssetUrl } from '../markdown/Reader';
+import { buildAssetUrl } from '../../shared/assetUrl';
 
 /**
  * Image viewer (06-04): fit-to-window / 100% / zoom / pan.
@@ -9,15 +9,13 @@ import { buildAssetUrl } from '../markdown/Reader';
 export default function ImageViewer(props: {
   docId: string;
   assetId: string | null;
-  mime: string | null;
   zoom: number;
   fitToWindow: boolean;
   error: string | null;
-  onZoomChange: (zoom: number, fitToWindow: boolean) => void;
+  onZoomBy: (factor: number) => void;
 }): React.ReactElement {
-  const { docId, assetId, mime, zoom, fitToWindow, error, onZoomChange } = props;
+  const { docId, assetId, zoom, fitToWindow, error, onZoomBy } = props;
   const [failed, setFailed] = useState(false);
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number } | null>(
     null,
@@ -29,7 +27,6 @@ export default function ImageViewer(props: {
     // React-approved "adjust state when a prop changes" pattern.
     setPrevAsset(assetId);
     setFailed(false);
-    setNatural(null);
     setPan({ x: 0, y: 0 });
   }
 
@@ -40,12 +37,11 @@ export default function ImageViewer(props: {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-      const next = Math.min(8, Math.max(0.05, zoom * factor));
-      onZoomChange(next, false);
+      onZoomBy(factor);
     };
     host.addEventListener('wheel', onWheel, { passive: false });
     return () => host.removeEventListener('wheel', onWheel);
-  }, [zoom, onZoomChange]);
+  }, [assetId, onZoomBy]);
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (fitToWindow) return;
@@ -64,22 +60,22 @@ export default function ImageViewer(props: {
     dragRef.current = null;
   };
 
-  const buttons: Array<[string, () => void, string?]> = [
-    ['适应窗口', () => onZoomChange(1, true)],
-    ['100%', () => onZoomChange(1, false)],
-    ['−', () => onZoomChange(Math.max(0.05, zoom / 1.25), false)],
-    ['+', () => onZoomChange(Math.min(8, zoom * 1.25), false)],
-  ];
-
-  if (error || !assetId) {
+  if (error) {
     return (
       <div className="image-error" data-testid="image-error">
         <p>图片无法显示</p>
-        <p className="muted">{error ?? '资源未注册'}</p>
+        <p className="muted">{error}</p>
         <p className="muted">可尝试使用外部程序打开该文件。</p>
       </div>
     );
   }
+
+  if (!assetId)
+    return (
+      <div className="view-loading" role="status">
+        正在读取图片…
+      </div>
+    );
 
   const url = buildAssetUrl(docId, assetId);
   const style: React.CSSProperties = fitToWindow
@@ -92,23 +88,6 @@ export default function ImageViewer(props: {
 
   return (
     <div className="image-viewer" data-testid="image-viewer" ref={hostRef}>
-      <div className="image-controls">
-        {buttons.map(([label, fn]) => (
-          <button key={label} type="button" onClick={fn}>
-            {label}
-          </button>
-        ))}
-        <span className="zoom-label">
-          {fitToWindow ? '适应窗口' : `${Math.round(zoom * 100)}%`}
-          {natural ? ` · ${natural.w}×${natural.h}` : ''}
-          {mime ? ` · ${mime}` : ''}
-        </span>
-        {!fitToWindow ? (
-          <button type="button" onClick={() => setPan({ x: 0, y: 0 })}>
-            复位平移
-          </button>
-        ) : null}
-      </div>
       <div className="image-canvas">
         {failed ? (
           <div className="image-error" role="alert" data-testid="image-decode-error">
@@ -121,10 +100,7 @@ export default function ImageViewer(props: {
             draggable={false}
             style={style}
             onError={() => setFailed(true)}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              setNatural({ w: img.naturalWidth, h: img.naturalHeight });
-            }}
+            onDoubleClick={() => setPan({ x: 0, y: 0 })}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}

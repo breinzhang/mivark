@@ -8,6 +8,7 @@ mod menu;
 mod paths;
 mod types;
 mod watch;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -133,6 +134,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             fonts::list_system_fonts,
+            menu::sync_recent_menu,
             commands::path_is_directory,
             commands::open_folder_window,
             commands::take_pending_folder,
@@ -141,6 +143,8 @@ pub fn run() {
             commands::pick_save_destination,
             commands::open_document,
             commands::read_file_page,
+            commands::read_pdf,
+            commands::reveal_path,
             commands::save_markdown,
             commands::save_markdown_as,
             commands::stat_document,
@@ -154,6 +158,7 @@ pub fn run() {
             commands::confirm_close,
             commands::pick_folder,
             commands::list_directory,
+            workspace::workspace_file_action,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

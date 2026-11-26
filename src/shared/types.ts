@@ -2,7 +2,7 @@
 // Keep in sync with src-tauri/src/types.rs / error.rs; both sides serialize
 // with camelCase / SCREAMING_SNAKE_CASE respectively.
 
-export type FileKind = 'markdown' | 'json' | 'image';
+export type FileKind = 'markdown' | 'json' | 'image' | 'pdf';
 export type MarkdownMode = 'wysiwyg' | 'read' | 'source' | 'split';
 export type JsonMode = 'raw' | 'tree';
 export type Eol = 'lf' | 'crlf';
@@ -107,6 +107,11 @@ export interface RichEditGuardResult {
 }
 
 // ---------- workspace explorer (user report 2026-11-03) ----------
+
+export interface RecentEntry {
+  path: string;
+  directory: boolean;
+}
 
 export interface DirEntry {
   name: string;

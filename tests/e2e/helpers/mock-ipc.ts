@@ -1,8 +1,8 @@
 import type { Page } from '@playwright/test';
 
 export interface MockFile {
-  kind: 'markdown' | 'json' | 'image';
-  text: string; // markdown/json text; for images, a data URL placeholder is not used (blocked by policy)
+  kind: 'markdown' | 'json' | 'image' | 'pdf';
+  text: string; // Document content, including ASCII PDF fixtures.
 }
 
 export interface MockSpec {
@@ -47,6 +47,7 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
       const ext = p.split('.').pop()?.toLowerCase() ?? '';
       if (['md', 'markdown', 'mdown'].includes(ext)) return 'markdown';
       if (ext === 'json') return 'json';
+      if (ext === 'pdf') return 'pdf';
       if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return 'image';
       return null;
     };
@@ -90,7 +91,10 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
     };
     const backend = {
       list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
-      path_is_directory: () => Promise.resolve(false),
+      path_is_directory: ({ path }: { path: string }) =>
+        Promise.resolve(listDir(path).entries.length > 0 || path === '/proj'),
+      read_pdf: ({ path }: { path: string }) =>
+        Promise.resolve(new TextEncoder().encode(files[path]?.text).buffer),
       open_folder_window: () => Promise.resolve(),
       take_pending_folder: () => Promise.resolve(null),
       authorize_paths: ({ paths }: { paths: string[] }) => Promise.resolve(paths),

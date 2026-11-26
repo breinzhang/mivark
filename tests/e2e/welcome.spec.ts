@@ -37,7 +37,7 @@ test('welcome opens files, reopens recent files, and clears only history', async
   await expect(page.getByRole('tab', { name: 'readme.md' })).toBeVisible();
   await page.getByTestId('tab-close').click();
   await page.getByRole('button', { name: '清空记录' }).click();
-  await expect(page.locator('.welcome-recent-empty')).toContainText('还没有最近打开的文件');
+  await expect(page.locator('.welcome-recent-empty')).toContainText('还没有最近打开的记录');
   expect(await page.evaluate(() => localStorage.getItem('mivark.recentFiles'))).toBeNull();
   expect(
     await page.evaluate(() =>
@@ -137,7 +137,7 @@ test('nested folder failures are isolated and keyboard expansion does not scroll
   await expect(group.getByRole('treeitem', { name: 'todo.md' })).toBeVisible();
 });
 
-test('empty folders explain supported files instead of leaving a blank tree', async ({ page }) => {
+test('empty workspaces show only the root folder and a blank editor', async ({ page }) => {
   await page.addInitScript(() => {
     (
       window as unknown as { __MIVARK_MOCK_IPC__: Record<string, unknown> }
@@ -146,8 +146,14 @@ test('empty folders explain supported files instead of leaving a blank tree', as
   });
   await page.goto('/');
   await page.getByRole('button', { name: /打开文件夹/ }).click();
-  await expect(page.getByTestId('explorer')).toContainText('没有可显示的文件');
-  await expect(page.getByTestId('empty-state')).toContainText('从左侧选择文件');
+  const explorer = page.getByTestId('explorer');
+  await expect(explorer.getByRole('treeitem')).toHaveCount(1);
+  await expect(explorer.getByRole('treeitem', { name: 'proj' })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect(explorer.getByRole('status')).toHaveCount(0);
+  await expect(page.getByTestId('empty-state')).toHaveCount(0);
 });
 
 test('welcome renders in dark and narrow layouts without overflow or console errors', async ({
@@ -258,4 +264,31 @@ test('JSON raw and worker tree render without console errors', async ({ page }) 
   await page.getByTestId('json-mode-raw').click();
   await expect(page.locator('.cm-content')).toContainText('"ready":true');
   expect(errors).toEqual([]);
+});
+
+test('keeps folder history visible after opening many files', async ({ page }) => {
+  const paths = Array.from({ length: 8 }, (_, index) => `/proj/note-${index}.md`);
+  await installMockIpc(page, {
+    files: Object.fromEntries(paths.map((path) => [path, { kind: 'markdown', text: '# Note' }])),
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /打开文件夹/ }).click();
+  await expect(page.getByTestId('explorer')).toBeVisible();
+  await page.evaluate((files) => {
+    const { __mivark } = window as unknown as {
+      __mivark: { openPaths(paths: string[]): void };
+    };
+    __mivark.openPaths(files);
+  }, paths);
+  await expect(page.getByTestId('tab')).toHaveCount(paths.length);
+  await page.evaluate(() => {
+    const { __mivark } = window as unknown as {
+      __mivark: { runMenuAction(action: string): Promise<void> };
+    };
+    return __mivark.runMenuAction('open-welcome');
+  });
+  const folder = page
+    .locator('.welcome-recent-group')
+    .filter({ has: page.getByRole('heading', { name: '文件夹', exact: true }) });
+  await expect(folder.getByRole('button', { name: /proj/ })).toBeVisible();
 });

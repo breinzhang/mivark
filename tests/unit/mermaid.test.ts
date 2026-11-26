@@ -6,17 +6,18 @@ const renderMock = vi.fn();
 vi.mock('mermaid', () => ({
   default: {
     initialize: vi.fn(),
-    render: (...args: unknown[]) => renderMock(...(args as [string, string])),
+    render: (...args: unknown[]) => renderMock(...(args as [string, string, HTMLElement])),
   },
 }));
 
 import {
-  createMermaidPreviewBlockToken,
+  createMermaidPreviewBlockToken as createPreviewToken,
   mermaidRenderPreview,
   renderMermaidSvg,
   type CodeBlockPreviewApplier,
 } from '../../src/features/markdown/mermaid';
 
+const createMermaidPreviewBlockToken = () => createPreviewToken(0);
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 function deferred<T>() {
@@ -70,6 +71,16 @@ describe('renderMermaidSvg (H02: diagrams never cancel each other)', () => {
     expect(secondStarted).toBe(true);
   });
 
+  it('removes the staging node even if the renderer fails after appending an SVG', async () => {
+    renderMock.mockImplementation(async (_id: string, _code: string, staging: HTMLElement) => {
+      expect(staging.isConnected).toBe(true);
+      staging.append(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+      throw new Error('Parse error');
+    });
+    await expect(renderMermaidSvg('invalid')).rejects.toThrow('Parse error');
+    expect(document.querySelector('.mermaid-render-staging')).toBeNull();
+  });
+
   it('a parse error in one diagram does not poison the next render', async () => {
     renderMock.mockImplementation(async (_id: string, code: string) => {
       if (code.includes('broken')) throw new Error('Parse error\nexpecting <EOF>');
@@ -111,7 +122,8 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
     const { apply, values } = applier();
     const block = createMermaidPreviewBlockToken();
     mermaidRenderPreview('mermaid', 'flowchart TD\n  A --> B', apply, block);
-    // While the render waits in the queue the user switches the block to
+    await tick();
+    // While the render is in flight the user switches the block to
     // javascript: the component called renderPreview → null → cleared the
     // preview. The late apply must not write the old diagram back.
     expect(mermaidRenderPreview('javascript', 'flowchart TD\n  A --> B', apply, block)).toBe(null);
@@ -127,6 +139,7 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
     const { apply, values } = applier();
     const block = createMermaidPreviewBlockToken();
     mermaidRenderPreview('mermaid', 'broken (((', apply, block);
+    await tick();
     // The block switches away before the parse error settles: the error must
     // not be written back into the cleared preview either.
     expect(mermaidRenderPreview('javascript', 'broken (((', apply, block)).toBe(null);
@@ -148,7 +161,8 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
     const curBlock = createMermaidPreviewBlockToken();
     mermaidRenderPreview('mermaid', 'flowchart TD\n  A --> B', old.apply, oldBlock);
     mermaidRenderPreview('mermaid', 'flowchart TD\n  C --> D', cur.apply, curBlock);
-    // The old block switched away from mermaid after its render was queued.
+    await tick();
+    // The old block switches away while its render is in flight.
     mermaidRenderPreview('javascript', 'flowchart TD\n  A --> B', old.apply, oldBlock);
     stale.resolve({ svg: '<svg>stale</svg>' });
     fresh.resolve({ svg: '<svg>fresh</svg>' });
@@ -182,6 +196,7 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
       const blockB = createMermaidPreviewBlockToken();
       mermaidRenderPreview('mermaid', code, applierA.apply, blockA);
       mermaidRenderPreview('mermaid', code, applierB.apply, blockB);
+      await tick();
       // A's async render is still pending when A becomes a javascript block.
       expect(mermaidRenderPreview('javascript', code, applierA.apply, blockA)).toBe(null);
       a.resolve({ svg: '<svg>stale first block</svg>' });
@@ -203,7 +218,8 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
       const blockB = createMermaidPreviewBlockToken();
       mermaidRenderPreview('mermaid', code, applierA.apply, blockA);
       mermaidRenderPreview('mermaid', code, applierB.apply, blockB);
-      // A's content changed while its first render was still queued: the old
+      await tick();
+      // A's content changed while its first render was in flight: the old
       // request is dropped and the NEW one delivers A's edited diagram.
       mermaidRenderPreview('mermaid', 'flowchart TD\n A-->C', applierA.apply, blockA);
       a.resolve({ svg: '<svg>stale old text</svg>' });
@@ -227,6 +243,7 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
       const blockB = createMermaidPreviewBlockToken();
       mermaidRenderPreview('mermaid', code, applierA.apply, blockA);
       mermaidRenderPreview('mermaid', code, applierB.apply, blockB);
+      await tick();
       blockA.alive = false; // mermaidBlockView: destroy() marks the token dead
       a.resolve({ svg: '<svg>stale deleted block</svg>' });
       b.resolve({ svg: '<svg>twin renders fine</svg>' });
@@ -238,29 +255,36 @@ describe('mermaidRenderPreview (H03/I01: late applies are gated per block)', () 
     });
   });
 
-  it('A→B→A rapid edits: the first request is stale even though the text is back', async () => {
-    // Old request version must not be mistaken for current just because the
-    // content became identical again (request version, not text, decides).
-    const deferreds = [
-      deferred<{ svg: string }>(),
-      deferred<{ svg: string }>(),
-      deferred<{ svg: string }>(),
-    ];
-    let call = 0;
-    renderMock.mockImplementation(() => deferreds[call++]!.promise);
+  it('A→B→A rapid edits skip the superseded queued request', async () => {
+    const first = deferred<{ svg: string }>();
+    const last = deferred<{ svg: string }>();
+    renderMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
     const { apply, values } = applier();
     const block = createMermaidPreviewBlockToken();
-    mermaidRenderPreview('mermaid', 'flowchart TD\n X', apply, block); // request 1: X
-    mermaidRenderPreview('mermaid', 'flowchart TD\n Y', apply, block); // request 2: Y
-    mermaidRenderPreview('mermaid', 'flowchart TD\n X', apply, block); // request 3: X again
-    deferreds[0]!.resolve({ svg: '<svg>old X</svg>' });
-    deferreds[1]!.resolve({ svg: '<svg>Y</svg>' });
-    deferreds[2]!.resolve({ svg: '<svg>new X</svg>' });
+    mermaidRenderPreview('mermaid', 'flowchart TD\n X', apply, block);
+    await tick();
+    mermaidRenderPreview('mermaid', 'flowchart TD\n Y', apply, block);
+    mermaidRenderPreview('mermaid', 'flowchart TD\n X', apply, block);
+    first.resolve({ svg: '<svg>old X</svg>' });
+    last.resolve({ svg: '<svg>new X</svg>' });
     await tick();
     await tick();
-    await tick();
-    await tick();
-    // Only the LATEST request (3) applies — 1 and 2 are superseded.
+    expect(renderMock).toHaveBeenCalledTimes(2);
     expect(values).toEqual(['<svg>new X</svg>']);
+  });
+
+  it('never renders an empty block or a pending draft cleared before the debounce', async () => {
+    vi.useFakeTimers();
+    try {
+      const { apply, values } = applier();
+      const block = createPreviewToken();
+      mermaidRenderPreview('mermaid', 'flowchart TD\n  A -->', apply, block);
+      expect(mermaidRenderPreview('mermaid', ' \n ', apply, block)).toBeNull();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(renderMock).not.toHaveBeenCalled();
+      expect(values).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

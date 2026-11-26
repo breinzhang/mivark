@@ -40,6 +40,9 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     });
   };
   return {
+    read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
+    reveal_path: () => Promise.resolve(),
+    sync_recent_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),
@@ -102,6 +105,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     confirm_close: () => Promise.resolve(),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
+    workspace_file_action: () => Promise.resolve(null),
   };
 }
 
@@ -1179,7 +1183,7 @@ describe('prefs', () => {
   it('updatePrefs persists theme; syncPrefsFromStorage adopts another window write', () => {
     useAppStore.setState({
       prefs: {
-        theme: 'system',
+        theme: 'light',
         maxReadingWidth: 800,
         fontFamily: '',
         fontSize: 16,

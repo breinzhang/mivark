@@ -125,19 +125,18 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
       .poll(async () => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
       .toBe(1);
 
-    const label = viewer.locator('.zoom-label');
-    // fit-to-window is the default state.
-    await expect(label).toContainText('适应窗口');
-    // 100% → explicit scale state.
-    await viewer.getByRole('button', { name: '100%' }).click();
-    await expect(label).toContainText('100%');
-    await expect(label).not.toContainText('适应窗口');
-    // Zoom in → 125%.
-    await viewer.getByRole('button', { name: '+' }).click();
-    await expect(label).toContainText('125%');
-    // Back to fit.
-    await viewer.getByRole('button', { name: '适应窗口' }).click();
-    await expect(label).toContainText('适应窗口');
+    const controls = page.locator('.tab-row').getByRole('toolbar', { name: '图片控制' });
+    await expect(controls.getByRole('button')).toHaveCount(4);
+    const fit = controls.getByRole('button', { name: '适应窗口' });
+    const actualSize = controls.getByRole('button', { name: '实际大小（100%）' });
+    await expect(fit).toHaveAttribute('aria-pressed', 'true');
+    await actualSize.click();
+    await expect(actualSize).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('status-bar')).toContainText('100%');
+    await controls.getByRole('button', { name: '放大' }).click();
+    await expect(page.getByTestId('status-bar')).toContainText('125%');
+    await fit.click();
+    await expect(fit).toHaveAttribute('aria-pressed', 'true');
 
     // Closing the tab releases the session assets exactly once.
     await page.getByTestId('tab-close').click();

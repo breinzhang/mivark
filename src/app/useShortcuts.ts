@@ -21,10 +21,13 @@ export function useShortcuts(): void {
       if (e.key === 'Tab' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         fireOnce('next-tab', () => {
-          if (store.docs.length < 2) return;
-          const idx = store.docs.findIndex((d) => d.id === activeId);
-          const next = store.docs[(idx + 1) % store.docs.length];
-          if (next) store.activate(next.id);
+          const tabs = [
+            ...store.docs.filter((doc) => doc.pinned).map((doc) => doc.id),
+            ...(store.welcomeTabOpen ? [null] : []),
+            ...store.docs.filter((doc) => !doc.pinned).map((doc) => doc.id),
+          ];
+          if (tabs.length < 2) return;
+          store.activate(tabs[(tabs.indexOf(activeId) + 1) % tabs.length] ?? null);
         });
         return;
       }
@@ -53,7 +56,7 @@ export function useShortcuts(): void {
         });
       } else if ((key === 'f' || key === 'h') && !store.settingsOpen && !store.modal) {
         const doc = store.docs.find((d) => d.id === activeId);
-        if (!doc || doc.paged || doc.kind === 'image') return;
+        if (!doc || doc.paged || (doc.kind !== 'markdown' && doc.kind !== 'json')) return;
         e.preventDefault();
         e.stopPropagation();
         if (doc.kind === 'markdown' && doc.mode !== 'split') store.setMode(doc.id, 'source');
@@ -76,7 +79,7 @@ export function useShortcuts(): void {
         fireOnce('new', () => store.openNewMarkdown());
       } else if (key === 'w') {
         e.preventDefault();
-        if (activeId) fireOnce('close-tab', () => store.requestClose(activeId));
+        fireOnce('close-tab', () => void store.runMenuAction('close-tab'));
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });

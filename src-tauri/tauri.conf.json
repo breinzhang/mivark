@@ -38,6 +38,7 @@
       "icons/icon.ico"
     ],
     "fileAssociations": [
+      { "name": "PDF 文档", "ext": ["pdf"], "role": "Viewer" },
       {
         "name": "Mivark Markdown 文档",
         "ext": ["md", "markdown", "mdown"],

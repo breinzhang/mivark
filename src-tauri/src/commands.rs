@@ -17,6 +17,7 @@ use crate::watch::WatchService;
 
 pub struct AppState {
     pub paths: PathRegistry,
+    pub workspace_files: Mutex<()>,
     pub assets: AssetRegistry,
     pub watch: std::sync::OnceLock<Arc<WatchService>>,
     /// Launch-time open requests (CLI args, macOS open-file events) buffered
@@ -38,6 +39,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             paths: PathRegistry::new(),
+            workspace_files: Mutex::new(()),
             assets: AssetRegistry::new(),
             watch: std::sync::OnceLock::new(),
             pending_open: Mutex::new(HashMap::new()),
@@ -84,7 +86,7 @@ fn read_text_file(path: &Path, kind: FileKind) -> Result<OpenResult, FileError> 
     let inline_limit = match kind {
         FileKind::Markdown => files::MARKDOWN_INLINE_MAX,
         FileKind::Json => files::JSON_INLINE_MAX,
-        FileKind::Image => files::IMAGE_INLINE_MAX,
+        FileKind::Image | FileKind::Pdf => unreachable!("binary files use a dedicated viewer"),
     };
     if size > inline_limit {
         return Ok(OpenResult {
@@ -149,6 +151,88 @@ fn read_image_file(path: &Path) -> Result<OpenResult, FileError> {
     })
 }
 
+fn is_pdf(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|window| window == b"%PDF-")
+}
+
+fn open_pdf(path: &Path) -> Result<OpenResult, FileError> {
+    if !is_pdf(&files::read_head(path, 1024)?) {
+        return Err(FileError::new(
+            FileErrorCode::UnsupportedType,
+            "文件内容与 PDF 格式不符",
+            false,
+        ));
+    }
+    let identity = files::file_identity(path, FileKind::Pdf, files::current_token(path)?)?;
+    Ok(OpenResult {
+        identity,
+        kind: FileKind::Pdf,
+        eol: None,
+        has_bom: None,
+        mixed_eol: None,
+        text: None,
+        paged: false,
+    })
+}
+
+#[tauri::command]
+pub async fn read_pdf(
+    app: AppHandle,
+    path: String,
+    file_token: String,
+) -> Result<tauri::ipc::Response, FileError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+        let state = app.state::<AppState>();
+        let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+        ensure_regular_file(&canonical)?;
+        if files::kind_for_extension(&canonical) != Some(FileKind::Pdf) {
+            return Err(FileError::new(
+                FileErrorCode::UnsupportedType,
+                "不是 PDF 文件",
+                false,
+            ));
+        }
+        let conflict = || {
+            FileError::new(
+                FileErrorCode::ExternalModification,
+                "PDF 在读取期间被外部修改",
+                true,
+            )
+        };
+        if files::current_token(&canonical)? != file_token {
+            return Err(conflict());
+        }
+        let file = std::fs::File::open(&canonical).map_err(|err| io_error(&path, &err))?;
+        let too_large = || FileError::new(FileErrorCode::FileTooLarge, "PDF 超过 128 MiB", true);
+        if file.metadata().map_err(|err| io_error(&path, &err))?.len() > files::PDF_PREVIEW_MAX {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        file.take(files::PDF_PREVIEW_MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|err| io_error(&path, &err))?;
+        if bytes.len() as u64 > files::PDF_PREVIEW_MAX {
+            return Err(too_large());
+        }
+        if !is_pdf(&bytes) {
+            return Err(FileError::new(
+                FileErrorCode::UnsupportedType,
+                "文件内容与 PDF 格式不符",
+                false,
+            ));
+        }
+        if files::current_token(&canonical)? != file_token {
+            return Err(conflict());
+        }
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
+}
+
 /// Mark OS-provided paths (drag&drop, CLI args, macOS open-file events, recent
 /// file clicks) as user-authorized. Returns the canonical paths.
 #[tauri::command]
@@ -170,12 +254,16 @@ pub async fn pick_open_files(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, FileError> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<Vec<PathBuf>>>();
+    let supported = [
+        files::MARKDOWN_EXTS,
+        files::JSON_EXTS,
+        files::PDF_EXTS,
+        files::IMAGE_EXTS,
+    ]
+    .concat();
     app.dialog()
         .file()
-        .add_filter("Markdown", &["md", "markdown", "mdown"])
-        .add_filter("JSON", &["json"])
-        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"])
-        .add_filter("全部文件", &["*"])
+        .add_filter("支持的文件", &supported)
         .pick_files(move |files| {
             let _ = tx.send(files.map(|list| {
                 list.into_iter()
@@ -239,6 +327,7 @@ pub fn open_document(path: String, state: State<'_, AppState>) -> Result<OpenRes
 
     let result = match kind {
         FileKind::Image => read_image_file(&canonical)?,
+        FileKind::Pdf => open_pdf(&canonical)?,
         _ => read_text_file(&canonical, kind)?,
     };
 
@@ -387,11 +476,20 @@ pub fn save_markdown_as(
 }
 
 #[tauri::command]
-pub fn stat_document(path: String, state: State<'_, AppState>) -> Result<FileIdentity, FileError> {
+pub fn stat_document(
+    path: String,
+    watch: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<FileIdentity, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
     let kind = files::kind_for_extension(&canonical)
         .ok_or_else(|| FileError::new(FileErrorCode::UnsupportedType, "不支持的文件类型", false))?;
     let token = files::current_token(&canonical)?;
+    if watch == Some(true)
+        && let Some(watcher) = state.watcher()
+    {
+        let _ = watcher.watch(&canonical);
+    }
     files::file_identity(&canonical, kind, token)
 }
 
@@ -510,6 +608,13 @@ pub fn open_external_file(path: String, state: State<'_, AppState>) -> Result<()
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
     ensure_regular_file(&canonical)?;
     app_opener_open(&canonical.to_string_lossy())
+}
+
+#[tauri::command]
+pub fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), FileError> {
+    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    tauri_plugin_opener::reveal_item_in_dir(canonical)
+        .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))
 }
 
 fn app_opener_open(target: &str) -> Result<(), FileError> {
@@ -676,7 +781,10 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
             continue;
         }
         let Ok(ft) = item.file_type() else { continue };
-        let is_dir = ft.is_dir(); // dir symlinks surface as files until opened
+        if !ft.is_dir() && !ft.is_file() {
+            continue;
+        }
+        let is_dir = ft.is_dir();
         let child_path = item.path();
         let size_bytes = if is_dir {
             0
@@ -802,6 +910,58 @@ mod tests {
             ))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opens_and_serves_jpeg_webp_gif_and_bmp() {
+        let formats: &[(&str, &str, &[u8])] = &[
+            (
+                "jpg",
+                "image/jpeg",
+                include_bytes!("../../tests/fixtures/images/sample.jpg"),
+            ),
+            (
+                "webp",
+                "image/webp",
+                include_bytes!("../../tests/fixtures/images/sample.webp"),
+            ),
+            (
+                "gif",
+                "image/gif",
+                include_bytes!("../../tests/fixtures/images/sample.gif"),
+            ),
+            (
+                "bmp",
+                "image/bmp",
+                include_bytes!("../../tests/fixtures/images/sample.bmp"),
+            ),
+        ];
+        let directory =
+            std::env::temp_dir().join(format!("mivark-images-{}", rand::random::<u64>()));
+        std::fs::create_dir(&directory).unwrap();
+        let paths = PathRegistry::new();
+        let assets = AssetRegistry::new();
+        for (extension, mime, bytes) in formats {
+            let path = directory.join(format!("sample.{extension}"));
+            std::fs::write(&path, bytes).unwrap();
+            let canonical = paths.authorize(&path).unwrap();
+            assert_eq!(files::kind_for_extension(&canonical), Some(FileKind::Image));
+            assert_eq!(read_image_file(&canonical).unwrap().kind, FileKind::Image);
+            assets.bind_root("doc-image", &canonical).unwrap();
+            let asset = assets
+                .register("doc-image", &canonical.to_string_lossy(), |path| {
+                    paths.ensure_authorized(path)
+                })
+                .unwrap();
+            assert_eq!(asset.mime, *mime);
+            let entry = assets.lookup("doc-image", &asset.asset_id).unwrap();
+            assert_eq!(
+                AssetRegistry::verified_bytes(&entry).as_deref(),
+                Some(*bytes)
+            );
+            assets.release("doc-image");
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn setup(name: &str) -> PathBuf {

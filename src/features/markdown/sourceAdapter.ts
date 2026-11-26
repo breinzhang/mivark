@@ -6,13 +6,7 @@ import {
   StateEffect,
   type Extension,
 } from '@codemirror/state';
-import {
-  EditorView,
-  keymap,
-  lineNumbers,
-  drawSelection,
-  highlightActiveLine,
-} from '@codemirror/view';
+import { EditorView, keymap, drawSelection, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import {
   searchKeymap,
@@ -22,8 +16,9 @@ import {
 } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
-import { bracketMatching, indentOnInput } from '@codemirror/language';
+import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
+import { selectableLineNumbers } from '../../shared/cmLineNumbers';
 
 export interface SourceViewState {
   anchor?: number;
@@ -69,7 +64,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
     el.appendChild(host);
 
     const extensions: Extension[] = [
-      this.lineNumComp.of(this.lineNumbersOn ? lineNumbers() : []),
+      this.lineNumComp.of(this.lineNumbersOn ? selectableLineNumbers : []),
       highlightActiveLine(),
       highlightSelectionMatches(),
       bracketMatching(),
@@ -79,8 +74,15 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
       EditorView.lineWrapping,
       ...mivarkCodeMirror,
       search({ top: true }),
+      foldGutter({ openText: '▾', closedText: '▸' }),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      keymap.of([
+        ...defaultKeymap,
+        ...historyKeymap,
+        ...searchKeymap,
+        ...foldKeymap,
+        indentWithTab,
+      ]),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const doc = update.state.doc.toString();
@@ -155,7 +157,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   setLineNumbers(on: boolean): void {
     this.lineNumbersOn = on;
     this.view?.dispatch({
-      effects: this.lineNumComp.reconfigure(on ? lineNumbers() : []),
+      effects: this.lineNumComp.reconfigure(on ? selectableLineNumbers : []),
     });
   }
 

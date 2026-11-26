@@ -1,4 +1,5 @@
 import { useAppStore } from '../documents/store';
+import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from '../documents/model';
 import type { MarkdownMode } from '../shared/types';
 
 /**
@@ -11,7 +12,26 @@ const MD_MODES: Array<{
   title: string;
   icon: React.ReactNode;
 }> = [
-  { mode: 'split', title: '左右分屏', icon: <span>◫</span> },
+  {
+    mode: 'split',
+    title: '左右分屏',
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <rect x="2" y="3" width="20" height="18" rx="3" />
+        <path d="M12 3v18" />
+      </svg>
+    ),
+  },
   {
     mode: 'wysiwyg',
     title: 'WYSIWYG 编辑',
@@ -77,11 +97,64 @@ const MD_MODES: Array<{
   },
 ];
 
+interface ViewerButton {
+  label: string;
+  path: string;
+  active?: boolean;
+  disabled?: boolean;
+  run(): void;
+}
+
+const ZOOM_OUT = 'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm4.5 10.5L21 21M7.5 10h5';
+const ZOOM_IN = `${ZOOM_OUT}M10 7.5v5`;
+
+function ViewerControls({
+  label,
+  buttons,
+}: {
+  label: string;
+  buttons: ViewerButton[];
+}): React.ReactElement {
+  return (
+    <div className="mode-switch" role="toolbar" aria-label={label}>
+      {buttons.map(({ label, path, active, disabled, run }) => (
+        <button
+          key={label}
+          type="button"
+          className={active ? 'icon-button active' : 'icon-button'}
+          aria-label={label}
+          title={label}
+          aria-pressed={active}
+          disabled={disabled}
+          onClick={run}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d={path} />
+          </svg>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Toolbar(): React.ReactElement | null {
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
   const setMode = useAppStore((s) => s.setMode);
   const setJsonMode = useAppStore((s) => s.setJsonMode);
+  const setZoom = useAppStore((s) => s.setZoom);
+  const zoomBy = useAppStore((s) => s.zoomBy);
+  const togglePdfNavigation = useAppStore((s) => s.togglePdfNavigation);
   const doc = docs.find((d) => d.id === activeId) ?? null;
   if (!doc) return null;
 
@@ -92,7 +165,7 @@ export function Toolbar(): React.ReactElement | null {
           <button
             key={mode}
             type="button"
-            className={doc.mode === mode ? 'active' : ''}
+            className={doc.mode === mode ? 'icon-button active' : 'icon-button'}
             aria-pressed={doc.mode === mode}
             aria-label={title}
             title={title}
@@ -113,26 +186,83 @@ export function Toolbar(): React.ReactElement | null {
   if (doc.kind === 'json' && doc.rawText !== null) {
     return (
       <div className="mode-switch" data-testid="json-mode-switch">
-        <button
-          type="button"
-          className={doc.jsonMode === 'raw' ? 'active' : ''}
-          aria-pressed={doc.jsonMode === 'raw'}
-          data-testid="json-mode-raw"
-          onClick={() => setJsonMode(doc.id, 'raw')}
-        >
-          原文
-        </button>
-        <button
-          type="button"
-          className={doc.jsonMode === 'tree' ? 'active' : ''}
-          aria-pressed={doc.jsonMode === 'tree'}
-          data-testid="json-mode-tree"
-          onClick={() => setJsonMode(doc.id, 'tree')}
-        >
-          解析树
-        </button>
+        {(['raw', 'tree'] as const).map((mode) => {
+          const label = mode === 'raw' ? '原文' : '解析树';
+          return (
+            <button
+              key={mode}
+              type="button"
+              className={doc.jsonMode === mode ? 'icon-button active' : 'icon-button'}
+              aria-pressed={doc.jsonMode === mode}
+              aria-label={label}
+              title={label}
+              data-testid={`json-mode-${mode}`}
+              onClick={() => setJsonMode(doc.id, mode)}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                {mode === 'raw' ? (
+                  <path d="M9 3H8a2 2 0 0 0-2 2v4a3 3 0 0 1-3 3 3 3 0 0 1 3 3v4a2 2 0 0 0 2 2h1m6-18h1a2 2 0 0 1 2 2v4a3 3 0 0 0 3 3 3 3 0 0 0-3 3v4a2 2 0 0 1-2 2h-1" />
+                ) : (
+                  <path d="M4 4v14h6m-6-7h6m4-9h6v4h-6zm0 7h6v4h-6zm0 7h6v4h-6zM4 4h6" />
+                )}
+              </svg>
+            </button>
+          );
+        })}
       </div>
     );
+  }
+
+  if (doc.kind === 'image' || doc.kind === 'pdf') {
+    const image = doc.kind === 'image';
+    const buttons: ViewerButton[] = image
+      ? [
+          {
+            label: '适应窗口',
+            path: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 8h8v8H8z',
+            active: doc.fitToWindow,
+            run: () => setZoom(doc.id, 1, true),
+          },
+          {
+            label: '实际大小（100%）',
+            path: 'M3 5h18v14H3zM9 10l2-1v6m4-6h2m-2 6h2',
+            active: !doc.fitToWindow && doc.zoom === 1,
+            run: () => setZoom(doc.id, 1, false),
+          },
+        ]
+      : [
+          {
+            label: '显示或隐藏 PDF 导航',
+            path: 'M2 4h20v16H2zM9 4v16M5 8h1m-1 4h1m-1 4h1',
+            active: doc.pdfNavigationOpen,
+            run: () => togglePdfNavigation(doc.id),
+          },
+        ];
+    buttons.push(
+      {
+        label: '缩小',
+        path: ZOOM_OUT,
+        disabled: doc.zoom <= (image ? 0.05 : PDF_MIN_ZOOM),
+        run: () => zoomBy(doc.id, 1 / 1.25),
+      },
+      {
+        label: '放大',
+        path: ZOOM_IN,
+        disabled: doc.zoom >= (image ? 8 : PDF_MAX_ZOOM),
+        run: () => zoomBy(doc.id, 1.25),
+      },
+    );
+    return <ViewerControls label={image ? '图片控制' : 'PDF 控制'} buttons={buttons} />;
   }
 
   return null;

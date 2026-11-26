@@ -1,0 +1,427 @@
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use tauri::{AppHandle, Manager};
+
+use crate::commands::AppState;
+use crate::error::{FileError, FileErrorCode, io_error};
+use crate::paths::PathRegistry;
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WorkspaceAction {
+    Create {
+        parent: String,
+        directory: bool,
+    },
+    Rename {
+        path: String,
+        name: String,
+    },
+    Transfer {
+        path: String,
+        parent: String,
+        cut: bool,
+    },
+    Trash {
+        path: String,
+    },
+}
+
+fn invalid(message: &str) -> FileError {
+    FileError::new(FileErrorCode::InvalidPath, message, false)
+}
+
+fn checked_path(registry: &PathRegistry, root: &Path, raw: &str) -> Result<PathBuf, FileError> {
+    let path = Path::new(raw);
+    let canonical = registry.ensure_authorized(path)?;
+    if !canonical.starts_with(root) {
+        return Err(FileError::not_authorized(raw));
+    }
+    let meta = fs::symlink_metadata(path).map_err(|err| io_error(raw, &err))?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(invalid("仅支持操作常规文件和文件夹"));
+    }
+    Ok(canonical)
+}
+
+fn directory(path: PathBuf) -> Result<PathBuf, FileError> {
+    if !path.is_dir() {
+        return Err(invalid("不是文件夹"));
+    }
+    Ok(path)
+}
+
+fn new_name(name: &str) -> Result<&str, FileError> {
+    let path = Path::new(name);
+    if name.trim().is_empty()
+        || name.starts_with('.')
+        || name.contains(['/', '\\', '\0'])
+        || !matches!((path.components().next(), path.file_name()), (Some(Component::Normal(_)), Some(leaf)) if leaf == name)
+    {
+        return Err(invalid("请输入有效的文件或文件夹名称"));
+    }
+    #[cfg(windows)]
+    if name.ends_with([' ', '.']) || name.contains([':', '*', '?', '"', '<', '>', '|']) {
+        return Err(invalid("名称包含 Windows 不支持的字符"));
+    }
+    Ok(name)
+}
+
+fn exists(path: &Path) -> FileError {
+    FileError::new(
+        FileErrorCode::PathExists,
+        format!("已存在同名项目：{}", path.display()),
+        true,
+    )
+}
+
+fn reserve(path: &Path, is_dir: bool) -> io::Result<()> {
+    if is_dir {
+        fs::create_dir(path)
+    } else {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(|_| ())
+    }
+}
+
+fn unique_entry(parent: &Path, name: &str, is_dir: bool) -> Result<PathBuf, FileError> {
+    let path = Path::new(name);
+    let (stem, extension) = if is_dir {
+        (name, String::new())
+    } else {
+        (
+            path.file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or(name),
+            path.extension()
+                .and_then(|value| value.to_str())
+                .map_or_else(String::new, |value| format!(".{value}")),
+        )
+    };
+    for number in 1..=10_000 {
+        let candidate = parent.join(if number == 1 {
+            name.to_owned()
+        } else {
+            format!("{stem} {number}{extension}")
+        });
+        match reserve(&candidate, is_dir) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(io_error(&candidate.to_string_lossy(), &err)),
+        }
+    }
+    Err(exists(&parent.join(name)))
+}
+
+fn copy_into(source: &Path, destination: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if !kind.is_file() && !kind.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "文件夹包含链接或特殊文件",
+                ));
+            }
+            let target = destination.join(entry.file_name());
+            reserve(&target, kind.is_dir())?;
+            copy_into(&entry.path(), &target)?;
+        }
+        Ok(())
+    } else if meta.is_file() {
+        fs::copy(source, destination).map(|_| ())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "不是常规文件"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    // RENAME_EXCL prevents replacing a file created after the name check.
+    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(source: *const u16, destination: *const u16) -> i32;
+    }
+    let source: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
+    let destination: Vec<_> = destination.as_os_str().encode_wide().chain([0]).collect();
+    if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn move_entry(source: &Path, destination: &Path) -> Result<(), FileError> {
+    if source == destination {
+        return Ok(());
+    }
+    let result = rename_exclusive(source, destination);
+    match result {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            // Case-only renames can address the same entry on case-insensitive disks.
+            if source.to_string_lossy().to_lowercase()
+                == destination.to_string_lossy().to_lowercase()
+                && destination
+                    .canonicalize()
+                    .is_ok_and(|actual| actual == source)
+            {
+                return fs::rename(source, destination)
+                    .map_err(|err| io_error(&destination.to_string_lossy(), &err));
+            }
+            Err(exists(destination))
+        }
+        Err(err) => Err(io_error(&destination.to_string_lossy(), &err)),
+    }
+}
+
+#[tauri::command]
+pub async fn workspace_file_action(
+    root: String,
+    action: WorkspaceAction,
+    app: AppHandle,
+) -> Result<Option<String>, FileError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _workspace_files = state
+            .workspace_files
+            .lock()
+            .expect("workspace files poisoned");
+        apply_action(&state.paths, &root, action)
+    })
+    .await
+    .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
+}
+
+fn apply_action(
+    registry: &PathRegistry,
+    root: &str,
+    action: WorkspaceAction,
+) -> Result<Option<String>, FileError> {
+    let root = directory(registry.ensure_authorized(Path::new(root))?)?;
+    let get = |path: &str| checked_path(registry, &root, path);
+    let child = |path: &str| {
+        let path = get(path)?;
+        if path == root {
+            return Err(invalid("不能对工作区根目录执行此操作"));
+        }
+        Ok(path)
+    };
+    let result = match action {
+        WorkspaceAction::Create {
+            parent,
+            directory: is_dir,
+        } => {
+            let parent = directory(get(&parent)?)?;
+            Some(unique_entry(
+                &parent,
+                if is_dir {
+                    "新建文件夹"
+                } else {
+                    "未命名.md"
+                },
+                is_dir,
+            )?)
+        }
+        WorkspaceAction::Rename { path, name } => {
+            let source = child(&path)?;
+            let destination = source.with_file_name(new_name(&name)?);
+            move_entry(&source, &destination)?;
+            Some(destination)
+        }
+        WorkspaceAction::Transfer { path, parent, cut } => {
+            let source = child(&path)?;
+            let parent = directory(get(&parent)?)?;
+            if parent.starts_with(&source) {
+                return Err(invalid("不能将文件夹放入自身或其子文件夹"));
+            }
+            let name = source
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| invalid("无法读取项目名称"))?;
+            if cut {
+                let destination = parent.join(name);
+                move_entry(&source, &destination)?;
+                Some(destination)
+            } else {
+                let is_dir = source.is_dir();
+                let destination = unique_entry(&parent, name, is_dir)?;
+                if let Err(err) = copy_into(&source, &destination) {
+                    let _ = if is_dir {
+                        fs::remove_dir_all(&destination)
+                    } else {
+                        fs::remove_file(&destination)
+                    };
+                    return Err(io_error(&source.to_string_lossy(), &err));
+                }
+                Some(destination)
+            }
+        }
+        WorkspaceAction::Trash { path } => {
+            let path = child(&path)?;
+            trash::delete(path)
+                .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?;
+            None
+        }
+    };
+    Ok(result.map(|path| path.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_rename_copy_and_move_do_not_replace_entries() {
+        let directory =
+            std::env::temp_dir().join(format!("mivark-workspace-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let registry = PathRegistry::new();
+        let root = registry
+            .authorize(&directory)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let run = |action| apply_action(&registry, &root, action);
+        let create = |directory| WorkspaceAction::Create {
+            parent: root.clone(),
+            directory,
+        };
+        let source = run(create(false)).unwrap().unwrap();
+        fs::write(&source, "keep these bytes").unwrap();
+        let sibling = run(create(false)).unwrap().unwrap();
+        let error = run(WorkspaceAction::Rename {
+            path: source.clone(),
+            name: Path::new(&sibling)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .unwrap_err();
+        assert_eq!(error.code, FileErrorCode::PathExists);
+        let renamed = run(WorkspaceAction::Rename {
+            path: source,
+            name: "notes.md".into(),
+        })
+        .unwrap()
+        .unwrap();
+        let copy = run(WorkspaceAction::Transfer {
+            path: renamed.clone(),
+            parent: root.clone(),
+            cut: false,
+        })
+        .unwrap()
+        .unwrap();
+        assert_ne!(renamed, copy);
+        let folder = run(create(true)).unwrap().unwrap();
+        let moved = run(WorkspaceAction::Transfer {
+            path: renamed.clone(),
+            parent: folder,
+            cut: true,
+        })
+        .unwrap()
+        .unwrap();
+        assert!(!Path::new(&renamed).exists());
+        assert_eq!(fs::read_to_string(moved).unwrap(), "keep these bytes");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "keep these bytes");
+        assert_eq!(fs::read_to_string(sibling).unwrap(), "");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn file_operations_reject_other_authorized_roots_and_path_traversal() {
+        let directory =
+            std::env::temp_dir().join(format!("mivark-workspace-scope-{}", std::process::id()));
+        let left = directory.join("left");
+        let right = directory.join("right");
+        fs::create_dir_all(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        let registry = PathRegistry::new();
+        let root = registry
+            .authorize(&left)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let other = registry
+            .authorize(&right)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let denied = apply_action(
+            &registry,
+            &root,
+            WorkspaceAction::Create {
+                parent: other,
+                directory: false,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, FileErrorCode::NotAuthorized);
+        let file = apply_action(
+            &registry,
+            &root,
+            WorkspaceAction::Create {
+                parent: root.clone(),
+                directory: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let invalid = apply_action(
+            &registry,
+            &root,
+            WorkspaceAction::Rename {
+                path: file,
+                name: "../moved.md".into(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(invalid.code, FileErrorCode::InvalidPath);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

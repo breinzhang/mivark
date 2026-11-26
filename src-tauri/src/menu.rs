@@ -1,4 +1,7 @@
-use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use std::path::Path;
+
+use serde::Deserialize;
+use tauri::menu::{MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Build the native application menu and set it as the app menu (TODO 07-01;
@@ -15,6 +18,92 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 const QUIT_ACCELERATOR: &str = "Cmd+Q";
 #[cfg(not(target_os = "macos"))]
 const QUIT_ACCELERATOR: &str = "Alt+F4";
+
+const FILE_MENU: &str = "mivark-file-menu";
+const RECENT_FILES: &str = "mivark-recent-files";
+const RECENT_FOLDERS: &str = "mivark-recent-folders";
+const RECENT_FILE_ITEM: &str = "mivark-recent-file:";
+const RECENT_FOLDER_ITEM: &str = "mivark-recent-folder:";
+
+#[derive(Deserialize)]
+pub struct RecentEntry {
+    path: String,
+    directory: bool,
+}
+
+fn empty_recent_item<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::MenuItem<R>> {
+    MenuItemBuilder::new("无记录").enabled(false).build(app)
+}
+
+fn refresh_recent_submenu<R: Runtime>(
+    app: &AppHandle<R>,
+    submenu: &Submenu<R>,
+    entries: impl Iterator<Item = String>,
+    prefix: &str,
+) -> tauri::Result<()> {
+    let paths: Vec<String> = entries.take(10).collect();
+    let label_for = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path)
+            .to_owned()
+    };
+
+    let mut items = Vec::new();
+    for path in &paths {
+        let name = label_for(path);
+        let label = if paths
+            .iter()
+            .filter(|other| label_for(other) == name)
+            .count()
+            > 1
+        {
+            path.as_str()
+        } else {
+            name.as_str()
+        };
+        let label = label.replace('&', "&&").replace(['\r', '\n', '\t'], " ");
+        items.push(MenuItemBuilder::with_id(format!("{prefix}{path}"), label).build(app)?);
+    }
+    if items.is_empty() {
+        items.push(empty_recent_item(app)?);
+    }
+    for item in submenu.items()? {
+        submenu.remove(&item)?;
+    }
+    for item in items {
+        submenu.append(&item)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_recent_menu(app: AppHandle, entries: Vec<RecentEntry>) -> Result<(), String> {
+    let file = app
+        .menu()
+        .and_then(|menu| menu.get(FILE_MENU))
+        .and_then(|item| item.as_submenu().cloned())
+        .ok_or_else(|| "文件菜单不可用".to_owned())?;
+
+    for (id, directory, prefix) in [
+        (RECENT_FILES, false, RECENT_FILE_ITEM),
+        (RECENT_FOLDERS, true, RECENT_FOLDER_ITEM),
+    ] {
+        let submenu = file
+            .get(id)
+            .and_then(|item| item.as_submenu().cloned())
+            .ok_or_else(|| "最近打开菜单不可用".to_owned())?;
+        let paths = entries
+            .iter()
+            .filter(|entry| entry.directory == directory && !entry.path.is_empty())
+            .map(|entry| entry.path.clone());
+        refresh_recent_submenu(&app, &submenu, paths, prefix).map_err(|error| error.to_string())?;
+    }
+
+    Ok(())
+}
 
 pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // App submenu (macOS shows it as the application menu).
@@ -62,11 +151,20 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let theme_light = MenuItemBuilder::with_id("mivark-theme-light", "浅色模式").build(app)?;
     let theme_dark = MenuItemBuilder::with_id("mivark-theme-dark", "深色模式").build(app)?;
-    let theme_system = MenuItemBuilder::with_id("mivark-theme-system", "跟随系统").build(app)?;
+    let welcome = MenuItemBuilder::with_id("mivark-open-welcome", "打开起始页").build(app)?;
 
-    let file = SubmenuBuilder::new(app, "文件")
+    let recent_files = SubmenuBuilder::with_id(app, RECENT_FILES, "最近打开的文件")
+        .item(&empty_recent_item(app)?)
+        .build()?;
+    let recent_folders = SubmenuBuilder::with_id(app, RECENT_FOLDERS, "最近打开的文件夹")
+        .item(&empty_recent_item(app)?)
+        .build()?;
+
+    let file = SubmenuBuilder::with_id(app, FILE_MENU, "文件")
         .item(&open)
         .item(&open_folder)
+        .item(&recent_files)
+        .item(&recent_folders)
         .item(&new_doc)
         .item(&new_window)
         .separator()
@@ -89,12 +187,13 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .build()?;
 
     let view = SubmenuBuilder::new(app, "显示")
+        .item(&welcome)
+        .separator()
         .fullscreen_with_text("切换全屏")
         .minimize_with_text("最小化")
         .separator()
         .item(&theme_light)
         .item(&theme_dark)
-        .item(&theme_system)
         .build()?;
 
     let menu = MenuBuilder::new(app)
@@ -110,6 +209,8 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     app.on_menu_event(move |app, event| {
         let action = event.id().as_ref();
+        let recent = action.strip_prefix(RECENT_FILE_ITEM).map(|path| (path, false))
+            .or_else(|| action.strip_prefix(RECENT_FOLDER_ITEM).map(|path| (path, true)));
         let payload = match action {
             "mivark-open" => Some("open"),
             "mivark-open-folder" => Some("open-folder"),
@@ -122,11 +223,11 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "mivark-close-folder" => Some("close-folder"),
             "mivark-theme-light" => Some("theme-light"),
             "mivark-theme-dark" => Some("theme-dark"),
-            "mivark-theme-system" => Some("theme-system"),
+            "mivark-open-welcome" => Some("open-welcome"),
             "mivark-about" => Some("about"),
             "mivark-settings" => Some("settings"),
             "mivark-quit" => Some("quit"),
-            _ => None,
+            _ => recent.map(|_| "open-recent"),
         };
         if let Some(action) = payload {
             if action == "quit" {
@@ -150,11 +251,12 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 .map(|(_, w)| w)
                 .or_else(|| app.get_webview_window("main"));
             if let Some(win) = target {
-                let _ = win.emit_to(
-                    win.label(),
-                    "mivark://menu",
-                    serde_json::json!({ "action": action }),
-                );
+                let payload = if let Some((path, directory)) = recent {
+                    serde_json::json!({ "action": action, "recent": { "path": path, "directory": directory } })
+                } else {
+                    serde_json::json!({ "action": action })
+                };
+                let _ = win.emit_to(win.label(), "mivark://menu", payload);
             }
         }
     });

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { EditorState } from '@codemirror/state';
-import { EditorView, lineNumbers, drawSelection, keymap } from '@codemirror/view';
+import { EditorView, drawSelection, keymap } from '@codemirror/view';
 import { foldGutter, foldCode, unfoldCode, foldAll, unfoldAll } from '@codemirror/language';
 import { search, searchKeymap, openSearchPanel } from '@codemirror/search';
 import { useAppStore } from '../../documents/store';
 import { json } from '@codemirror/lang-json';
 import { invoke } from '../../shared/ipc';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
+import { selectableLineNumbers } from '../../shared/cmLineNumbers';
 import type { PageResult } from '../../shared/types';
 
 const PAGE_BYTES = 2 * 1024 * 1024;
@@ -18,7 +19,7 @@ function readOnlyView(doc: string, parseJson = true): EditorView {
     state: EditorState.create({
       doc,
       extensions: [
-        lineNumbers(),
+        selectableLineNumbers,
         foldGutter({ openText: '▾', closedText: '▸' }),
         search({ top: true }),
         keymap.of([

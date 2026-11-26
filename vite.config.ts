@@ -1,12 +1,38 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import { readdirSync, readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 // @ts-expect-error type error without @types/node package
 import process from 'node:process';
 const host = process.env.TAURI_DEV_HOST;
 
+function bundlePdfAssets(): Plugin {
+  return {
+    name: 'mivark-pdf-assets',
+    apply: 'build',
+    generateBundle() {
+      const root = new URL('./node_modules/pdfjs-dist/', import.meta.url);
+      for (const directory of ['cmaps', 'standard_fonts', 'iccs', 'wasm']) {
+        const source = new URL(`${directory}/`, root);
+        for (const name of readdirSync(source)) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `pdf-assets/${directory}/${name}`,
+            source: readFileSync(new URL(name, source)),
+          });
+        }
+      }
+      this.emitFile({
+        type: 'asset',
+        fileName: 'pdf-assets/LICENSE',
+        source: readFileSync(new URL('LICENSE', root)),
+      });
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react()],
+  plugins: [react(), bundlePdfAssets()],
 
   // Pre-bundle mermaid at dev-server start: it is dynamically imported only
   // when a mermaid block renders, and discovering it lazily caused >15s cold

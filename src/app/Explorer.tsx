@@ -1,63 +1,243 @@
-import { useEffect, useId, useState } from 'react';
-import { invoke } from '../shared/ipc';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import { invoke, type WorkspaceAction } from '../shared/ipc';
 import { isFileError, type DirEntry, type DirListing } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { useAppStore } from '../documents/store';
 
-const KIND_GLYPH: Record<string, string> = { markdown: 'M↓', json: '{}', image: '▧' };
+import { ContextMenu, type MenuItem } from './ContextMenu';
+import {
+  copyText,
+  isMac,
+  revealLabel,
+  revealPath,
+  absolutePath,
+  relativePath,
+} from '../shared/fileActions';
+const imageMarks: Record<string, string> = {
+  png: 'M4 13l3-4 3 3 2-2 2 3M11 5h.01',
+  jpeg: 'M4 6h8v6H4zM6 9h4M8 7v4',
+  webp: 'M4 6l1.5 6L8 8l2.5 4L12 6',
+  gif: 'M6 5l6 3.5L6 12z',
+  bmp: 'M4 5h3v3H4zM9 5h3v3H9zM4 10h3v3H4zM9 10h3v3H9z',
+  svg: 'M4 12l4-7 4 7zM4 12h.01M8 5h.01M12 12h.01',
+};
 
-function FolderIcon(): React.ReactElement {
+function EntryIcon({ entry, open }: { entry: DirEntry; open: boolean }): React.ReactElement {
+  let format = entry.name.split('.').pop()?.toLowerCase() ?? '';
+  if (format === 'jpg') format = 'jpeg';
+  const image = entry.fileKind === 'image' && Object.hasOwn(imageMarks, format);
+
   return (
     <svg
       aria-hidden="true"
+      className={image ? 'explorer-image-icon' : 'explorer-entry-icon'}
+      data-format={image ? format : undefined}
       width="16"
       height="16"
-      viewBox="0 0 24 24"
+      viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.15"
+      strokeLinecap="round"
+      strokeLinejoin="round"
     >
-      <path d="M3 7V4h6l2 3h10v13H3Z" />
+      {entry.isDir ? (
+        <path d={open ? 'M2 13V3h4l2 2h5v2M2 13l2-6h11l-2 6Z' : 'M2 13V3h4l2 2h6v8Z'} />
+      ) : image ? (
+        <>
+          <rect x="1.5" y="2" width="13" height="12" rx="2" />
+          <path d={imageMarks[format]} />
+        </>
+      ) : entry.fileKind === 'markdown' ? (
+        <path d="M1.5 4h13v8h-13zM4 10V6l2 2 2-2v4m3-4v4m-1.5-1.5L11 10l1.5-1.5" />
+      ) : entry.fileKind === 'pdf' ? (
+        <path d="M3.5 2h6l3 3v9h-9zM9.5 2v3h3M5.5 11l2-3 3 3z" />
+      ) : entry.fileKind === 'json' ? (
+        <path d="M6 3H5Q4 3 4 4v2l-1 2 1 2v2q0 1 1 1h1m4-10h1q1 0 1 1v2l1 2-1 2v2q0 1-1 1h-1" />
+      ) : (
+        <path d="M3.5 2h6l3 3v9h-9zM9.5 2v3h3" />
+      )}
     </svg>
   );
 }
 
-function Folder({ entry, depth }: { entry: DirEntry; depth: number }): React.ReactElement {
+interface MenuTarget {
+  entry: DirEntry;
+  parent: string;
+  x: number;
+  y: number;
+}
+
+interface TreeState {
+  expanded: ReadonlySet<string>;
+  version: number;
+  editing: string | null;
+  selected: string | null;
+  pending: boolean;
+  expand(path: string, open: boolean): void;
+  select(path: string): void;
+  edit(path: string | null): void;
+  rename(entry: DirEntry, name: string): Promise<void>;
+  showMenu(target: MenuTarget): void;
+}
+
+const Tree = createContext<TreeState | null>(null);
+const useTree = () => useContext(Tree)!;
+const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+
+function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
+  const tree = useTree();
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    field.focus();
+    field.select();
+  }, []);
+  const cancel = tree.edit;
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      if (event.target !== input.current) cancel(null);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [cancel]);
+  return (
+    <input
+      ref={input}
+      className="explorer-rename"
+      aria-label="项目名称"
+      defaultValue={entry.name}
+      readOnly={tree.pending}
+      onBlur={() => cancel(null)}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing || tree.pending) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          void tree.rename(entry, event.currentTarget.value);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          tree.edit(null);
+          event.currentTarget.closest<HTMLElement>('[role="treeitem"]')?.focus();
+        }
+      }}
+    />
+  );
+}
+
+function TreeRow({
+  entry,
+  parent,
+  depth,
+  root = false,
+}: {
+  entry: DirEntry;
+  parent: string;
+  depth: number;
+  root?: boolean;
+}): React.ReactElement {
+  const tree = useTree();
   const groupId = useId();
-  const [open, setOpen] = useState(false);
-  const [visited, setVisited] = useState(false);
-  const expand = (value: boolean) => {
-    setOpen(value);
-    if (value) setVisited(true);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const openFile = useAppStore((s) => s.openFromExplorer);
+  const doc = useAppStore((s) => s.docs.find((d) => d.file?.path === entry.path));
+  const active = useAppStore((s) => doc?.id === s.activeId);
+  const open = tree.expanded.has(entry.path);
+  const editing = tree.editing === entry.path;
+  const selected = tree.selected === entry.path;
+  useLayoutEffect(() => {
+    if (selected && !editing && document.activeElement === document.body) {
+      rowRef.current?.focus({ preventScroll: true });
+    }
+  }, [selected, editing]);
+  const openEntry = (pin: boolean) => {
+    if (entry.isDir) tree.expand(entry.path, !open);
+    else if (entry.fileKind) void openFile(entry.path, pin);
   };
   return (
     <div role="none">
       <div
-        className="explorer-row"
+        ref={rowRef}
+        className={`explorer-row ${active ? 'active' : ''} ${doc?.preview ? 'preview' : ''}`}
         style={{ paddingLeft: depth * 14 + 8 }}
-        onClick={() => expand(!open)}
         role="treeitem"
         aria-label={entry.name}
         aria-level={depth + 1}
-        aria-expanded={open}
-        aria-owns={visited ? groupId : undefined}
-        tabIndex={0}
+        aria-expanded={entry.isDir ? open : undefined}
+        aria-owns={open && entry.isDir ? groupId : undefined}
+        aria-selected={selected}
+        data-entry-path={entry.path}
+        tabIndex={editing ? -1 : 0}
         title={entry.path}
+        onFocus={() => tree.select(entry.path)}
+        onClick={(event) => {
+          if (editing) return;
+          event.currentTarget.focus({ preventScroll: true });
+          openEntry(false);
+        }}
+        onDoubleClick={() => {
+          if (!entry.isDir && !editing) openEntry(true);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (editing) return;
+          event.currentTarget.focus({ preventScroll: true });
+          tree.showMenu({ entry, parent, x: event.clientX, y: event.clientY });
+        }}
         onKeyDown={(event) => {
-          if (['Enter', ' ', 'ArrowRight', 'ArrowLeft'].includes(event.key)) {
+          if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
+          if (!root && (event.key === 'F2' || (isMac && event.key === 'Enter'))) {
             event.preventDefault();
-            expand(event.key === 'ArrowRight' ? true : event.key === 'ArrowLeft' ? false : !open);
+            tree.edit(entry.path);
+          } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openEntry(event.key === 'Enter');
+          } else if (entry.isDir && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+            event.preventDefault();
+            tree.expand(entry.path, event.key === 'ArrowRight');
+          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault();
+            const rows = Array.from(
+              event.currentTarget
+                .closest('[role="tree"]')!
+                .querySelectorAll<HTMLElement>('[role="treeitem"]'),
+            );
+            rows[rows.indexOf(event.currentTarget) + (event.key === 'ArrowUp' ? -1 : 1)]?.focus();
+          } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault();
+            const bounds = event.currentTarget.getBoundingClientRect();
+            tree.showMenu({ entry, parent, x: bounds.left + 16, y: bounds.bottom });
           }
         }}
       >
-        <span className="explorer-caret" aria-hidden="true">
-          {open ? '▾' : '▸'}
-        </span>
-        <FolderIcon />
-        <span className="explorer-name">{entry.name}</span>
+        <EntryIcon entry={entry} open={open} />
+        {editing ? (
+          <NameInput entry={entry} />
+        ) : (
+          <span className="explorer-name">{entry.name}</span>
+        )}
       </div>
-      {visited ? (
-        <div id={groupId} role="group" aria-label={entry.name} hidden={!open}>
+      {entry.isDir && open ? (
+        <div
+          id={groupId}
+          className="explorer-group"
+          style={{ '--explorer-indent-guide': `${depth * 14 + 16}px` } as CSSProperties}
+          role="group"
+          aria-label={entry.name}
+        >
           <DirectoryListing path={entry.path} depth={depth + 1} />
         </div>
       ) : null}
@@ -65,38 +245,8 @@ function Folder({ entry, depth }: { entry: DirEntry; depth: number }): React.Rea
   );
 }
 
-function FileEntry({ entry, depth }: { entry: DirEntry; depth: number }): React.ReactElement {
-  const doc = useAppStore((s) => s.docs.find((d) => d.file?.path === entry.path));
-  const activeId = useAppStore((s) => s.activeId);
-  const open = useAppStore((s) => s.openFromExplorer);
-  return (
-    <div
-      className={`explorer-row file ${doc?.id === activeId ? 'active' : ''} ${doc?.preview ? 'preview' : ''}`}
-      style={{ paddingLeft: depth * 14 + 8 }}
-      role="treeitem"
-      tabIndex={0}
-      aria-level={depth + 1}
-      aria-selected={doc?.id === activeId}
-      title={`${entry.path}\n单击预览，双击打开`}
-      onClick={() => void open(entry.path, false)}
-      onDoubleClick={() => void open(entry.path, true)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          void open(entry.path, event.key === 'Enter');
-        }
-      }}
-    >
-      <span className="explorer-kind" aria-hidden="true">
-        {KIND_GLYPH[entry.fileKind ?? ''] ?? '·'}
-      </span>
-      <span className="explorer-name">{entry.name}</span>
-    </div>
-  );
-}
-
-/** Each listing owns its request, so folder changes/unmounts cannot apply stale results. */
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
+  const { version } = useTree();
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -104,7 +254,10 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
     let cancelled = false;
     void invoke('list_directory', { path })
       .then((result) => {
-        if (!cancelled) setListing(result);
+        if (!cancelled) {
+          setListing(result);
+          setError(null);
+        }
       })
       .catch((reason: unknown) => {
         if (!cancelled) setError(isFileError(reason) ? describeFileError(reason) : String(reason));
@@ -112,7 +265,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
     return () => {
       cancelled = true;
     };
-  }, [path, attempt]);
+  }, [path, attempt, version]);
 
   if (error) {
     return (
@@ -137,52 +290,255 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
         加载中…
       </div>
     );
-  const entries = listing.entries.filter((entry) => entry.isDir || entry.fileKind !== null);
   return (
     <>
-      {entries.map((entry) =>
-        entry.isDir ? (
-          <Folder key={entry.path} entry={entry} depth={depth} />
-        ) : (
-          <FileEntry key={entry.path} entry={entry} depth={depth} />
-        ),
-      )}
-      {!entries.length ? (
-        <div className="explorer-message muted" role="status">
-          <span>没有可显示的文件</span>
-          {depth === 0 ? <small>支持 Markdown、JSON 和图片。</small> : null}
-        </div>
-      ) : null}
+      {listing.entries
+        .filter((entry) => entry.isDir || entry.fileKind)
+        .map((entry) => (
+          <TreeRow key={entry.path} entry={entry} parent={path} depth={depth} />
+        ))}
       {listing.truncated ? <div className="explorer-message muted">仅显示前 2000 项。</div> : null}
     </>
   );
 }
 
-export default function Explorer(): React.ReactElement | null {
-  const workspaceDir = useAppStore((s) => s.workspaceDir);
-  const closeFolder = useAppStore((s) => s.closeFolder);
-  if (!workspaceDir) return null;
-  const dirName = workspaceDir.split(/[\\/]/).filter(Boolean).pop() ?? workspaceDir;
+export default function Explorer({ root }: { root: string }): React.ReactElement {
+  const visible = useAppStore((s) => s.explorerVisible);
+  const workspaceAction = useAppStore((s) => s.workspaceAction);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [width, setWidth] = useState(240);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([root]));
+  const [selected, setSelected] = useState<string | null>(root);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const [target, setTarget] = useState<MenuTarget | null>(null);
+  const [clipboard, setClipboard] = useState<{ path: string; cut: boolean } | null>(null);
+  const [pending, setPending] = useState(false);
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  const aside = useRef<HTMLElement>(null);
+  const name = fileName(root);
+  const focusEntry = (path: string) => {
+    document
+      .querySelector<HTMLElement>(`.explorer [data-entry-path="${CSS.escape(path)}"]`)
+      ?.focus({ preventScroll: true });
+  };
+  const showError = (error: unknown) =>
+    pushToast(
+      isFileError(error)
+        ? describeFileError(error)
+        : error instanceof Error
+          ? error.message
+          : String(error),
+    );
+  const expand = (path: string, open: boolean) =>
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (open) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+  const perform = async (action: WorkspaceAction, onSuccess?: (path: string | null) => void) => {
+    if (pending) return;
+    setPending(true);
+    try {
+      const path = await workspaceAction(root, action);
+      setVersion((revision) => revision + 1);
+      onSuccess?.(path);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setPending(false);
+    }
+  };
+  const relocate = (source: string, destination: string | null) => {
+    setExpanded(
+      (previous) =>
+        new Set(
+          [...previous].flatMap((path) => {
+            if (
+              path !== source &&
+              !path.startsWith(source + '/') &&
+              !path.startsWith(source + '\\')
+            )
+              return [path];
+            return destination ? [destination + path.slice(source.length)] : [];
+          }),
+        ),
+    );
+    setClipboard((previous) =>
+      previous?.path === source
+        ? destination
+          ? { ...previous, path: destination }
+          : null
+        : previous,
+    );
+  };
+  const rename = async (entry: DirEntry, name: string) => {
+    if (name === entry.name) {
+      setEditing(null);
+      focusEntry(entry.path);
+      return;
+    }
+    await perform({ kind: 'rename', path: entry.path, name }, (path) => {
+      relocate(entry.path, path);
+      setEditing(null);
+      setSelected(path);
+    });
+  };
+  const resize = (next: number) =>
+    setWidth(Math.max(160, Math.min(580, window.innerWidth - 280, next)));
+
+  const items: MenuItem[] = [];
+  if (target) {
+    const { entry, parent } = target;
+    const isRoot = entry.path === root;
+    const directory = entry.isDir ? entry.path : parent;
+    const create = (isDirectory: boolean) =>
+      void perform({ kind: 'create', parent: directory, directory: isDirectory }, (path) => {
+        expand(directory, true);
+        setSelected(path);
+        setEditing(path);
+      });
+    const paste = () => {
+      if (!clipboard) return;
+      void perform({ kind: 'transfer', ...clipboard, parent: directory }, (path) => {
+        expand(directory, true);
+        setSelected(path);
+        if (clipboard.cut) {
+          relocate(clipboard.path, path);
+          setClipboard(null);
+        }
+      });
+    };
+    if (entry.isDir)
+      items.push(
+        { label: '新建文件', run: () => create(false) },
+        { label: '新建文件夹', run: () => create(true) },
+      );
+    if (!isRoot)
+      items.push(
+        { label: '重命名', run: () => setEditing(entry.path) },
+        {
+          label: '复制一份',
+          run: () =>
+            void perform({ kind: 'transfer', path: entry.path, parent, cut: false }, setSelected),
+        },
+        { label: '拷贝', run: () => setClipboard({ path: entry.path, cut: false }) },
+        { label: '剪切', run: () => setClipboard({ path: entry.path, cut: true }) },
+      );
+    items.push(
+      { label: '粘贴', disabled: !clipboard, run: paste },
+      {
+        label: revealLabel,
+        run: () => void revealPath(entry.path).catch(showError),
+      },
+      {
+        label: '拷贝相对路径',
+        run: () => void copyText(relativePath(entry.path, root) ?? entry.name).catch(showError),
+      },
+      {
+        label: '拷贝绝对路径',
+        run: () => void copyText(absolutePath(entry.path)).catch(showError),
+      },
+    );
+    if (!isRoot)
+      items.push({
+        label: '删除',
+        danger: true,
+        run: () =>
+          void perform({ kind: 'trash', path: entry.path }, () => {
+            relocate(entry.path, null);
+            setSelected(parent);
+            focusEntry(parent);
+          }),
+      });
+  }
+
   return (
-    <aside className="explorer" data-testid="explorer" aria-label="文件浏览器">
-      <div className="explorer-header">
-        <FolderIcon />
-        <span className="explorer-title" title={workspaceDir}>
-          {dirName}
-        </span>
-        <button
-          type="button"
-          className="explorer-close"
-          aria-label="关闭文件夹"
-          title="关闭文件夹"
-          onClick={closeFolder}
+    <aside
+      ref={aside}
+      className="explorer"
+      id="workspace-explorer"
+      data-testid="explorer"
+      aria-label="文件浏览器"
+      hidden={!visible}
+      style={{ width }}
+    >
+      <div
+        className="explorer-body"
+        role="tree"
+        aria-label={name}
+        onContextMenu={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          setTarget({
+            entry: { path: root, name, isDir: true, fileKind: null, sizeBytes: 0 },
+            parent: root,
+            x: event.clientX,
+            y: event.clientY,
+          });
+        }}
+      >
+        <Tree.Provider
+          value={{
+            expanded,
+            version,
+            editing,
+            selected,
+            pending,
+            expand,
+            select: setSelected,
+            edit: setEditing,
+            rename,
+            showMenu: setTarget,
+          }}
         >
-          ×
-        </button>
+          <TreeRow
+            root
+            entry={{ path: root, name, isDir: true, fileKind: null, sizeBytes: 0 }}
+            parent={root}
+            depth={0}
+          />
+        </Tree.Provider>
       </div>
-      <div className="explorer-body" role="tree" aria-label={dirName}>
-        <DirectoryListing path={workspaceDir} depth={0} />
-      </div>
+      <div
+        className="explorer-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="侧边栏宽度"
+        aria-valuemin={160}
+        aria-valuemax={Math.min(580, window.innerWidth - 280)}
+        aria-valuenow={width}
+        tabIndex={0}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          drag.current = { x: event.clientX, width: aside.current?.offsetWidth ?? width };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (drag.current) resize(drag.current.width + event.clientX - drag.current.x);
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          resize(width + (event.key === 'ArrowLeft' ? -16 : 16));
+        }}
+      />
+      {target && !pending ? (
+        <ContextMenu
+          target={target}
+          label={target.entry.name}
+          items={items}
+          close={(restoreFocus) => {
+            setTarget(null);
+            if (restoreFocus) focusEntry(target.entry.path);
+          }}
+        />
+      ) : null}
     </aside>
   );
 }

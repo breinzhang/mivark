@@ -12,6 +12,7 @@ const PagedJsonViewer = lazy(() =>
   import('../features/json/RawViewer').then((m) => ({ default: m.PagedJsonViewer })),
 );
 const ImageViewer = lazy(() => import('../features/image/ImageViewer'));
+const PdfViewer = lazy(() => import('../features/pdf/PdfViewer'));
 
 function Loading(): React.ReactElement {
   return <div className="view-loading">加载视图…</div>;
@@ -19,9 +20,9 @@ function Loading(): React.ReactElement {
 
 export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
   const { doc } = props;
-  const scrollLock = useRef(false);
+  const scrollPositions = useRef(new WeakMap<HTMLElement, number>());
   const setJsonMode = useAppStore((s) => s.setJsonMode);
-  const setZoom = useAppStore((s) => s.setZoom);
+  const zoomBy = useAppStore((s) => s.zoomBy);
 
   let content: React.ReactElement;
   switch (doc.kind) {
@@ -42,24 +43,30 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
             className="markdown-view"
             data-mode={doc.mode}
             onScrollCapture={(e) => {
-              if (doc.mode !== 'split' || scrollLock.current) return;
-              const target = e.target as HTMLElement;
-              if (!target.matches('.cm-scroller, .split-reader')) return;
+              if (doc.mode !== 'split') return;
+              const target = e.target;
+              if (
+                !(target instanceof HTMLElement) ||
+                !target.matches('.cm-scroller, .split-reader')
+              )
+                return;
+              const positions = scrollPositions.current;
+              const top = target.scrollTop;
+              if (positions.get(target) === top) return;
+              positions.set(target, top);
+
               const peer = e.currentTarget.querySelector<HTMLElement>(
                 target.matches('.cm-scroller')
                   ? '.split-reader'
                   : '.source-editor-wrap .cm-scroller',
               );
               if (!peer) return;
-              scrollLock.current = true;
               const range = target.scrollHeight - target.clientHeight;
-              peer.scrollTop =
-                range > 0
-                  ? (target.scrollTop / range) * (peer.scrollHeight - peer.clientHeight)
-                  : 0;
-              requestAnimationFrame(() => {
-                scrollLock.current = false;
-              });
+              if (range <= 0) return;
+              const progress = Math.max(0, Math.min(1, top / range));
+              peer.scrollTop = progress * (peer.scrollHeight - peer.clientHeight);
+              // Ignore the resulting event even if it arrives in a later frame.
+              positions.set(peer, peer.scrollTop);
             }}
           >
             {doc.mode === 'split' ? (
@@ -113,16 +120,29 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       }
       break;
     }
+    case 'pdf':
+      content = doc.file ? (
+        <PdfViewer
+          key={doc.file.path}
+          docId={doc.id}
+          path={doc.file.path}
+          fileToken={doc.file.fileToken}
+          zoom={doc.zoom}
+          navigationOpen={doc.pdfNavigationOpen}
+        />
+      ) : (
+        <Loading />
+      );
+      break;
     case 'image':
       content = (
         <ImageViewer
           docId={doc.id}
           assetId={doc.assetId}
-          mime={doc.imageMime}
           zoom={doc.zoom}
           fitToWindow={doc.fitToWindow}
           error={doc.assetError}
-          onZoomChange={(zoom, fitToWindow) => setZoom(doc.id, zoom, fitToWindow)}
+          onZoomBy={(factor) => zoomBy(doc.id, factor)}
         />
       );
       break;

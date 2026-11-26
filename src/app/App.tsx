@@ -17,6 +17,7 @@ export default function App(): React.ReactElement {
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
   const workspaceDir = useAppStore((s) => s.workspaceDir);
+  const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
@@ -83,7 +84,7 @@ export default function App(): React.ReactElement {
   return (
     <div className="app-shell">
       <div className="app-main-row">
-        {workspaceDir ? <Explorer key={workspaceDir} /> : null}
+        {workspaceDir ? <Explorer key={workspaceDir} root={workspaceDir} /> : null}
         <div className="app-column">
           <div className="tab-row">
             <TabBar />
@@ -96,13 +97,13 @@ export default function App(): React.ReactElement {
               // Remount on reload (generation bump) so no editor keeps stale
               // content or can flush stale text over the fresh version (R07).
               <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
-            ) : (
+            ) : welcomeTabOpen ? (
               <Welcome />
-            )}
+            ) : null}
           </main>
-          <StatusBar />
         </div>
       </div>
+      <StatusBar />
       <Modals />
       <Settings />
       <Toasts />

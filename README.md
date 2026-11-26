@@ -25,13 +25,15 @@
 - **Markdown Editing (Three Modes)**
   - Switch seamlessly between **Rich (WYSIWYG)**, **Reader**, and **Source** modes while preserving a single canonical Markdown text state.
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, Mivark automatically keeps it in Source mode so your original bytes are never silently rewritten.
-  - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, slash commands, and light/dark/system themes.
+  - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, slash commands, and light and dark themes.
   - **Safe saving**: manual save by default (optional auto-save in Settings), disk modification conflict detection before writing, and atomic file replacement.
 - **JSON Viewer (Read-Only)**
   - Switch between a syntax-highlighted **Raw** view and a lazy-expanded virtualized **Tree** view.
   - Parses JSON off the main thread in a Web Worker to keep the UI responsive on large files.
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
+- **PDF Viewer (Read-Only)**
+  - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
 - **Desktop Workflow**
   - Multi-tab workspace, folder explorer sidebar, drag-and-drop file opening, OS file associations, and single-instance window focus.
 
@@ -87,7 +89,7 @@ If a release is distributed without a paid Apple Developer ID or Windows Authent
 
 ### Prerequisites
 
-- **Node.js** `22.12+` (with `npm`)
+- **Node.js** `22.13+` (with `npm`)
 - **Rust** stable toolchain (`rustup`, `cargo`)
 - Platform-specific [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 

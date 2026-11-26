@@ -180,19 +180,17 @@ test('/mermaid inserts a mermaid code block that renders a diagram', async ({ pa
   await expect(menu.locator('li')).toHaveCount(1);
   await page.keyboard.press('Enter');
 
-  // Empty diagram text: the live preview pipeline surfaces the parse error
-  // (never a silent blank block)...
-  await expect(page.locator('.preview .mermaid-error')).toBeVisible({ timeout: 25000 });
+  const block = page.locator('.milkdown-code-block');
+  const cm = block.locator('.codemirror-host .cm-content');
+  await expect(cm).toBeVisible();
+  await expect(block.locator('.preview-panel')).toHaveCount(0);
 
-  // ...switch to code, type a valid flowchart -> the diagram renders live
-  await page.locator('.preview-toggle-button').first().click();
-  const cm = page.locator(
-    '.milkdown-code-block:has(.preview-panel) .codemirror-host:not(.hidden) .cm-content',
-  );
-  await expect(cm).toBeVisible({ timeout: 10000 });
   await cm.click();
   await page.keyboard.type('flowchart TD\n  A --> B');
-  await expect(page.locator('.preview-panel svg')).toBeVisible({ timeout: 25000 });
+  await expect(block.locator('.preview-panel svg')).toBeVisible({ timeout: 25000 });
+  await expect(cm).toBeVisible();
+  await expect(cm).toBeFocused();
+  await expect(page.locator('body > [id^="dmivark-mermaid-"]')).toHaveCount(0);
   await page.waitForTimeout(700);
   const text = await docState(page);
   expect(text).toContain('```mermaid');
@@ -307,7 +305,9 @@ test('existing mermaid block renders as diagram, toggles to code, live re-render
   expect(text).toContain('Extra');
 });
 
-test('invalid mermaid syntax shows an error, source remains recoverable', async ({ page }) => {
+test('invalid Mermaid stays quiet while typing and shows a local error after leaving the block', async ({
+  page,
+}) => {
   await openDoc(page);
   await expect(page.locator('.preview-panel svg')).toBeVisible({ timeout: 25000 });
   await page.locator('.preview-toggle-button').first().click();
@@ -318,7 +318,20 @@ test('invalid mermaid syntax shows an error, source remains recoverable', async 
   await cm.click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('flowchart TD\n  A -->-> broken (((');
-  await expect(page.locator('.preview .mermaid-error')).toBeVisible({ timeout: 25000 });
+  const error = page.locator('.preview .mermaid-error');
+  await expect(error).toBeAttached({ timeout: 25000 });
+  await expect(error).toBeHidden();
+  await expect(cm).toBeFocused();
+  await expect(page.locator('body > [id^="dmivark-mermaid-"]')).toHaveCount(0);
+  await expect(page.locator('.mermaid-render-staging')).toHaveCount(0);
+
+  await page.getByTestId('tab').locator('[role="tab"]').focus();
+  await expect(error).toBeVisible();
+  await cm.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('flowchart TD\n  A --> Recovered');
+  await expect(page.locator('.preview-panel svg')).toBeVisible();
+  await expect(error).toHaveCount(0);
 });
 
 // ---------- goal: twin mermaid blocks are gated per block (round-7 I01) ----------

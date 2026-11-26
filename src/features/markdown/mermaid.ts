@@ -58,6 +58,7 @@ async function loadMermaid(): Promise<typeof import('mermaid')> {
       mod.default.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
+        suppressErrorRendering: true,
         theme: currentTheme(),
         // Pure SVG <text> labels: survives the strictest SVG sanitization and
         // needs no foreignObject HTML islands.
@@ -78,8 +79,18 @@ let idCounter = 0;
 async function renderUnchecked(code: string): Promise<string> {
   const mod = await loadMermaid();
   idCounter += 1;
-  const { svg } = await mod.default.render(`mivark-mermaid-${idCounter}`, code);
-  return svg;
+  // Mermaid needs a mounted element for text measurement. Own the staging
+  // node so a failed render can never leave its temporary SVG in the window.
+  const staging = document.createElement('div');
+  staging.className = 'mermaid-render-staging';
+  staging.setAttribute('aria-hidden', 'true');
+  document.body.append(staging);
+  try {
+    const { svg } = await mod.default.render(`mivark-mermaid-${idCounter}`, code, staging);
+    return svg;
+  } finally {
+    staging.remove();
+  }
 }
 
 /**
@@ -139,10 +150,20 @@ export type CodeBlockPreviewApplier = (value: string | HTMLElement | null) => vo
 export interface MermaidPreviewBlockToken {
   generation: number;
   alive: boolean;
+  delay: number;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
-export function createMermaidPreviewBlockToken(): MermaidPreviewBlockToken {
-  return { generation: 0, alive: true };
+export function createMermaidPreviewBlockToken(delay = 250): MermaidPreviewBlockToken {
+  return { generation: 0, alive: true, delay, timer: null };
+}
+
+export function invalidateMermaidPreview(block: MermaidPreviewBlockToken): void {
+  block.generation += 1;
+  if (block.timer !== null) {
+    clearTimeout(block.timer);
+    block.timer = null;
+  }
 }
 
 /**
@@ -162,21 +183,26 @@ export function mermaidRenderPreview(
   applyPreview: CodeBlockPreviewApplier,
   block: MermaidPreviewBlockToken,
 ): void | null {
-  // Bump BEFORE the language check: switching to a plain language (null
-  // return below) must also invalidate this block's pending mermaid render.
-  block.generation += 1;
+  invalidateMermaidPreview(block);
+  if (!block.alive || !isMermaidLanguage(language) || !content.trim()) return null;
+
   const request = block.generation;
   const isCurrent = () => block.alive && block.generation === request;
-  if (!isMermaidLanguage(language)) return null;
-  void enqueueRender(async () => {
-    try {
-      const svg = await renderUnchecked(content);
+  const render = () => {
+    block.timer = null;
+    void enqueueRender(async () => {
       if (!isCurrent()) return;
-      applyPreview(svg);
-    } catch (e) {
-      if (!isCurrent()) return;
-      applyPreview(mermaidErrorHtml(e instanceof Error ? e.message : String(e)));
-    }
-  });
-  return undefined; // async preview: component shows previewLoading meanwhile
+      try {
+        const svg = await renderUnchecked(content);
+        if (isCurrent()) applyPreview(svg);
+      } catch (error) {
+        if (isCurrent()) {
+          applyPreview(mermaidErrorHtml(error instanceof Error ? error.message : String(error)));
+        }
+      }
+    });
+  };
+  if (block.delay > 0) block.timer = setTimeout(render, block.delay);
+  else render();
+  return undefined;
 }

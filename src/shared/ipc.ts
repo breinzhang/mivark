@@ -9,11 +9,19 @@ import type {
   OpenResult,
   OverwritePolicy,
   PageResult,
+  RecentEntry,
 } from './types';
 import type { Eol } from './types';
 
+export type WorkspaceAction =
+  | { kind: 'create'; parent: string; directory: boolean }
+  | { kind: 'rename'; path: string; name: string }
+  | { kind: 'transfer'; path: string; parent: string; cut: boolean }
+  | { kind: 'trash'; path: string };
+
 export interface IpcBackend {
   list_system_fonts(): Promise<string[]>;
+  sync_recent_menu(args: { entries: RecentEntry[] }): Promise<void>;
   path_is_directory(args: { path: string }): Promise<boolean>;
   open_folder_window(args: { path: string }): Promise<void>;
   take_pending_folder(): Promise<string | null>;
@@ -21,6 +29,8 @@ export interface IpcBackend {
   pick_open_files(): Promise<string[]>;
   pick_save_destination(args: { defaultName: string }): Promise<string | null>;
   open_document(args: { path: string }): Promise<OpenResult>;
+  read_pdf(args: { path: string; fileToken: string }): Promise<ArrayBuffer>;
+  reveal_path(args: { path: string }): Promise<void>;
   read_file_page(args: {
     path: string;
     fileToken: string;
@@ -41,7 +51,7 @@ export interface IpcBackend {
     hasBom: boolean;
     overwritePolicy: OverwritePolicy;
   }): Promise<FileIdentity>;
-  stat_document(args: { path: string }): Promise<FileIdentity>;
+  stat_document(args: { path: string; watch?: boolean }): Promise<FileIdentity>;
   /**
    * Resolve a relative link against the document's directory ON THE RUST
    * side (RR08): fragment/query stripped, percent-decoded, joined and
@@ -62,6 +72,7 @@ export interface IpcBackend {
   confirm_close(): Promise<void>;
   pick_folder(): Promise<string | null>;
   list_directory(args: { path: string }): Promise<DirListing>;
+  workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
 }
 
 export type IpcCommand = keyof IpcBackend;

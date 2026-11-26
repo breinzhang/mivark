@@ -35,6 +35,7 @@ import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import { $view } from '@milkdown/kit/utils';
 import {
   createMermaidPreviewBlockToken,
+  invalidateMermaidPreview,
   isMermaidLanguage,
   mermaidRenderPreview,
   type CodeBlockPreviewApplier,
@@ -95,7 +96,7 @@ export function bindPreviewToken(
         // each other.
         return mermaidRenderPreview(language, content, applyPreview, token);
       }
-      token.generation += 1; // non-mermaid switch supersedes pending renders
+      invalidateMermaidPreview(token);
       const request = token.generation;
       const gatedApply: CodeBlockPreviewApplier = (value) => {
         if (token.alive && token.generation === request) applyPreview(value);
@@ -126,6 +127,7 @@ export class MermaidPreviewCodeBlock extends CodeMirrorBlock {
     // revive a preview (H03 deletion case; the token never becomes alive
     // again — a re-created block gets a NEW token).
     this.previewToken.alive = false;
+    invalidateMermaidPreview(this.previewToken);
     super.destroy();
   }
 }
@@ -167,12 +169,16 @@ export const mermaidPreviewCodeBlockView = $view(codeBlockSchema.node, (ctx) => 
       };
     }
     const token = createMermaidPreviewBlockToken();
+    const config = configSlice.get();
+    const startsEmpty =
+      isMermaidLanguage(String(node.attrs.language ?? '')) && !node.textContent.trim();
+    const previewConfig = startsEmpty ? { ...config, previewOnlyByDefault: false } : config;
     return new MermaidPreviewCodeBlock(
       node,
       view,
       getPos,
       loader,
-      bindPreviewToken(configSlice.get(), token),
+      bindPreviewToken(previewConfig, token),
       (watcher) => configSlice.on(watcher),
       token,
     );

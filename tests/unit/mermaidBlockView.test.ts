@@ -5,7 +5,7 @@ const renderMock = vi.fn();
 vi.mock('mermaid', () => ({
   default: {
     initialize: vi.fn(),
-    render: (...args: unknown[]) => renderMock(...(args as [string, string])),
+    render: (...args: unknown[]) => renderMock(...(args as [string, string, HTMLElement])),
   },
 }));
 
@@ -14,9 +14,10 @@ import {
   bindPreviewToken,
   mermaidPreviewCodeBlockView,
 } from '../../src/features/markdown/mermaidBlockView';
-import { createMermaidPreviewBlockToken } from '../../src/features/markdown/mermaid';
+import { createMermaidPreviewBlockToken as createPreviewToken } from '../../src/features/markdown/mermaid';
 import type { CodeBlockConfig } from '@milkdown/kit/component/code-block';
 
+const createMermaidPreviewBlockToken = () => createPreviewToken(0);
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 function deferred<T>() {

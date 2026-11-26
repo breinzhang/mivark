@@ -5,7 +5,7 @@
 <h1 align="center">Mivark</h1>
 
 <p align="center">
-  面向 macOS 和 Windows 的本地优先 Markdown 桌面编辑器，同时支持只读 JSON 和常见图片查看。
+  面向 macOS 和 Windows 的本地优先 Markdown 桌面编辑器，同时支持只读 JSON、PDF 和常见图片查看。
 </p>
 
 <p align="center">
@@ -25,13 +25,15 @@
 - **Markdown 三模式编辑**
   - 支持在 **富文本（所见即所得）**、**阅读**、**源码** 三种视图间无缝切换，底层始终维护唯一一份规范的 Markdown 文本状态。
   - 内置 **保真往返守卫**：当文档包含富文本编辑器无法无损保留的语法时，自动禁用富文本并保留源码模式，绝不静默改写原始字节。
-  - 支持 GitHub Flavored Markdown（GFM）、Mermaid 图表、斜杠菜单（`/`），以及浅色 / 深色 / 跟随系统主题。
+  - 支持 GitHub Flavored Markdown（GFM）、Mermaid 图表、斜杠菜单（`/`），以及浅色和深色主题。
   - **安全保存**：默认手动保存（可在设置中按需开启自动保存），写入前检查磁盘文件是否被外部修改，并使用原子替换写入。
 - **JSON 查看器（只读）**
   - 支持带语法高亮的 **原文视图** 与懒展开虚拟滚动的 **解析树视图**。
   - 在 Web Worker 独立线程中解析 JSON，打开大文件也不会卡顿主界面。
 - **图片查看器**
   - 支持 **PNG、JPEG、WebP、GIF、BMP、SVG**，提供缩放与适应窗口控制。
+- **PDF 查看器（只读）**
+  - 支持连续滚动、目录或缩略图导航和缩放，内置预览上限为 128 MiB。
 - **桌面端集成**
   - 支持多标签页、左侧文件夹浏览器、拖放打开文件、系统文件关联以及单实例窗口聚焦。
 
@@ -87,7 +89,7 @@ brew install --cask <owner>/mivark/mivark
 
 ### 环境要求
 
-- **Node.js** `22.12+`（含 `npm`）
+- **Node.js** `22.13+`（含 `npm`）
 - **Rust** 稳定版工具链（`rustup`、`cargo`）
 - 对应平台的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)
 

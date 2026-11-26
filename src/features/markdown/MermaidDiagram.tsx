@@ -12,7 +12,7 @@ import { renderMermaidSvg, sanitizeMermaidSvg } from './mermaid';
  * old props/unmounted instances, and one diagram rendering never invalidates
  * another (H02 — every render delivers its own result).
  */
-export function MermaidDiagram(props: { code: string }): React.ReactElement {
+export function MermaidDiagram(props: { code: string }): React.ReactElement | null {
   const { code } = props;
   const [state, setState] = useState<{ svg: string | null; error: string | null }>({
     svg: null,
@@ -20,6 +20,7 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement {
   });
 
   useEffect(() => {
+    if (!code.trim()) return;
     let cancelled = false;
     void renderMermaidSvg(code)
       .then((svg) => {
@@ -33,6 +34,8 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement {
       cancelled = true;
     };
   }, [code]);
+
+  if (!code.trim()) return null;
 
   if (state.error) {
     return (

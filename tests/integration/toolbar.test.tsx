@@ -37,6 +37,9 @@ function markdownOnlyBackend(): IpcBackend {
       paged: false,
     });
   return {
+    read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
+    reveal_path: () => Promise.resolve(),
+    sync_recent_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),
@@ -59,6 +62,7 @@ function markdownOnlyBackend(): IpcBackend {
     confirm_close: () => Promise.resolve(),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
+    workspace_file_action: () => Promise.resolve(null),
   };
 }
 

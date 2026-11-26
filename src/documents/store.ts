@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { invoke } from '../shared/ipc';
-import { isFileError, type MarkdownMode, type OpenResult } from '../shared/types';
+import { invoke, type WorkspaceAction } from '../shared/ipc';
+import { isFileError, type MarkdownMode, type OpenResult, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { assessRichEditEligibility } from '../features/markdown/guard';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
@@ -10,6 +10,8 @@ import {
   fileKindForPath,
   isDirty,
   newUntitledMarkdown,
+  PDF_MIN_ZOOM,
+  PDF_MAX_ZOOM,
   type DocRecord,
 } from './model';
 
@@ -25,6 +27,7 @@ export interface ModalState {
   docId: string;
   /** SaveAs destination awaiting overwrite confirmation (R01). */
   targetPath?: string;
+  remainingCloseIds?: string[];
 }
 
 export interface Toast {
@@ -33,7 +36,7 @@ export interface Toast {
 }
 
 export interface Prefs {
-  theme: 'system' | 'light' | 'dark';
+  theme: 'light' | 'dark';
   maxReadingWidth: number;
   showLineNumbers: boolean;
   recentFilesEnabled: boolean;
@@ -44,7 +47,7 @@ export interface Prefs {
 }
 
 const DEFAULT_PREFS: Prefs = {
-  theme: 'system',
+  theme: 'light',
   maxReadingWidth: 0,
   showLineNumbers: true,
   recentFilesEnabled: true,
@@ -58,6 +61,9 @@ const RECENT_KEY = 'mivark.recentFiles';
 const PREFS_KEY = 'mivark.prefs';
 
 function loadPrefs(): Prefs {
+  const preferredTheme = globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
@@ -65,6 +71,7 @@ function loadPrefs(): Prefs {
       return {
         ...DEFAULT_PREFS,
         ...stored,
+        theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : preferredTheme,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.
         maxReadingWidth: stored.fontSize === undefined ? 0 : (stored.maxReadingWidth ?? 0),
@@ -73,13 +80,29 @@ function loadPrefs(): Prefs {
   } catch {
     /* corrupted prefs fall back to defaults */
   }
-  return DEFAULT_PREFS;
+  return { ...DEFAULT_PREFS, theme: preferredTheme };
 }
 
-function loadRecent(): string[] {
+function loadRecent(): RecentEntry[] {
   try {
     const raw = localStorage.getItem(RECENT_KEY);
-    if (raw) return JSON.parse(raw) as string[];
+    const entries: unknown = raw && JSON.parse(raw);
+    if (Array.isArray(entries)) {
+      return entries.flatMap((entry: unknown) => {
+        if (typeof entry === 'string') return [{ path: entry, directory: false }];
+        if (
+          entry &&
+          typeof entry === 'object' &&
+          'path' in entry &&
+          typeof entry.path === 'string'
+        ) {
+          return [
+            { path: entry.path, directory: 'directory' in entry && entry.directory === true },
+          ];
+        }
+        return [];
+      });
+    }
   } catch {
     /* ignore */
   }
@@ -144,12 +167,14 @@ async function rebindDocumentRoot(documentId: string, path: string): Promise<boo
 export interface AppStore {
   docs: DocRecord[];
   activeId: string | null;
+  welcomeTabOpen: boolean;
   modal: ModalState | null;
   toasts: Toast[];
   prefs: Prefs;
-  recentFiles: string[];
+  recentFiles: RecentEntry[];
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
+  explorerVisible: boolean;
   settingsOpen: boolean;
   searchRequest: number;
 
@@ -160,23 +185,30 @@ export interface AppStore {
   switchFolder(path: string): void;
   dropPaths(paths: string[]): Promise<void>;
   closeFolder(): void;
+  setExplorerVisible(visible: boolean): void;
   saveAll(): Promise<number>;
   /** Test/E2E-only: open an in-memory markdown document. */
   openTextDoc(name: string, text: string): string;
   openNewMarkdown(): void;
-  activate(id: string): void;
+  activate(id: string | null): void;
+  closeWelcome(): void;
   applyEdit(id: string, text: string): void;
   setMode(id: string, mode: MarkdownMode): { ok: boolean; reasons?: string[] };
   setRichEligibility(id: string, allowed: boolean, reasons: string[]): void;
   setGuardBanner(id: string, message: string | null): void;
   setJsonMode(id: string, mode: 'raw' | 'tree'): void;
   setZoom(id: string, zoom: number, fitToWindow: boolean): void;
+  zoomBy(id: string, factor: number): void;
+  togglePdfNavigation(id: string): void;
   save(id: string): Promise<boolean>;
   saveAs(id: string, destination?: string): Promise<boolean>;
   /** Native close/quit request: intercept, protect unsaved edits (R03). */
   requestWindowClose(): Promise<void>;
   reload(id: string): Promise<void>;
   requestClose(id: string): void;
+  requestCloseTabs(ids: string[]): void;
+  keepPreview(id: string): void;
+  togglePinned(id: string): void;
   closeDoc(id: string): void;
   resolveModal(
     action:
@@ -201,7 +233,8 @@ export interface AppStore {
       | 'open-folder'
       | 'close-folder'
       | 'save-all'
-      | 'new-window',
+      | 'new-window'
+      | 'open-welcome',
   ): Promise<void>;
   markExternalChange(path: string): Promise<void>;
   dismissExternalChange(id: string): void;
@@ -211,6 +244,9 @@ export interface AppStore {
   /** Re-read prefs from localStorage after another window changed them. */
   syncPrefsFromStorage(): void;
   clearRecentFiles(): void;
+  syncRecentFiles(): void;
+  openRecent(entry: RecentEntry): Promise<void>;
+  workspaceAction(root: string, action: WorkspaceAction): Promise<string | null>;
 }
 
 function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): DocRecord[] {
@@ -219,6 +255,31 @@ function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): Do
 
 export const useAppStore = create<AppStore>((set, get) => {
   let workspaceEpoch = 0;
+  let mutatingPath: string | null = null;
+
+  const pathsWithin = (path: string, parent: string) =>
+    path === parent || path.startsWith(parent + '/') || path.startsWith(parent + '\\');
+
+  const storeRecent = (entries: RecentEntry[]) => {
+    set({ recentFiles: entries });
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(entries));
+    } catch {
+      /* history is best-effort */
+    }
+  };
+
+  const recordRecent = (path: string, directory: boolean) => {
+    if (!get().prefs.recentFilesEnabled) return;
+    const history = loadRecent().filter((entry) => entry.path !== path);
+    const limit = directory ? 10 : 20;
+    let remaining = limit - 1;
+    storeRecent([
+      { path, directory },
+      ...history.filter((entry) => entry.directory !== directory || remaining-- > 0),
+    ]);
+  };
+
   /**
    * Pull pending debounced input out of EVERY mounted editor into the store
    * (RR05/F02). Any code that judges dirtiness after an await must go through
@@ -381,11 +442,13 @@ export const useAppStore = create<AppStore>((set, get) => {
   return {
     docs: [],
     activeId: null,
+    welcomeTabOpen: true,
     modal: null,
     toasts: [],
     prefs: loadPrefs(),
     recentFiles: loadRecent(),
     workspaceDir: null,
+    explorerVisible: true,
     settingsOpen: false,
     searchRequest: 0,
 
@@ -394,6 +457,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       const preview = opts?.preview ?? false;
       for (const path of paths) {
         const kind = fileKindForPath(path);
+        if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
         if (!kind) {
           get().pushToast(`不支持的文件类型:${path}`);
           continue;
@@ -413,6 +477,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         try {
           const open = await openDocumentOnce(path);
           if (epoch !== workspaceEpoch) return;
+          if (mutatingPath && pathsWithin(open.identity.path, mutatingPath)) continue;
           // Re-check duplicates AFTER the await (G02): an equivalent path
           // (different string, same file → same canonical identity) may have
           // created a tab while this request was in flight — the pre-await
@@ -470,15 +535,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             // failed bind just leaves relative images unresolved.
             void rebindDocumentRoot(id, path);
           }
-          if (get().prefs.recentFilesEnabled) {
-            const list = [path, ...get().recentFiles.filter((p) => p !== path)].slice(0, 20);
-            set({ recentFiles: list });
-            try {
-              localStorage.setItem(RECENT_KEY, JSON.stringify(list));
-            } catch {
-              /* storage full/unavailable: recents are best-effort */
-            }
-          }
+          recordRecent(open.identity.path, false);
         } catch (e) {
           get().pushToast(
             `打开「${path.split(/[\\/]/).pop() ?? path}」失败：${isFileError(e) ? describeFileError(e) : String(e)}`,
@@ -549,7 +606,11 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     switchFolder: (path) => {
-      if (path === get().workspaceDir) return;
+      if (path === get().workspaceDir) {
+        set({ explorerVisible: true });
+        recordRecent(path, true);
+        return;
+      }
       flushAllEditors();
       if (get().docs.some(isDirty)) {
         set({ modal: { kind: 'confirm-folder', docId: get().activeId ?? '', targetPath: path } });
@@ -557,10 +618,12 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
       workspaceEpoch++;
       for (const d of [...get().docs]) get().closeDoc(d.id);
-      set({ workspaceDir: path });
+      set({ workspaceDir: path, explorerVisible: true, welcomeTabOpen: false });
+      recordRecent(path, true);
     },
 
     closeFolder: () => set({ workspaceDir: null }),
+    setExplorerVisible: (explorerVisible) => set({ explorerVisible }),
 
     saveAll: async () => {
       // Flush EVERY markdown editor first (RR05): pending debounced input
@@ -586,6 +649,25 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
       set({ activeId: id });
     },
+
+    keepPreview: (id) => set((state) => ({ docs: updateDoc(state.docs, id, { preview: false }) })),
+
+    togglePinned: (id) =>
+      set((state) => {
+        const doc = state.docs.find((entry) => entry.id === id);
+        if (!doc) return state;
+        const others = state.docs.filter((entry) => entry.id !== id);
+        const updated = { ...doc, pinned: !doc.pinned, preview: false };
+        const firstRegular = others.findIndex((entry) => !entry.pinned);
+        const position = firstRegular < 0 ? others.length : firstRegular;
+        return { docs: [...others.slice(0, position), updated, ...others.slice(position)] };
+      }),
+
+    closeWelcome: () =>
+      set((state) => ({
+        welcomeTabOpen: false,
+        activeId: state.activeId ?? state.docs[0]?.id ?? null,
+      })),
 
     applyEdit: (id, text) =>
       set((s) => {
@@ -663,9 +745,35 @@ export const useAppStore = create<AppStore>((set, get) => {
     setZoom: (id, zoom, fitToWindow) =>
       set((s) => ({ docs: updateDoc(s.docs, id, { zoom, fitToWindow }) })),
 
-    save: (id) => serializeSave(id, () => performSave(id)),
+    zoomBy: (id, factor) =>
+      set((s) => {
+        const doc = s.docs.find((entry) => entry.id === id);
+        if (!doc || (doc.kind !== 'image' && doc.kind !== 'pdf')) return s;
+        const min = doc.kind === 'pdf' ? PDF_MIN_ZOOM : 0.05;
+        const max = doc.kind === 'pdf' ? PDF_MAX_ZOOM : 8;
+        const zoom = Math.min(max, Math.max(min, doc.zoom * factor));
+        if (zoom === doc.zoom && !doc.fitToWindow) return s;
+        return { docs: updateDoc(s.docs, id, { zoom, fitToWindow: false }) };
+      }),
 
-    saveAs: (id, destination) => serializeSave(id, () => performSaveAs(id, destination)),
+    togglePdfNavigation: (id) =>
+      set((s) => {
+        const doc = s.docs.find((entry) => entry.id === id);
+        if (doc?.kind !== 'pdf') return s;
+        return { docs: updateDoc(s.docs, id, { pdfNavigationOpen: !doc.pdfNavigationOpen }) };
+      }),
+
+    save: (id) => {
+      const path = get().docs.find((doc) => doc.id === id)?.file?.path;
+      if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
+      return serializeSave(id, () => performSave(id));
+    },
+
+    saveAs: (id, destination) => {
+      const path = get().docs.find((doc) => doc.id === id)?.file?.path;
+      if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
+      return serializeSave(id, () => performSaveAs(id, destination));
+    },
 
     requestWindowClose: async () => {
       // Native close/quit was requested (R03). Flush every mounted editor
@@ -714,6 +822,11 @@ export const useAppStore = create<AppStore>((set, get) => {
         set((s) => ({
           docs: updateDoc(s.docs, id, {
             ...fresh,
+            pinned: current.pinned,
+            zoom: current.zoom,
+            fitToWindow: current.fitToWindow,
+            pdfNavigationOpen: current.pdfNavigationOpen,
+            preview: current.preview,
             generation: generationAtRequest + 1,
             file: open.identity,
           }),
@@ -724,18 +837,22 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
     },
 
-    requestClose: (id) => {
-      // Pull the final text out of any mounted editor BEFORE the dirty check so
-      // the last keystrokes are never silently dropped by the debounce.
-      const flushed = flushEditor(id);
-      if (flushed !== null) get().applyEdit(id, flushed);
-      const doc = get().docs.find((d) => d.id === id);
-      if (!doc) return;
-      if (isDirty(doc)) {
-        set({ modal: { kind: 'confirm-close', docId: id } });
-        return;
+    requestClose: (id) => get().requestCloseTabs([id]),
+
+    requestCloseTabs: (ids) => {
+      for (let index = 0; index < ids.length; index++) {
+        const id = ids[index];
+        if (!id) continue;
+        const doc = acquireWritableSnapshot(id);
+        if (!doc) continue;
+        if (isDirty(doc)) {
+          set({
+            modal: { kind: 'confirm-close', docId: id, remainingCloseIds: ids.slice(index + 1) },
+          });
+          return;
+        }
+        get().closeDoc(id);
       }
-      get().closeDoc(id);
     },
 
     closeDoc: (id) => {
@@ -790,7 +907,13 @@ export const useAppStore = create<AppStore>((set, get) => {
         } else if (action !== 'discard') return;
         workspaceEpoch++;
         for (const d of [...get().docs]) get().closeDoc(d.id);
-        set({ workspaceDir: modal.targetPath ?? null, modal: null });
+        set({
+          workspaceDir: modal.targetPath ?? null,
+          explorerVisible: true,
+          welcomeTabOpen: false,
+          modal: null,
+        });
+        if (modal.targetPath) recordRecent(modal.targetPath, true);
         return;
       }
       if (kind === 'confirm-close') {
@@ -801,6 +924,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         }
         if (action === 'discard') {
           get().closeDoc(docId);
+          get().requestCloseTabs(modal.remainingCloseIds ?? []);
           return;
         }
         if (action === 'save') {
@@ -816,6 +940,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             return; // confirm-close stays up for another round
           }
           get().closeDoc(docId);
+          get().requestCloseTabs(modal.remainingCloseIds ?? []);
           return;
         }
       }
@@ -920,6 +1045,10 @@ export const useAppStore = create<AppStore>((set, get) => {
           await store.openPaths(paths as string[]);
           break;
         }
+        case 'open-welcome':
+          store.activate(null);
+          set({ welcomeTabOpen: true });
+          break;
         case 'open-folder':
           await store.openFolder();
           break;
@@ -943,6 +1072,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           break;
         case 'close-tab':
           if (activeId) store.requestClose(activeId);
+          else if (store.welcomeTabOpen) store.closeWelcome();
           break;
       }
     },
@@ -1014,6 +1144,128 @@ export const useAppStore = create<AppStore>((set, get) => {
           ? s
           : { prefs };
       }),
+
+    syncRecentFiles: () => set({ recentFiles: loadRecent() }),
+
+    openRecent: async (entry) => {
+      const [path] = await invoke('authorize_paths', { paths: [entry.path] });
+      if (!path) return;
+      if (!entry.directory) {
+        await get().openPaths([path]);
+        return;
+      }
+      if (!(await invoke('path_is_directory', { path }))) throw new Error('不是文件夹');
+      get().switchFolder(path);
+    },
+
+    workspaceAction: async (root, action) => {
+      const moves = action.kind === 'rename' || (action.kind === 'transfer' && action.cut);
+      if (!moves && action.kind !== 'trash')
+        return invoke('workspace_file_action', { root, action });
+      if (!('path' in action)) return null;
+      const source = action.path;
+      const affected = () =>
+        get().docs.filter((doc) => doc.file && pathsWithin(doc.file.path, source));
+      const changesKind = (doc: DocRecord) =>
+        action.kind === 'rename' &&
+        doc.file?.path === source &&
+        fileKindForPath(action.name) !== doc.kind;
+      if (mutatingPath) throw new Error('正在处理另一项文件操作');
+      mutatingPath = source;
+      try {
+        await Promise.all(affected().map((doc) => saveQueues.get(doc.id)?.catch(() => undefined)));
+        flushAllEditors();
+        if (
+          affected().some((doc) => isDirty(doc) && (action.kind === 'trash' || changesKind(doc)))
+        ) {
+          throw new Error('请先保存相关文档的修改');
+        }
+        if (get().workspaceDir !== root) throw new Error('工作区已切换');
+        const destination = await invoke('workspace_file_action', { root, action });
+        flushAllEditors();
+        for (const doc of affected()) {
+          const file = doc.file!;
+          if (!destination || changesKind(doc)) {
+            if (isDirty(doc)) {
+              set((state) => ({
+                docs: updateDoc(state.docs, doc.id, { file: null, externalChanged: false }),
+              }));
+            } else {
+              get().closeDoc(doc.id);
+            }
+            continue;
+          }
+          const path = destination + file.path.slice(source.length);
+          const displayName = path.split(/[\\/]/).pop() ?? path;
+          set((state) => ({
+            docs: updateDoc(state.docs, doc.id, {
+              file: { ...file, path, displayName },
+              externalChanged: false,
+            }),
+          }));
+          void invoke('stat_document', { path, watch: true })
+            .then((identity) => {
+              if (identity.fileToken !== file.fileToken) void get().markExternalChange(path);
+            })
+            .catch(() => void get().markExternalChange(path));
+          if (doc.kind === 'json') continue;
+          await rebindDocumentRoot(doc.id, path).then(async (bound) => {
+            const current = () =>
+              get().docs.find((entry) => entry.id === doc.id && entry.file?.path === path);
+            const active = current();
+            if (!active) return;
+            if (doc.kind === 'markdown') {
+              set((state) => ({
+                docs: updateDoc(state.docs, doc.id, {
+                  assetRootRevision: active.assetRootRevision + 1,
+                }),
+              }));
+            } else {
+              try {
+                if (!bound) throw new Error('无法读取移动后的图片');
+                const asset = await invoke('register_asset', {
+                  documentId: doc.id,
+                  reference: path,
+                });
+                if (current())
+                  set((state) => ({
+                    docs: updateDoc(state.docs, doc.id, {
+                      assetId: asset.assetId,
+                      imageMime: asset.mime,
+                      assetError: null,
+                    }),
+                  }));
+              } catch (error) {
+                if (current())
+                  set((state) => ({
+                    docs: updateDoc(state.docs, doc.id, {
+                      assetError: isFileError(error) ? describeFileError(error) : String(error),
+                    }),
+                  }));
+              }
+            }
+          });
+        }
+        const history = loadRecent();
+        if (history.some((entry) => pathsWithin(entry.path, source))) {
+          storeRecent(
+            history.flatMap((entry) => {
+              if (!pathsWithin(entry.path, source)) return [entry];
+              if (
+                !destination ||
+                (!entry.directory &&
+                  !fileKindForPath(destination + entry.path.slice(source.length)))
+              )
+                return [];
+              return [{ ...entry, path: destination + entry.path.slice(source.length) }];
+            }),
+          );
+        }
+        return destination;
+      } finally {
+        mutatingPath = null;
+      }
+    },
 
     clearRecentFiles: () => {
       set({ recentFiles: [] });

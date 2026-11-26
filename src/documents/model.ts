@@ -37,11 +37,12 @@ export interface DocRecord {
   /** Raw JSON bytes decoded as UTF-8, exactly as on disk (never saved). */
   rawText: string | null;
 
-  // ---- image ----
+  // ---- image and PDF viewing ----
   assetId: string | null;
   imageMime: string | null;
   zoom: number;
   fitToWindow: boolean;
+  pdfNavigationOpen: boolean;
 
   // ---- ui ----
   /** Bumped on reload/replacement; stale editors must not push updates. */
@@ -58,10 +59,14 @@ export interface DocRecord {
    * replaced by the next preview; a double-click pins the tab (preview=false).
    */
   preview: boolean;
+  pinned: boolean;
   externalChanged: boolean;
   guardBanner: string | null;
   assetError: string | null;
 }
+
+export const PDF_MIN_ZOOM = 0.25;
+export const PDF_MAX_ZOOM = 4;
 
 export function isDirty(doc: DocRecord): boolean {
   return doc.revision !== doc.savedRevision;
@@ -72,9 +77,12 @@ export function normalizeToLf(text: string): string {
 }
 
 export function fileKindForPath(path: string): FileKind | null {
-  const ext = path.split('.').pop()?.toLowerCase() ?? '';
+  const name = path.split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
   if (['md', 'markdown', 'mdown'].includes(ext)) return 'markdown';
   if (ext === 'json') return 'json';
+  if (ext === 'pdf') return 'pdf';
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return 'image';
   return null;
 }
@@ -99,9 +107,11 @@ export function newUntitledMarkdown(id: string): DocRecord {
     imageMime: null,
     zoom: 1,
     fitToWindow: true,
+    pdfNavigationOpen: true,
     generation: 0,
     assetRootRevision: 0,
     preview: false,
+    pinned: false,
     externalChanged: false,
     guardBanner: null,
     assetError: null,
@@ -148,6 +158,8 @@ export function docFromOpenResult(
     case 'json':
       record.rawText = open.text;
       record.jsonMode = 'raw';
+      break;
+    case 'pdf':
       break;
     case 'image':
       record.zoom = 1;
