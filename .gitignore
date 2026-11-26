@@ -23,7 +23,11 @@ dist-ssr
 *.sln
 *.sw?
 
-# local run artifacts
+# Local and release build artifacts
+/outputs/
+/release/
+/distribution/
+/release-config.json
 artifacts/
 playwright-report/
 test-results/

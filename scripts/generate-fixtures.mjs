@@ -204,7 +204,7 @@ function buildDeep(n) {
   return node;
 }
 
-// 100000-element array (about 700KB) — committed? too big for comfort; deterministic, gitignored
+// Deterministic 100,000-element array, generated locally.
 const largeArray = JSON.stringify({
   items: Array.from({ length: 100000 }, (_, i) => ({ id: i, name: `item-${i}` })),
 });
@@ -231,11 +231,11 @@ write(
     'base64',
   ),
 );
-// 1x1 white JPEG, known-good bytes
+// 3x2 JPEG, known-good bytes
 write(
   join(imgDir, 'sample.jpg'),
   Buffer.from(
-    '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD3+iiigD//2Q==',
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCUAbST/9k=',
     'base64',
   ),
 );
@@ -320,7 +320,7 @@ const giPath = join(root, 'tests', 'fixtures', '.gitignore');
 if (!existsSync(giPath)) {
   write(
     giPath,
-    '# generated bulk fixtures (deterministic; regenerate with npm run fixtures:generate)\nhuge-*.md\noversize.json\nhuge-*.bmp\n',
+    '# generated bulk fixtures (deterministic; regenerate with npm run fixtures:generate)\nhuge-*.md\noversize.json\nlarge-array.json\nhuge-*.bmp\n',
   );
 }
 

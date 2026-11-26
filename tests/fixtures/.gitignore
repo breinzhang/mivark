@@ -1,4 +1,5 @@
 # generated bulk fixtures (deterministic; regenerate with npm run fixtures:generate)
 huge-*.md
 oversize.json
+large-array.json
 huge-*.bmp
