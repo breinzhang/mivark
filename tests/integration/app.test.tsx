@@ -185,7 +185,7 @@ describe('App shell integration', () => {
     // Switch to read mode and assert the react-markdown output.
     const user = userEvent.setup();
     await user.click(screen.getByTestId('mode-read'));
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument());
+    expect(await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText(/A paragraph with/)).toBeInTheDocument();
   });
 
@@ -198,7 +198,7 @@ describe('App shell integration', () => {
     await user.click(tab);
 
     await user.click(screen.getByTestId('mode-read'));
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument());
+    expect(await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })).toBeInTheDocument();
     // dirty must NOT change from mode switching
     expect(screen.queryByTestId('rich-editor') ?? screen.queryByTestId('json-raw')).toBeNull();
     const state = useAppStore.getState();

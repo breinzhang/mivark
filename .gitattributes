@@ -1,0 +1,5 @@
+* text=auto eol=lf
+
+# Preserve the exact line endings tested by these fixtures.
+tests/fixtures/markdown/crlf.md -text
+tests/fixtures/markdown/mixed-eol.md -text
