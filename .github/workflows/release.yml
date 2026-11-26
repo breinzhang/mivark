@@ -95,7 +95,6 @@ jobs:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       VERSION: ${{ needs.plan.outputs.version }}
-      PUBLISH: ${{ needs.plan.outputs.publish }}
       APP_IDENTIFIER: ${{ vars.RELEASE_APP_IDENTIFIER }}
     steps:
       - uses: actions/checkout@v4
@@ -119,14 +118,31 @@ jobs:
             const identifier = process.env.APP_IDENTIFIER || "dev.example.mivark";
             fs.writeFileSync("release-config.json", JSON.stringify({ identifier }));
           '
-      - name: Import macOS signing certificate
+      - name: Configure optional macOS signing
         if: runner.os == 'macOS' && needs.plan.outputs.publish == 'true'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          : "${APPLE_CERTIFICATE:?Set APPLE_CERTIFICATE}" "${APPLE_CERTIFICATE_PASSWORD:?Set APPLE_CERTIFICATE_PASSWORD}"
+          if [[ -z "$APPLE_CERTIFICATE" && -z "$APPLE_CERTIFICATE_PASSWORD" && -z "$APPLE_SIGNING_IDENTITY" && -z "$APPLE_ID" && -z "$APPLE_PASSWORD" && -z "$APPLE_TEAM_ID" ]]; then
+            echo "No Apple Developer signing secrets configured; using ad-hoc macOS signature."
+            exit 0
+          fi
+          : "${APPLE_CERTIFICATE:?Set all 6 Apple signing secrets or leave all unset}" \
+            "${APPLE_CERTIFICATE_PASSWORD:?Set all 6 Apple signing secrets or leave all unset}" \
+            "${APPLE_SIGNING_IDENTITY:?Set all 6 Apple signing secrets or leave all unset}" \
+            "${APPLE_ID:?Set all 6 Apple signing secrets or leave all unset}" \
+            "${APPLE_PASSWORD:?Set all 6 Apple signing secrets or leave all unset}" \
+            "${APPLE_TEAM_ID:?Set all 6 Apple signing secrets or leave all unset}"
+          [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]] || {
+            echo "APPLE_SIGNING_IDENTITY must start with 'Developer ID Application:'."
+            exit 1
+          }
           certificate="$RUNNER_TEMP/mivark.p12"
           keychain="$RUNNER_TEMP/mivark.keychain-db"
           password=$(openssl rand -hex 32)
@@ -139,6 +155,7 @@ jobs:
           security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
           security list-keychains -d user -s "$keychain" login.keychain-db
+          echo "VERIFY_MACOS_NOTARIZATION=true" >> "$GITHUB_ENV"
       - name: Package macOS
         if: runner.os == 'macOS'
         shell: bash
@@ -148,10 +165,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [[ "$PUBLISH" == true ]]; then
-            : "${APPLE_SIGNING_IDENTITY:?Set APPLE_SIGNING_IDENTITY}" "${APPLE_ID:?Set APPLE_ID}" "${APPLE_PASSWORD:?Set APPLE_PASSWORD}" "${APPLE_TEAM_ID:?Set APPLE_TEAM_ID}"
-            [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]]
-          else
+          if [[ "${VERIFY_MACOS_NOTARIZATION:-}" != true ]]; then
             export APPLE_SIGNING_IDENTITY=-
             unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           fi
@@ -160,7 +174,7 @@ jobs:
           bundle="src-tauri/target/$TARGET/release/bundle"
           app="$bundle/macos/Mivark.app"
           codesign --verify --deep --strict "$app"
-          if [[ "$PUBLISH" == true ]]; then
+          if [[ "${VERIFY_MACOS_NOTARIZATION:-}" == true ]]; then
             xcrun stapler validate "$app"
           fi
           name="Mivark-$VERSION-$PLATFORM"
@@ -259,6 +273,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      id-token: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       GH_REPO: ${{ github.repository }}
@@ -269,20 +284,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org/
+      - name: Ensure npm supports Trusted Publishing (OIDC)
+        run: |
+          npm install -g npm@latest
+          npm --version
       - uses: actions/download-artifact@v4
         with:
           name: distribution
           path: distribution
       - name: Check channel credentials
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP: ${{ vars.HOMEBREW_TAP_REPOSITORY }}
         run: |
-          : "${NODE_AUTH_TOKEN:?Set NPM_TOKEN}" "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN}"
-          npm whoami
+          : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN}"
           gh api "repos/$TAP/contents" --silent
+          if [[ -n "$NPM_TOKEN" ]]; then
+            echo "Using NPM_TOKEN secret for npm authentication."
+            npmrc="$RUNNER_TEMP/mivark.npmrc"
+            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$npmrc"
+            echo "NPM_CONFIG_USERCONFIG=$npmrc" >> "$GITHUB_ENV"
+            NODE_AUTH_TOKEN="$NPM_TOKEN" NPM_CONFIG_USERCONFIG="$npmrc" npm whoami
+          else
+            echo "No NPM_TOKEN secret set; using npm Trusted Publishing (OIDC)."
+          fi
       - name: Stage or verify GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -290,7 +316,11 @@ jobs:
       - name: Publish npm platform packages and launcher
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: node scripts/publish-npm.mjs distribution/npm
+        run: |
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            unset NODE_AUTH_TOKEN
+          fi
+          node scripts/publish-npm.mjs distribution/npm
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

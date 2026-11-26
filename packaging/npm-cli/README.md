@@ -15,7 +15,7 @@ mivark /path/to/README.md
 - macOS 首次运行校验 ZIP SHA-256，解包到 `~/Library/Application Support/Mivark/npm/<version>-<arch>-<payload-sha>/Mivark.app`；每次启动复验缓存内容和 `codesign --verify --deep --strict`，损坏时从本地包重建。无需联网。
 - 并发首次启动通过目录锁串行处理；暂存目录与缓存同盘，验证完成才切换目录，失败尝试恢复旧缓存。
 - 锁等待超时会报告具体路径。只有确认其他启动器均已退出后，才删除该锁目录重试；旧版缓存不会自动删除。
-- 不再支持 `MIVARK_SKIP_CODESIGN_CHECK`。本地开发可使用 adhoc 签名的构建；正式发布仍需 Developer ID/公证。
+- 不再支持 `MIVARK_SKIP_CODESIGN_CHECK`。启动器会校验本地应用包完整性与 `codesign` 签名（支持 ad-hoc 签名或 Developer ID 签名）。
 - macOS 等待 `open` 返回，失败以非零退出码报告。Windows 等待进程创建成功后分离；这不代表 GUI/WebView2 已就绪。
 - 支持 `--ignore-scripts` 安装；`--omit=optional` 可能导致平台包缺失，CLI 会给出修复指引。
 - 相对路径按调用目录解析；以 `-` 开头的文件名放在 `--` 后；未知选项报错，不静默忽略。

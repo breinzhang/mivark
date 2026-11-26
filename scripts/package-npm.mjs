@@ -14,6 +14,11 @@ const scope = process.env.NPM_SCOPE;
 if (!assetDir || !outputDir || !/^@[a-z0-9][a-z0-9_-]*$/.test(scope ?? '')) {
   throw new Error('Usage: NPM_SCOPE=@your-scope node scripts/package-npm.mjs ASSETS OUTPUT');
 }
+const githubRepo = process.env.GITHUB_REPOSITORY;
+const repository =
+  githubRepo && /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(githubRepo)
+    ? { type: 'git', url: `git+https://github.com/${githubRepo}.git` }
+    : undefined;
 
 const output = resolve(outputDir);
 mkdirSync(output, { recursive: true });
@@ -32,6 +37,7 @@ function pack(source, name, overrides, prepare) {
   writeJson(join(directory, 'package.json'), {
     ...pkg,
     ...overrides,
+    ...(repository ? { repository } : {}),
     name: `${scope}/${name}`,
     version,
   });
