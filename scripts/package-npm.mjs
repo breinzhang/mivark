@@ -78,10 +78,19 @@ try {
     for (const file of ['mivark.mjs', 'runtime.mjs']) {
       copyFileSync(join('packaging/npm-cli/bin', file), join(directory, 'bin', file));
     }
-    const readme = readFileSync('packaging/npm-cli/README.md', 'utf8').replaceAll(
-      '@YOUR_SCOPE',
-      scope,
-    );
+    const readmeRepo = repository ? githubRepo : 'breinzhang/mivark';
+    const githubUrl = `https://github.com/${readmeRepo}`;
+    const readme = readFileSync('README.md', 'utf8')
+      .replaceAll('@breinzhang/mivark', `${scope}/mivark`)
+      .replaceAll('](../../releases)', `](${githubUrl}/releases)`)
+      .replaceAll(
+        /(\]\(|href=")(?![a-z][a-z\d+.-]*:|[/#])(?=[^\s)"])/gi,
+        `$1${githubUrl}/blob/main/`,
+      )
+      .replaceAll(
+        'src="assets/',
+        `src="https://raw.githubusercontent.com/${readmeRepo}/main/assets/`,
+      );
     writeFileSync(join(directory, 'README.md'), readme);
   });
   writeJson(join(output, 'packages.json'), { version, packed });
