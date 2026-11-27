@@ -62,7 +62,7 @@ Every release includes `SHA256SUMS.txt` for verifying download integrity.
 If published to npm under a maintainer scope, you can install the precompiled desktop launcher globally (requires **Node.js 20+**; no Rust compilation and no runtime downloads from GitHub):
 
 ```sh
-npm install -g @<scope>/mivark
+npm install -g @breinzhang/mivark
 mivark --version
 mivark /path/to/README.md
 ```
@@ -72,7 +72,7 @@ mivark /path/to/README.md
 If published to a Homebrew Tap:
 
 ```sh
-brew install --cask <owner>/mivark/mivark
+brew install --cask breinzhang/mivark/mivark
 ```
 
 ### First-Launch Notice (Unsigned / Ad-hoc Builds)

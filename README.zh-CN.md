@@ -62,7 +62,7 @@
 若维护者已发布至 npm，可通过命令行全局安装预编译桌面启动器（需 **Node.js 20+**；不包含 Rust 编译，运行时不会从 GitHub 下载任何文件）：
 
 ```sh
-npm install -g @<scope>/mivark
+npm install -g @breinzhang/mivark
 mivark --version
 mivark /path/to/README.md
 ```
@@ -72,7 +72,7 @@ mivark /path/to/README.md
 若维护者已配置 Homebrew Tap：
 
 ```sh
-brew install --cask <owner>/mivark/mivark
+brew install --cask breinzhang/mivark/mivark
 ```
 
 ### 首次打开提示（无商业签名证书版本）
