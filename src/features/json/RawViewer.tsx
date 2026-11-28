@@ -1,73 +1,112 @@
 import { useEffect, useRef, useState } from 'react';
-import { EditorState } from '@codemirror/state';
+import { EditorState, StateEffect, type Extension } from '@codemirror/state';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { EditorView, drawSelection, keymap } from '@codemirror/view';
 import { foldGutter, foldCode, unfoldCode, foldAll, unfoldAll } from '@codemirror/language';
-import { search, searchKeymap, openSearchPanel } from '@codemirror/search';
-import { useAppStore } from '../../documents/store';
+import { searchKeymap } from '@codemirror/search';
+import {
+  closeCodeMirrorSearch,
+  codeMirrorSearch,
+  openCodeMirrorSearch,
+} from '../search/codeMirrorSearch';
+import { registerSearchTarget } from '../search/searchRouting';
 import { json } from '@codemirror/lang-json';
 import { invoke } from '../../shared/ipc';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
 import { selectableLineNumbers } from '../../shared/cmLineNumbers';
+import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
+import { useAppStore } from '../../documents/store';
 import type { PageResult } from '../../shared/types';
 
 const PAGE_BYTES = 2 * 1024 * 1024;
 /** Cap for a paged raw preview — beyond this the user opens externally. */
 const MAX_PAGED_PREVIEW_BYTES = 16 * 1024 * 1024;
 
-function readOnlyView(doc: string, parseJson = true): EditorView {
-  return new EditorView({
-    state: EditorState.create({
-      doc,
-      extensions: [
-        selectableLineNumbers,
-        foldGutter({ openText: '▾', closedText: '▸' }),
-        search({ top: true }),
-        keymap.of([
-          { key: 'Mod-Shift-[', run: foldCode },
-          { key: 'Mod-Shift-]', run: unfoldCode },
-          { key: 'Ctrl-Shift-[', run: foldCode },
-          { key: 'Ctrl-Shift-]', run: unfoldCode },
-          { key: 'Mod-k Mod-0', run: foldAll },
-          { key: 'Mod-k Mod-j', run: unfoldAll },
-          { key: 'Ctrl-k Ctrl-0', run: foldAll },
-          { key: 'Ctrl-k Ctrl-j', run: unfoldAll },
-          ...searchKeymap,
-        ]),
-        drawSelection(),
-        EditorView.lineWrapping,
-        EditorState.readOnly.of(true),
-        EditorView.editable.of(false),
-        EditorView.contentAttributes.of({ tabindex: '0' }),
-        ...mivarkCodeMirror,
-        parseJson ? json() : [],
-      ],
-    }),
-  });
-}
+const textExtensions: Extension = [
+  selectableLineNumbers,
+  foldGutter({ openText: '▾', closedText: '▸' }),
+  codeMirrorSearch,
+  keymap.of([
+    { key: 'Mod-Shift-[', run: foldCode },
+    { key: 'Mod-Shift-]', run: unfoldCode },
+    { key: 'Ctrl-Shift-[', run: foldCode },
+    { key: 'Ctrl-Shift-]', run: unfoldCode },
+    { key: 'Mod-k Mod-0', run: foldAll },
+    { key: 'Mod-k Mod-j', run: unfoldAll },
+    { key: 'Ctrl-k Ctrl-0', run: foldAll },
+    { key: 'Ctrl-k Ctrl-j', run: unfoldAll },
+    ...searchKeymap,
+  ]),
+  drawSelection(),
+  EditorView.lineWrapping,
+  mivarkCodeMirror,
+];
 
-/** Raw view for files that fit in memory: exact text, never editable. */
-export default function RawViewer(props: { rawText: string }): React.ReactElement {
+/** Edit raw text directly, including incomplete or invalid JSON. */
+export default function RawViewer({ docId }: { docId: string }): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const { rawText } = props;
-  const viewRef = useRef<EditorView | null>(null);
-  const request = useAppStore((s) => s.searchRequest);
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
-    const view = readOnlyView(rawText);
-    viewRef.current = view;
-    host.appendChild(view.dom);
-    return () => {
-      view.destroy();
-      host.innerHTML = '';
+    const app = useAppStore.getState;
+    const getDoc = () => app().docs.find((entry) => entry.id === docId);
+    const doc = getDoc();
+    if (!host || doc?.kind !== 'json' || doc.paged) return;
+
+    const isCurrent = () => getDoc()?.generation === doc.generation;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let syncedText = doc.canonicalText;
+    const sync = (view: EditorView) => {
+      if (!isCurrent()) return;
+      const text = view.state.doc.toString();
+      if (text === syncedText) return;
+      syncedText = text;
+      app().applyEdit(docId, text);
     };
-  }, [rawText]);
-  useEffect(() => {
-    if (request && viewRef.current) {
-      openSearchPanel(viewRef.current);
-      useAppStore.setState({ searchRequest: 0 });
-    }
-  }, [request]);
+
+    const extensions = [
+      textExtensions,
+      json(),
+      history(),
+      keymap.of([
+        // Ctrl-K starts the folding chord, so omit CodeMirror's macOS delete-to-end binding.
+        ...defaultKeymap.filter((binding) => binding.mac !== 'Ctrl-k'),
+        ...historyKeymap,
+      ]),
+      EditorView.contentAttributes.of({ 'aria-label': 'JSON 原文' }),
+      EditorView.updateListener.of(({ view, docChanged }) => {
+        if (!docChanged) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => sync(view), 150);
+      }),
+    ];
+    const cached = loadEditorState(docId);
+    const previous = cached?.editorState as EditorState | undefined;
+    const reuse = previous?.doc.toString() === doc.canonicalText;
+    const state = reuse
+      ? previous.update({ effects: StateEffect.reconfigure.of(extensions) }).state
+      : EditorState.create({ doc: doc.canonicalText, extensions });
+    const view = new EditorView({ state, parent: host });
+    if (reuse && cached?.scrollTop) view.scrollDOM.scrollTop = cached.scrollTop;
+
+    const offSearch = registerSearchTarget(host, (replace) => openCodeMirrorSearch(view, replace));
+    const offFlush = registerFlush(docId, () => {
+      if (!isCurrent()) return null;
+      syncedText = view.state.doc.toString();
+      return syncedText;
+    });
+    return () => {
+      clearTimeout(timer);
+      offFlush();
+      offSearch();
+      if (isCurrent()) {
+        sync(view);
+        closeCodeMirrorSearch(view);
+        saveEditorState(docId, { editorState: view.state, scrollTop: view.scrollDOM.scrollTop });
+      }
+      view.destroy();
+    };
+  }, [docId]);
+
   return <div className="raw-viewer" ref={hostRef} data-testid="json-raw" />;
 }
 
@@ -83,7 +122,6 @@ export function PagedJsonViewer(props: {
 }): React.ReactElement {
   const { path, fileToken, banner } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef<EditorView | null>(null);
   const loadRef = useRef<(() => Promise<void>) | null>(null);
   const [eof, setEof] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,9 +133,16 @@ export function PagedJsonViewer(props: {
     if (!host) return;
     // Pages are plain text: syntax parsing a growing multi-MiB preview adds
     // unnecessary work and can retain large parse trees.
-    const view = readOnlyView('', false);
-    viewRef.current = view;
-    host.appendChild(view.dom);
+    const view = new EditorView({
+      parent: host,
+      extensions: [
+        textExtensions,
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+        EditorView.contentAttributes.of({ tabindex: '0' }),
+      ],
+    });
+    const unregisterSearch = registerSearchTarget(host, () => openCodeMirrorSearch(view, false));
     let alive = true;
     let busy = false;
     let done = false;
@@ -138,7 +183,7 @@ export function PagedJsonViewer(props: {
     return () => {
       alive = false;
       loadRef.current = null;
-      viewRef.current = null;
+      unregisterSearch();
       view.destroy();
       host.innerHTML = '';
     };
@@ -146,7 +191,7 @@ export function PagedJsonViewer(props: {
 
   return (
     <div className="paged-viewer" data-testid="paged-viewer">
-      <div className="paged-banner">{banner ?? '分页预览(非完整内容,文件超过 32 MiB)'}</div>
+      <div className="paged-banner">{banner ?? '文件超过 32 MiB，分页只读预览。'}</div>
       <div className="raw-viewer" ref={hostRef} />
       <div className="paged-controls">
         <span>已显示 {Math.round(totalShown / 1024)} KiB</span>

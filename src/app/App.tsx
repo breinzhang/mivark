@@ -6,7 +6,7 @@ import Explorer from './Explorer';
 import { TabBar } from './TabBar';
 import { StatusBar } from './StatusBar';
 import { Toolbar } from './Toolbar';
-import { ExternalChangeBanner, GuardBanner, Modals, Toasts } from './Overlays';
+import { GuardBanner, Modals, Toasts } from './Overlays';
 import { useShortcuts } from './useShortcuts';
 import { useAppEvents } from './useAppEvents';
 import { Settings, useDocumentPreferences } from './Settings';
@@ -32,6 +32,7 @@ export default function App(): React.ReactElement {
     if (!import.meta.env.DEV) return;
     (window as unknown as Record<string, unknown>).__mivark = {
       openPaths: (paths: string[]) => void openPaths(paths),
+      notifyExternalChange: (path: string) => useAppStore.getState().markExternalChange(path),
       openText: (name: string, text: string) => {
         const { openTextDoc } = useAppStore.getState();
         return openTextDoc(name, text);
@@ -91,7 +92,6 @@ export default function App(): React.ReactElement {
             <Toolbar />
           </div>
           <GuardBanner />
-          <ExternalChangeBanner />
           <main className="content">
             {doc ? (
               // Remount on reload (generation bump) so no editor keeps stale

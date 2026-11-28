@@ -28,6 +28,7 @@ const JSDOM_ENV = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.us
 export default function RichEditor(props: { docId: string; text: string }): React.ReactElement {
   const { docId, text } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<RichMarkdownAdapterLike | null>(null);
   const [mountError, setMountError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -43,7 +44,8 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || JSDOM_ENV) return; // jsdom cannot host ProseMirror
+    const pane = paneRef.current;
+    if (!host || !pane || JSDOM_ENV) return; // jsdom cannot host ProseMirror
     let disposedForUnmount = false;
     let mountedOk = false; // fully mounted & eligible → stash on unmount
 
@@ -121,6 +123,8 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
         }, 200);
       });
       cleanupFns.push(offSync);
+      const offSearch = adapter.attachSearch(pane, host);
+      if (offSearch) cleanupFns.push(offSearch);
       mountedOk = true;
       setReady(true);
     };
@@ -197,7 +201,7 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
   }, [docId]);
 
   return (
-    <div className="rich-editor-wrap" data-testid="rich-editor">
+    <div className="rich-editor-wrap" data-testid="rich-editor" ref={paneRef}>
       {mountError ? <div className="editor-error">富文本初始化失败:{mountError}</div> : null}
       {!ready && !mountError && !JSDOM_ENV ? (
         <div className="editor-loading">正在初始化富文本编辑器…</div>

@@ -2,9 +2,10 @@
 // Keep in sync with src-tauri/src/types.rs / error.rs; both sides serialize
 // with camelCase / SCREAMING_SNAKE_CASE respectively.
 
-export type FileKind = 'markdown' | 'json' | 'image' | 'pdf';
+export type TextFileKind = 'markdown' | 'json';
+export type FileKind = TextFileKind | 'image' | 'pdf';
 export type MarkdownMode = 'wysiwyg' | 'read' | 'source' | 'split';
-export type JsonMode = 'raw' | 'tree';
+export type JsonMode = 'raw' | 'visual';
 export type Eol = 'lf' | 'crlf';
 
 export interface FileIdentity {
@@ -79,21 +80,28 @@ export type JsonWorkerRequest =
   | { type: 'children'; requestId: number; pointer: string; offset: number; limit: number }
   | { type: 'dispose'; requestId: number };
 
-export interface JsonTreeNode {
-  pointer: string;
+export type JsonValueType = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
+
+export interface JsonEntry {
   key: string;
-  type: 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
+  type: JsonValueType;
   preview: string;
   hasChildren: boolean;
   childCount: number;
-  /** Present for numbers that lost safe-integer precision. */
+  /** Present for numbers that may be rounded or exceed the number range. */
   precisionWarning?: boolean;
 }
 
+export interface JsonPage {
+  kind: JsonValueType;
+  nodes: JsonEntry[];
+  total: number;
+}
+
 export type JsonWorkerResponse =
-  | { type: 'parsed'; requestId: number; ok: true; rootType: string; precisionLoss?: boolean }
+  | { type: 'parsed'; requestId: number; ok: true }
   | { type: 'parsed'; requestId: number; ok: false; error: string; offset?: number }
-  | { type: 'children'; requestId: number; nodes: JsonTreeNode[]; total: number }
+  | ({ type: 'children'; requestId: number } & JsonPage)
   | { type: 'error'; requestId: number; message: string };
 
 // ---------- rich-edit guard (04-INTERFACES §3.1) ----------
@@ -127,13 +135,13 @@ export interface DirListing {
   truncated: boolean;
 }
 
-export const JSON_TREE_LIMITS = {
-  /** Files above this size never build a tree (01-PRODUCT-SPEC §6). */
+export const JSON_VISUAL_LIMITS = {
+  /** Larger files can still be opened in the raw view. */
   parseMaxBytes: 8 * 1024 * 1024,
   /** Max children fetched per request. */
   childPageLimit: 200,
-  /** Walk/expand depth guard. */
+  /** Maximum drill-down depth. */
   maxDepth: 100,
   /** Preview truncation length. */
-  previewLength: 160,
+  previewLength: 320,
 } as const;

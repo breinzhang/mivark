@@ -1,18 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   getChildren,
-  hasBigNumbers,
   parseErrorOffset,
   pointerTokens,
   tryParseJson,
 } from '../../src/features/json/workerLogic';
-import { JSON_TREE_LIMITS } from '../../src/shared/types';
+import { JSON_VISUAL_LIMITS } from '../../src/shared/types';
 
 describe('tryParseJson', () => {
-  it('parses valid json with root type', () => {
+  it('parses valid JSON', () => {
     const r = tryParseJson('{"a":[1,2]}');
-    expect(r.ok).toBe(true);
-    if (r.ok) expect(r.rootType).toBe('object');
+    expect(r).toEqual({ ok: true, value: { a: [1, 2] } });
   });
 
   it('reports errors with offset when available', () => {
@@ -24,14 +22,6 @@ describe('tryParseJson', () => {
       // Engines without position info legitimately return undefined — never guess.
       expect(r.offset === undefined || (r.offset > 0 && r.offset <= text.length)).toBe(true);
     }
-  });
-
-  it('flags big numbers', () => {
-    const bigLiteral = '1234567890123456' + '78';
-    const r = tryParseJson(`{"n":${bigLiteral}}`);
-    expect(r.ok).toBe(true);
-    if (r.ok) expect(r.precisionLoss).toBe(true);
-    expect(hasBigNumbers('{"n":15}')).toBe(false);
   });
 });
 
@@ -47,14 +37,15 @@ describe('getChildren', () => {
     '{"obj":{"x":1,"y":[10,20,30]},"arr":[5,{"k":"v"}],"s":"str","n":3.25,"b":true,"z":null}',
   );
 
-  it('scalar roots render as one visible node, not an empty tree (N12)', () => {
+  it('returns a single value for scalar roots', () => {
     for (const [value, type] of [
       [null, 'null'],
       [42, 'number'],
       ['text', 'string'],
       [true, 'boolean'],
     ] as const) {
-      const { nodes, total } = getChildren(value, '', 0, JSON_TREE_LIMITS.childPageLimit);
+      const { kind, nodes, total } = getChildren(value, '', 0, JSON_VISUAL_LIMITS.childPageLimit);
+      expect(kind).toBe(type);
       expect(total).toBe(1);
       expect(nodes).toHaveLength(1);
       expect(nodes[0]?.type).toBe(type);
@@ -62,15 +53,14 @@ describe('getChildren', () => {
     }
   });
 
-  it('pages object children with proper pointers', () => {
-    const { nodes, total } = getChildren(doc, '', 0, JSON_TREE_LIMITS.childPageLimit);
+  it('pages object fields with readable value previews', () => {
+    const { nodes, total } = getChildren(doc, '', 0, JSON_VISUAL_LIMITS.childPageLimit);
     expect(total).toBe(6);
     const obj = nodes.find((n) => n.key === 'obj');
-    expect(obj?.pointer).toBe('/obj');
     expect(obj?.type).toBe('object');
     expect(obj?.hasChildren).toBe(true);
     const s = nodes.find((n) => n.key === 's');
-    expect(s?.preview).toBe('"str"');
+    expect(s?.preview).toBe('str');
   });
 
   it('respects limit <= 200 and offset paging', () => {
@@ -78,9 +68,9 @@ describe('getChildren', () => {
     const page1 = getChildren(big, '/items', 0, 200);
     expect(page1.nodes).toHaveLength(200);
     expect(page1.total).toBe(500);
-    expect(page1.nodes[0]?.pointer).toBe('/items/0');
+    expect(page1.nodes[0]?.key).toBe('0');
     const page2 = getChildren(big, '/items', 200, 200);
-    expect(page2.nodes[0]?.pointer).toBe('/items/200');
+    expect(page2.nodes[0]?.key).toBe('200');
   });
 
   it('caps limit at 200 even when larger', () => {
@@ -91,7 +81,7 @@ describe('getChildren', () => {
   it('walks nested pointers with escapes', () => {
     const weird = { 'a/b': { 'c~d': 'found' } };
     const r = getChildren(weird, '/a~1b', 0, 10);
-    expect(r.nodes[0]?.pointer).toBe('/a~1b/c~0d');
+    expect(r.nodes[0]?.key).toBe('c~d');
     const deep = getChildren(weird, '/a~1b/c~0d', 0, 10);
     expect(deep.nodes).toHaveLength(0);
   });
@@ -102,9 +92,11 @@ describe('getChildren', () => {
     expect(() => getChildren(doc, '/s/deeper', 0, 10)).toThrow();
   });
 
-  it('flags unsafe integers in previews', () => {
-    const r = getChildren({ n: Number('123456789012345678') }, '', 0, 10);
+  it('flags numeric precision loss in field and root previews', () => {
+    const r = getChildren(JSON.parse('{"n":9007199254740993,"s":"9007199254740993"}'), '', 0, 10);
     expect(r.nodes[0]?.precisionWarning).toBe(true);
+    expect(r.nodes[1]?.precisionWarning).toBeUndefined();
+    expect(getChildren(JSON.parse('1e400'), '', 0, 1).nodes[0]?.precisionWarning).toBe(true);
   });
 
   it('enforces the safe-depth cap on pointer walks', () => {
@@ -143,7 +135,7 @@ it('does not visit array elements outside the requested page', () => {
   const result = getChildren(values, '', 999990, 200);
   expect(result.total).toBe(1000000);
   expect(result.nodes).toHaveLength(10);
-  expect(result.nodes[0]?.pointer).toBe('/999990');
+  expect(result.nodes[0]?.key).toBe('999990');
 });
 
 it('counts nested arrays without enumerating their indices', () => {

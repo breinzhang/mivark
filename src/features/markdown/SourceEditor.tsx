@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import type { EditorState } from '@codemirror/state';
-import { createSourceMarkdownAdapter, type SourceMarkdownAdapterLike } from './sourceAdapter';
+import { createSourceMarkdownAdapter } from './sourceAdapter';
 import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
+import { registerSearchTarget } from '../search/searchRouting';
 
 /**
  * Source mode: CodeMirror 6. Uncontrolled — mounts once per (docId, mode)
@@ -13,15 +14,17 @@ import { useAppStore } from '../../documents/store';
 export default function SourceEditor(props: { docId: string; text: string }): React.ReactElement {
   const { docId, text } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const adapterRef = useRef<SourceMarkdownAdapterLike | null>(null);
-  const searchRequest = useAppStore((s) => s.searchRequest);
   const applyEdit = useAppStore((s) => s.applyEdit);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const adapter = createSourceMarkdownAdapter();
-    adapterRef.current = adapter;
+    const unregisterSearch = registerSearchTarget(
+      host,
+      (replace) => adapter.openSearch(replace),
+      () => adapter.closeSearch(),
+    );
     const cached = loadEditorState(docId);
     adapter.mount(
       host,
@@ -72,17 +75,10 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
       off();
       unregisterFlush();
       adapter.dispose();
-      adapterRef.current = null;
+      unregisterSearch();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount exactly once per key
   }, [docId]);
 
-  useEffect(() => {
-    if (searchRequest) {
-      adapterRef.current?.openSearch();
-      useAppStore.setState({ searchRequest: 0 });
-    }
-  }, [searchRequest]);
-
-  return <div className="source-editor-wrap" ref={hostRef} />;
+  return <div className="source-editor-wrap" data-search-pane="source" ref={hostRef} />;
 }

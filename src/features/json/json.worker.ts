@@ -1,7 +1,5 @@
 /// <reference lib="webworker" />
-// JSON tree worker (02-ARCHITECTURE.md §7). One worker per JSON document:
-// JSON.parse and tree walking stay off the main thread, the worker holds the
-// parsed object, and only node pages cross the boundary.
+// Keep the parsed document off the main thread and send one page at a time.
 import type { JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
 import { getChildren, tryParseJson } from './workerLogic';
 
@@ -19,13 +17,7 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
         const result = tryParseJson(req.text);
         if (result.ok) {
           current = result.value;
-          respond({
-            type: 'parsed',
-            requestId: req.requestId,
-            ok: true,
-            rootType: result.rootType,
-            ...(result.precisionLoss ? { precisionLoss: true } : {}),
-          });
+          respond({ type: 'parsed', requestId: req.requestId, ok: true });
         } else {
           current = undefined;
           respond({
@@ -43,8 +35,8 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
           respond({ type: 'error', requestId: req.requestId, message: '文档未解析或已释放' });
           break;
         }
-        const { nodes, total } = getChildren(current, req.pointer, req.offset, req.limit);
-        respond({ type: 'children', requestId: req.requestId, nodes, total });
+        const page = getChildren(current, req.pointer, req.offset, req.limit);
+        respond({ type: 'children', requestId: req.requestId, ...page });
         break;
       }
       case 'dispose': {

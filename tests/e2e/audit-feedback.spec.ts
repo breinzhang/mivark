@@ -74,6 +74,7 @@ test('search accepts input events and directly replaces without next', async ({ 
   await installMockIpc(page, { files: { '/a.md': { kind: 'markdown', text: 'apple apple\n' } } });
   await ready(page);
   await open(page, '/a.md');
+  await page.getByTestId('mode-source').click();
   await page.keyboard.press('Control+h');
   // fill emits input without keyup; this also covers paste / accessibility input.
   await page.getByRole('textbox', { name: '查找', exact: true }).fill('apple');

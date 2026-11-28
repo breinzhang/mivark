@@ -1,11 +1,12 @@
 // RichMarkdownAdapter over Milkdown Crepe (04-INTERFACES §3).
 // Isolates all Milkdown/ProseMirror specifics from app code.
 import { Crepe } from '@milkdown/crepe';
-import { prosePluginsCtx } from '@milkdown/kit/core';
+import { editorViewCtx, prosePluginsCtx } from '@milkdown/kit/core';
 import { syncHeadingIdPlugin } from '@milkdown/kit/preset/commonmark';
 import { listener } from '@milkdown/kit/plugin/listener';
 import { mivarkHeadingIds, mivarkHeadingView } from './headingView';
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
+import { installRichSearch, richSearchPlugin } from './richSearch';
 import type { RichEditGuardResult } from '../../shared/types';
 import { assessRichEditEligibility } from './guard';
 import {
@@ -48,6 +49,7 @@ export interface RichMarkdownAdapterLike extends StashableRichEditor {
   /** Frontmatter kept verbatim outside the Milkdown document. */
   getHeaderRaw(): string;
   focus(): void;
+  attachSearch(pane: HTMLElement, scroller: HTMLElement): (() => void) | undefined;
   /** Detach the DOM but keep the Crepe instance alive (stash, R13). */
   detach(): void;
   /**
@@ -189,6 +191,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       });
       ctx.update(prosePluginsCtx, (plugins) => [
         ...plugins,
+        richSearchPlugin(),
         new Plugin({
           key: new PluginKey('MIVARK_SYNC_DOC_CHANGE'),
           view: () => ({
@@ -281,6 +284,14 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
 
   getHeaderRaw(): string {
     return this.headerRaw;
+  }
+
+  attachSearch(pane: HTMLElement, scroller: HTMLElement): (() => void) | undefined {
+    return this.crepe?.editor.action((ctx) =>
+      installRichSearch(pane, scroller, ctx.get(editorViewCtx), (refresh) =>
+        this.onSyncDocChange(refresh),
+      ),
+    );
   }
 
   focus(): void {

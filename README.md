@@ -5,7 +5,7 @@
 <h1 align="center">Mivark</h1>
 
 <p align="center">
-  A local-first desktop Markdown editor, plus a read-only JSON and image viewer, for macOS and Windows.
+  A local-first desktop Markdown and JSON editor with PDF and image viewing for macOS and Windows.
 </p>
 
 <p align="center">
@@ -27,9 +27,9 @@
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, Mivark automatically keeps it in Source mode so your original bytes are never silently rewritten.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, slash commands, and light and dark themes.
   - **Safe saving**: manual save by default (optional auto-save in Settings), disk modification conflict detection before writing, and atomic file replacement.
-- **JSON Viewer (Read-Only)**
-  - Switch between a syntax-highlighted **Raw** view and a lazy-expanded virtualized **Tree** view.
-  - Parses JSON off the main thread in a Web Worker to keep the UI responsive on large files.
+- **JSON Editor**
+  - Edit and save text in the syntax-highlighted **Raw** view, with find and replace. Switch to **Visual** to read the current buffer as an expandable tree with indented fields and values.
+  - Visual mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
 - **PDF Viewer (Read-Only)**
@@ -136,7 +136,7 @@ npm run test:e2e:web
 
 - **Desktop Shell & Backend**: [Tauri 2](https://v2.tauri.app/) (Rust)
 - **Frontend**: React 19, TypeScript, Vite, Zustand
-- **Editors & Viewers**: Milkdown Crepe (WYSIWYG), CodeMirror 6 (Source & JSON Raw), `react-markdown` + `remark-gfm` (Reader), Mermaid, `@tanstack/react-virtual` (JSON Tree), DOMPurify
+- **Editors & Viewers**: Milkdown Crepe (WYSIWYG), CodeMirror 6 (Source & JSON Raw), `react-markdown` + `remark-gfm` (Reader), Mermaid, `@tanstack/react-virtual` (JSON & PDF), DOMPurify
 
 ## Release Automation
 

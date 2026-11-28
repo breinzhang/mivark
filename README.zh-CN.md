@@ -5,7 +5,7 @@
 <h1 align="center">Mivark</h1>
 
 <p align="center">
-  面向 macOS 和 Windows 的本地优先 Markdown 桌面编辑器，同时支持只读 JSON、PDF 和常见图片查看。
+  面向 macOS 和 Windows 的本地优先 Markdown 与 JSON 桌面编辑器，同时支持查看 PDF 和常见图片。
 </p>
 
 <p align="center">
@@ -27,9 +27,9 @@
   - 内置 **保真往返守卫**：当文档包含富文本编辑器无法无损保留的语法时，自动禁用富文本并保留源码模式，绝不静默改写原始字节。
   - 支持 GitHub Flavored Markdown（GFM）、Mermaid 图表、斜杠菜单（`/`），以及浅色和深色主题。
   - **安全保存**：默认手动保存（可在设置中按需开启自动保存），写入前检查磁盘文件是否被外部修改，并使用原子替换写入。
-- **JSON 查看器（只读）**
-  - 支持带语法高亮的 **原文视图** 与懒展开虚拟滚动的 **解析树视图**。
-  - 在 Web Worker 独立线程中解析 JSON，打开大文件也不会卡顿主界面。
+- **JSON 编辑器**
+  - 在带语法高亮的 **原文** 视图编辑、查找替换和保存。切换到 **可视化** 后，可将当前编辑内容作为可展开的树浏览，字段和值按层级缩进。
+  - 可视化视图在 Web Worker 中解析最多 8 MiB 的 JSON，并对大型分支分页。超过 32 MiB 的文件以分页预览打开。
 - **图片查看器**
   - 支持 **PNG、JPEG、WebP、GIF、BMP、SVG**，提供缩放与适应窗口控制。
 - **PDF 查看器（只读）**
@@ -136,7 +136,7 @@ npm run test:e2e:web
 
 - **桌面容器与后端**：[Tauri 2](https://v2.tauri.app/)（Rust）
 - **前端界面**：React 19、TypeScript、Vite、Zustand
-- **编辑与查看组件**：Milkdown Crepe（所见即所得）、CodeMirror 6（源码与 JSON 原文）、`react-markdown` + `remark-gfm`（阅读渲染）、Mermaid、`@tanstack/react-virtual`（JSON 虚拟树）、DOMPurify
+- **编辑与查看组件**：Milkdown Crepe（所见即所得）、CodeMirror 6（源码与 JSON 原文）、`react-markdown` + `remark-gfm`（阅读渲染）、Mermaid、`@tanstack/react-virtual`（JSON 与 PDF）、DOMPurify
 
 ## 自动发布
 

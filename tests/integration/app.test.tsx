@@ -7,7 +7,7 @@ import { useAppStore } from '../../src/documents/store';
 import type { JsonWorkerRequest, JsonWorkerResponse } from '../../src/shared/types';
 
 // jsdom has no Worker: bridge the real worker module handlers synchronously so
-// TreeViewer↔workerLogic integration is exercised for real.
+// VisualViewer↔workerLogic integration is exercised for real.
 class FakeWorker {
   onmessage: ((e: { data: JsonWorkerResponse }) => void) | null = null;
   onerror: ((e: ErrorEvent) => void) | null = null;
@@ -22,13 +22,7 @@ class FakeWorker {
               const r = tryParseJson(req.text);
               if (r.ok) {
                 current = r.value;
-                return {
-                  type: 'parsed',
-                  requestId: req.requestId,
-                  ok: true,
-                  rootType: r.rootType,
-                  ...(r.precisionLoss ? { precisionLoss: true } : {}),
-                };
+                return { type: 'parsed', requestId: req.requestId, ok: true };
               }
               return {
                 type: 'parsed',
@@ -39,8 +33,8 @@ class FakeWorker {
               };
             }
             case 'children': {
-              const { nodes, total } = getChildren(current, req.pointer, req.offset, req.limit);
-              return { type: 'children', requestId: req.requestId, nodes, total };
+              const page = getChildren(current, req.pointer, req.offset, req.limit);
+              return { type: 'children', requestId: req.requestId, ...page };
             }
             case 'dispose':
               current = undefined;
@@ -101,7 +95,7 @@ function backendWith(
     },
     read_file_page: () =>
       Promise.reject({ code: 'UNKNOWN', message: 'unused', recoverable: false }),
-    save_markdown: ({ path, text }) => {
+    save_text_document: ({ path, text }) => {
       files[path] = { kind: 'markdown', text };
       return Promise.resolve({
         identity: {
@@ -114,7 +108,7 @@ function backendWith(
         },
       });
     },
-    save_markdown_as: ({ path, text }) => {
+    save_text_document_as: ({ path, text }) => {
       files[path] = { kind: 'markdown', text };
       return Promise.resolve({
         path,
@@ -206,23 +200,18 @@ describe('App shell integration', () => {
     expect(state.docs[0]?.savedRevision).toBe(0);
   });
 
-  it('json raw → tree via worker protocol', async () => {
+  it('switches from JSON raw to visual mode without changing the document', async () => {
     const user = userEvent.setup();
     setIpcBackend(backendWith({ '/tmp/data.json': { kind: 'json', text: jsonText } }));
     render(<App />);
     await useAppStore.getState().openPaths(['/tmp/data.json']);
     await waitFor(() => expect(screen.getByTestId('json-raw')).toBeInTheDocument());
-    await user.click(screen.getByTestId('json-mode-tree'));
-    // Tree mounts and the worker protocol round-trip completes (parse ok).
-    // Full DOM virtualization is asserted in Playwright (real Chromium);
-    // jsdom cannot run TanStack Virtual's update pipeline.
-    await waitFor(() => expect(screen.getByTestId('json-tree')).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    await waitFor(() => {
-      const store = useAppStore.getState();
-      expect(store.docs[0]?.jsonMode).toBe('tree');
-    });
+    await user.click(screen.getByTestId('json-mode-visual'));
+    expect(await screen.findByText('对象 · 2 个字段')).toBeVisible();
+    expect(useAppStore.getState().docs[0]?.jsonMode).toBe('visual');
+    await user.click(screen.getByTestId('json-mode-raw'));
+    expect(useAppStore.getState().docs[0]?.canonicalText).toBe(jsonText);
+    expect(useAppStore.getState().docs[0]?.revision).toBe(0);
   });
 
   it('invalid json shows error and keeps raw view usable', async () => {
@@ -230,8 +219,8 @@ describe('App shell integration', () => {
     setIpcBackend(backendWith({ '/tmp/bad.json': { kind: 'json', text: '{"a": }' } }));
     render(<App />);
     await useAppStore.getState().openPaths(['/tmp/bad.json']);
-    await user.click(await screen.findByTestId('json-mode-tree'));
-    await waitFor(() => expect(screen.getByTestId('json-tree-error')).toBeInTheDocument(), {
+    await user.click(await screen.findByTestId('json-mode-visual'));
+    await waitFor(() => expect(screen.getByTestId('json-visual-error')).toBeInTheDocument(), {
       timeout: 3000,
     });
     // original text still available by switching back
@@ -271,7 +260,7 @@ describe('App shell integration', () => {
     };
     const backend = backendWith(files);
     let saveCalls = 0;
-    backend.save_markdown = async ({ path, text }) => {
+    backend.save_text_document = async ({ path, text }) => {
       saveCalls++;
       files[path] = { kind: 'markdown', text };
       return {

@@ -5,13 +5,14 @@
 import type {
   AssetInfo,
   DirListing,
+  Eol,
   FileIdentity,
   OpenResult,
   OverwritePolicy,
   PageResult,
   RecentEntry,
+  TextFileKind,
 } from './types';
-import type { Eol } from './types';
 
 export type WorkspaceAction =
   | { kind: 'create'; parent: string; directory: boolean }
@@ -27,7 +28,7 @@ export interface IpcBackend {
   take_pending_folder(): Promise<string | null>;
   authorize_paths(args: { paths: string[] }): Promise<string[]>;
   pick_open_files(): Promise<string[]>;
-  pick_save_destination(args: { defaultName: string }): Promise<string | null>;
+  pick_save_destination(args: { defaultName: string; kind: TextFileKind }): Promise<string | null>;
   open_document(args: { path: string }): Promise<OpenResult>;
   read_pdf(args: { path: string; fileToken: string }): Promise<ArrayBuffer>;
   reveal_path(args: { path: string }): Promise<void>;
@@ -37,15 +38,17 @@ export interface IpcBackend {
     byteOffset: number;
     maxBytes: number;
   }): Promise<PageResult>;
-  save_markdown(args: {
+  save_text_document(args: {
     path: string;
+    kind: TextFileKind;
     expectedToken: string;
     text: string;
     eol: Eol;
     hasBom: boolean;
   }): Promise<{ identity: FileIdentity }>;
-  save_markdown_as(args: {
+  save_text_document_as(args: {
     path: string;
+    kind: TextFileKind;
     text: string;
     eol: Eol;
     hasBom: boolean;

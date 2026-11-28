@@ -1,6 +1,7 @@
 import { useAppStore } from '../documents/store';
 import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from '../documents/model';
 import type { MarkdownMode } from '../shared/types';
+import { requestDocumentSearch } from '../features/search/searchRouting';
 
 /**
  * Mode switch with icon-only buttons (user goal 2026-11-04): hover tooltips
@@ -147,6 +148,31 @@ function ViewerControls({
   );
 }
 
+function SearchButton(): React.ReactElement {
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label="搜索文档"
+      title="搜索文档 (⌘/Ctrl+F)"
+      onClick={() => requestDocumentSearch()}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        aria-hidden="true"
+      >
+        <path d="M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm4.5 10.5L21 21" />
+      </svg>
+    </button>
+  );
+}
+
 export function Toolbar(): React.ReactElement | null {
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
@@ -179,15 +205,16 @@ export function Toolbar(): React.ReactElement | null {
             {icon}
           </button>
         ))}
+        <SearchButton />
       </div>
     );
   }
 
-  if (doc.kind === 'json' && doc.rawText !== null) {
+  if (doc.kind === 'json' && !doc.paged) {
     return (
       <div className="mode-switch" data-testid="json-mode-switch">
-        {(['raw', 'tree'] as const).map((mode) => {
-          const label = mode === 'raw' ? '原文' : '解析树';
+        {(['raw', 'visual'] as const).map((mode) => {
+          const label = mode === 'raw' ? '原文' : '可视化';
           return (
             <button
               key={mode}
@@ -219,6 +246,15 @@ export function Toolbar(): React.ReactElement | null {
             </button>
           );
         })}
+        <SearchButton />
+      </div>
+    );
+  }
+
+  if (doc.paged || doc.kind === 'json') {
+    return (
+      <div className="mode-switch">
+        <SearchButton />
       </div>
     );
   }

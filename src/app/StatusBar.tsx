@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../documents/store';
-import { isDirty } from '../documents/model';
+import { isDirty, isTextDocument } from '../documents/model';
 
 const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', image: '图片', pdf: 'PDF' };
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -30,11 +30,10 @@ export function StatusBar(): React.ReactElement {
   const details = doc
     ? [
         KIND_LABEL[doc.kind],
-        doc.kind === 'markdown' ? 'UTF-8' : null,
-        doc.kind === 'markdown' ? doc.eol.toUpperCase() : null,
-        doc.kind === 'markdown' ? (isDirty(doc) ? '● 修改未保存' : '已保存') : null,
-        doc.kind === 'markdown' && doc.externalChanged ? '⚠ 磁盘文件已被外部修改' : null,
-        doc.kind === 'markdown' && doc.mixedEol ? '⚠ 混合换行' : null,
+        isTextDocument(doc) && !doc.paged ? 'UTF-8' : null,
+        isTextDocument(doc) && !doc.paged ? doc.eol.toUpperCase() : null,
+        isTextDocument(doc) && !doc.paged ? (isDirty(doc) ? '● 修改未保存' : '已保存') : null,
+        isTextDocument(doc) && doc.mixedEol ? '⚠ 混合换行' : null,
         doc.kind === 'pdf' || (doc.kind === 'image' && !doc.fitToWindow)
           ? `${Math.round(doc.zoom * 100)}%`
           : null,

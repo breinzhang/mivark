@@ -23,10 +23,19 @@ test.beforeEach(async ({ page }) => {
       '/docs/data.json': {
         kind: 'json',
         text: JSON.stringify(
-          { items: Array.from({ length: 100000 }, (_, i) => ({ id: i })), meta: { ok: true } },
+          {
+            items: Array.from({ length: 100000 }, (_, i) =>
+              i === 50 ? { id: i, 'a/b~c': { message: 'Nested value' } } : { id: i },
+            ),
+            meta: { ok: true },
+          },
           null,
           1,
         ),
+      },
+      '/docs/editable.json': {
+        kind: 'json',
+        text: '{"name":"apple","other":"apple","big":9007199254740993}',
       },
       '/docs/broken.json': {
         kind: 'json',
@@ -87,9 +96,7 @@ test('source edit → save clears dirty (T-002 shape)', async ({ page }) => {
   expect(saved).toContain('Appended line.');
 });
 
-test('save conflict offers reload/saveAs/cancel, disk version wins (T-008 shape)', async ({
-  page,
-}) => {
+test('save conflict automatically reloads the disk version', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => {
     void (
@@ -102,30 +109,14 @@ test('save conflict offers reload/saveAs/cancel, disk version wins (T-008 shape)
   await page.keyboard.type('\nLocal edit.');
   await externalWrite(page, '/docs/readme.md', '# External writer\n');
   await page.keyboard.press('ControlOrMeta+s');
-  await expect(page.getByTestId('modal-conflict')).toBeVisible({ timeout: 5000 });
-  await page.getByTestId('modal-cancel').click();
-  // disk file untouched by cancelled save
+  await expect(page.locator('.cm-content')).toContainText('# External writer');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   const saved = await page.evaluate(() => {
     const files = (window as unknown as { __MIVARK_MOCK_FILES__: Record<string, { text: string }> })
       .__MIVARK_MOCK_FILES__;
     return files['/docs/readme.md']?.text ?? '';
   });
   expect(saved).toBe('# External writer\n');
-  await page.keyboard.press('ControlOrMeta+s');
-  await page.getByTestId('modal-reload').click();
-  await expect
-    .poll(
-      async () =>
-        JSON.stringify(
-          await page.evaluate(() =>
-            (
-              window as unknown as { __mivark: { docState: () => { canonicalText: string } } }
-            ).__mivark.docState(),
-          ),
-        ),
-      { timeout: 5000 },
-    )
-    .toContain('# External writer');
 });
 
 test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
@@ -201,7 +192,49 @@ test('javascript: links never open; remote images never fetched (T-015/T-022/T-0
   await expect(page.getByText(/越界或不存在/)).toBeVisible();
 });
 
-test('json tree: 100k array virtualized, page limit 200, load-more works (T-012 shape)', async ({
+test('JSON can be edited, replaced, previewed before saving, and saved with invalid syntax', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    void (
+      window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
+    ).__mivark.openPaths(['/docs/editable.json']);
+  });
+  const raw = page.getByRole('textbox', { name: 'JSON 原文' });
+  await expect(raw).toBeEditable();
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  await page.getByRole('button', { name: '显示替换' }).click();
+  await page.getByRole('textbox', { name: '查找', exact: true }).fill('apple');
+  await page.getByRole('textbox', { name: '替换', exact: true }).fill('orange');
+  await page.getByRole('button', { name: '全部替换' }).click();
+  await expect(raw).toContainText('"other":"orange"');
+  await page.getByTestId('json-mode-visual').click();
+  await expect(page.getByTestId('json-visual')).toContainText('orange');
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
+
+  await page.keyboard.press('Control+h');
+  await expect(page.getByRole('textbox', { name: '替换', exact: true })).toBeVisible();
+  await expect(raw).toContainText('9007199254740993');
+  await page.keyboard.press('Escape');
+  await raw.press('ControlOrMeta+z');
+  await expect(raw).toContainText('"other":"apple"');
+  await raw.fill('{"name":');
+  await page.getByTestId('json-mode-visual').click();
+  await expect(page.getByTestId('json-visual-error')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  expect(
+    await page.evaluate(() => {
+      const files = (
+        window as unknown as { __MIVARK_MOCK_FILES__: Record<string, { text: string }> }
+      ).__MIVARK_MOCK_FILES__;
+      return files['/docs/editable.json']?.text;
+    }),
+  ).toBe('{"name":');
+});
+
+test('JSON visual tree pages a 100k-record branch and expands nested values in place', async ({
   page,
 }) => {
   await page.goto('/');
@@ -210,35 +243,44 @@ test('json tree: 100k array virtualized, page limit 200, load-more works (T-012 
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
     ).__mivark.openPaths(['/docs/data.json']);
   });
-  await page.getByTestId('json-mode-tree').click();
-  await expect(page.getByTestId('json-tree')).toBeVisible({ timeout: 10000 });
-  // expand the 100k array
-  await page.getByRole('button', { name: '展开/折叠 items' }).click();
-  await expect(page.getByRole('button', { name: '展开/折叠 0' })).toBeVisible({ timeout: 10000 });
-  // Virtualization: only the visible window is in the DOM (≤ 210 rows, not 100000).
-  const rowCount = await page.locator('.tree-row').count();
-  expect(rowCount).toBeLessThanOrEqual(210);
-  // Scroll to the end of the loaded window to reach the load-more row.
-  await page.locator('.tree-scroll').evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
+  const mode = page.getByTestId('json-mode-visual');
+  await expect(mode).toHaveText('');
+  await expect(page.getByTestId('json-mode-raw')).toHaveText('');
+  await expect(mode).toHaveAccessibleName('可视化');
+  await mode.click();
+  const tree = page.getByLabel('JSON 可视化树');
+  await tree.getByRole('button', { name: '展开 items', exact: true }).click();
+  await expect(tree.getByRole('button', { name: '展开 [0]', exact: true })).toBeVisible();
+  expect(await tree.locator('.json-visual-row').count()).toBeLessThan(50);
+  await expect(page.getByRole('button', { name: '上一页' })).toBeDisabled();
+  await page.getByRole('button', { name: '搜索文档', exact: true }).click();
+  const find = page.getByRole('textbox', { name: '查找', exact: true });
+  await find.fill('[47]');
+  await find.press('Enter');
+  await expect(tree.locator('[data-match="active"]')).toContainText('[47]');
+  await find.press('Escape');
+  await tree.evaluate((element) => {
+    element.scrollTop = 0;
   });
-  await expect(page.getByText('继续加载').first()).toBeVisible({ timeout: 10000 });
-  await page
-    .getByRole('button', { name: /继续加载/ })
-    .first()
-    .click();
-  await page.waitForTimeout(300);
-  await page.locator('.tree-scroll').evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
-  await expect(page.getByText(/400\/100000/).first()).toBeVisible({ timeout: 5000 });
+
+  await page.getByRole('button', { name: '下一页' }).click();
+  await tree.getByRole('button', { name: '展开 [50]', exact: true }).click();
+  await tree.getByRole('button', { name: '展开 a/b~c', exact: true }).click();
+  await expect(tree.locator('[data-depth="3"]')).toContainText('Nested value');
+  await expect(tree.getByRole('button', { name: '收起 items', exact: true })).toBeVisible();
+  await tree.getByRole('button', { name: '收起 [50]', exact: true }).click();
+  await expect(tree.getByText('Nested value')).toHaveCount(0);
+  await page.getByRole('button', { name: '上一页' }).click();
+  await expect(tree.getByRole('button', { name: '展开 [0]', exact: true })).toBeVisible();
+  await tree.getByRole('button', { name: '收起 items', exact: true }).click();
+  await expect(tree.getByRole('button', { name: '展开 meta', exact: true })).toBeVisible();
+  await expect(tree.getByRole('button', { name: '展开 [0]', exact: true })).toHaveCount(0);
+  await expect(mode).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('json over 8MiB: tree disabled with reason, raw/paged still available (T-013 shape)', async ({
-  page,
-}) => {
+test('JSON over 8 MiB explains the visual limit and keeps raw mode available', async ({ page }) => {
   await page.goto('/');
-  // Override the mock with an over-threshold file (>8 MiB, paged from backend).
+  // This file exceeds the visual limit but still fits the editable raw view.
   await page.evaluate(() => {
     const big =
       '{"rows":[' + Array(500000).fill('{"i":1,"pad":"xxxxxxxxxxxxxxxxxxxx"}').join(',') + ']}';
@@ -252,11 +294,9 @@ test('json over 8MiB: tree disabled with reason, raw/paged still available (T-01
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
     ).__mivark.openPaths(['/docs/huge.json']);
   });
-  // Requesting the tree on an oversized file shows the disabled reason
-  // (05-08: >8MiB 禁用解析树) instead of pretending to parse.
-  await page.getByTestId('json-mode-tree').click();
-  await expect(page.getByTestId('json-tree-disabled')).toBeVisible({ timeout: 10000 });
-  await expect(page.getByTestId('json-tree-disabled')).toContainText('8 MiB');
+  await page.getByTestId('json-mode-visual').click();
+  await expect(page.getByTestId('json-visual-disabled')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId('json-visual-disabled')).toContainText('8 MiB');
   // Back to raw: original text view still available, file untouched.
   await page.getByTestId('json-mode-raw').click();
   await expect(page.locator('.cm-content').first()).toBeVisible({ timeout: 10000 });
@@ -269,9 +309,9 @@ test('invalid json shows error and keeps raw (T-011 shape)', async ({ page }) =>
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
     ).__mivark.openPaths(['/docs/broken.json']);
   });
-  await page.getByTestId('json-mode-tree').click();
-  await expect(page.getByTestId('json-tree-error')).toBeVisible({ timeout: 10000 });
-  await expect(page.getByTestId('json-tree-error')).toContainText('解析失败');
+  await page.getByTestId('json-mode-visual').click();
+  await expect(page.getByTestId('json-visual-error')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId('json-visual-error')).toContainText('解析失败');
   await page.getByTestId('json-mode-raw').click();
   await expect(page.locator('.cm-content')).toContainText('"a": 1');
 });

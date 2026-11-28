@@ -32,7 +32,7 @@ export function Modals(): React.ReactElement | null {
           <>
             <h2>关于 Mivark</h2>
             <p>Mivark {version}</p>
-            <p>极简 Markdown / JSON / 图片桌面查看器。</p>
+            <p>Markdown 与 JSON 编辑器，支持查看 PDF 和图片。</p>
             <div className="modal-actions">
               <button onClick={() => void resolve('cancel')} autoFocus>
                 好
@@ -80,36 +80,6 @@ export function Modals(): React.ReactElement | null {
                 onClick={() => void resolve('discard')}
               >
                 放弃修改
-              </button>
-              <button
-                type="button"
-                data-testid="modal-cancel"
-                onClick={() => void resolve('cancel')}
-                autoFocus
-              >
-                取消
-              </button>
-            </div>
-          </>
-        ) : null}
-        {modal.kind === 'conflict' ? (
-          <>
-            <h2>「{title}」已在磁盘上被外部修改</h2>
-            <p>保存会覆盖外部改动。请选择操作:</p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                data-testid="modal-reload"
-                onClick={() => void resolve('reload')}
-              >
-                重载磁盘版本
-              </button>
-              <button
-                type="button"
-                data-testid="modal-saveas"
-                onClick={() => void resolve('saveAs')}
-              >
-                另存为…
               </button>
               <button
                 type="button"
@@ -206,44 +176,6 @@ export function GuardBanner(): React.ReactElement | null {
   return (
     <div className="guard-banner" data-testid="guard-banner" role="alert">
       {doc.guardBanner}
-    </div>
-  );
-}
-
-export function ExternalChangeBanner(): React.ReactElement | null {
-  const docs = useAppStore((s) => s.docs);
-  const activeId = useAppStore((s) => s.activeId);
-  const reload = useAppStore((s) => s.reload);
-  const saveAs = useAppStore((s) => s.saveAs);
-  const dismiss = useAppStore((s) => s.dismissExternalChange);
-  const doc = docs.find((d) => d.id === activeId);
-  if (!doc?.externalChanged) return null;
-  const canReload = doc.kind === 'markdown' && doc.revision === doc.savedRevision;
-  // Paged documents are read-only: their partial preview must never be
-  // written anywhere (RR03).
-  const readOnly = doc.paged === true;
-  return (
-    <div className="external-banner" data-testid="external-banner" role="alert">
-      <span>磁盘上的文件已被外部修改。</span>
-      <button
-        type="button"
-        disabled={!canReload || readOnly}
-        title={canReload && !readOnly ? undefined : '有未保存修改,不能直接重载'}
-        onClick={() => void reload(doc.id)}
-      >
-        重载
-      </button>
-      <button
-        type="button"
-        disabled={readOnly}
-        title={readOnly ? '分页只读文档不支持另存为' : undefined}
-        onClick={() => void saveAs(doc.id)}
-      >
-        另存为…
-      </button>
-      <button type="button" onClick={() => dismiss(doc.id)}>
-        忽略
-      </button>
     </div>
   );
 }

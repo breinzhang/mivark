@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isDirty, isTextDocument } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 
@@ -142,12 +143,12 @@ export function useDocumentPreferences(): void {
     if (!prefs.autoSave || modal) return;
     const pending = docs.filter(
       (d) =>
-        d.kind === 'markdown' &&
+        isTextDocument(d) &&
         d.file &&
         !d.file.path.startsWith('virtual:') &&
         !d.paged &&
         !d.externalChanged &&
-        d.revision !== d.savedRevision,
+        isDirty(d),
     );
     if (!pending.length) return;
     const timer = setTimeout(() => {

@@ -3,6 +3,7 @@ import { externalWrite, installMockIpc } from './helpers/mock-ipc';
 type Harness = {
   __mivark: {
     openPaths(paths: string[]): Promise<void>;
+    notifyExternalChange(path: string): Promise<void>;
     runMenuAction(action: string): Promise<void>;
     docState(): { guardBanner: string | null; canonicalText: string };
     setPref(patch: Record<string, unknown>): void;
@@ -50,8 +51,9 @@ test('B03 choosing another folder closes old tabs', async ({ page }) => {
 
 test('find and replace highlight matches and preserve edits', async ({ page }) => {
   await open(page, '# apple\n\napple apple\n');
+  await page.getByTestId('mode-source').click();
   await page.keyboard.press('Control+h');
-  await expect(page.locator('.cm-search')).toBeVisible();
+  await expect(page.getByRole('search', { name: '文档搜索' })).toBeVisible();
   await page.locator('input[name="search"]').pressSequentially('apple');
   await expect(page.locator('.cm-searchMatch')).toHaveCount(3);
   await page.locator('input[name="replace"]').fill('orange');
@@ -61,6 +63,61 @@ test('find and replace highlight matches and preserve edits', async ({ page }) =
       page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
     )
     .toBe('# orange\n\norange orange\n');
+});
+
+test('search stays in rich and reading modes and follows focus in split mode', async ({ page }) => {
+  await open(page, '# Apple\n\n**apple** and pineapple.\n');
+  await expect(page.locator('.ProseMirror')).toBeVisible();
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  const find = page.getByRole('textbox', { name: '查找' });
+  const count = page.locator('.document-search:visible .search-count');
+  await find.fill('apple');
+  await expect(count).toHaveText('0/3');
+  await page.getByRole('button', { name: '全字匹配' }).click();
+  await find.press('Enter');
+  await expect(count).toHaveText('1/2');
+  await expect(page.locator('.ProseMirror .rich-search-active')).toHaveText('Apple');
+  await page.keyboard.press('Control+h');
+  await page.getByRole('textbox', { name: '替换', exact: true }).fill('orange');
+  await page.getByRole('button', { name: '全部替换' }).click();
+  await expect(page.locator('.ProseMirror strong')).toHaveText('orange');
+  await expect(page.locator('.ProseMirror')).toContainText('pineapple');
+
+  await page.getByTestId('mode-read').click();
+  await page.locator('.reader-scroll').focus();
+  await page.keyboard.press('Control+f');
+  await find.fill('orange');
+  await find.press('Shift+Enter');
+  await expect(count).toHaveText('2/2');
+  await expect(page.getByTestId('mode-read')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '显示替换' })).toHaveCount(0);
+
+  await page.getByTestId('mode-split').click();
+  await page.locator('.split-reader').click();
+  await page.keyboard.press('Control+f');
+  await expect(page.locator('.reader-pane .document-search')).toBeVisible();
+  await expect(page.locator('.source-editor-wrap .document-search')).toHaveCount(0);
+  await page.locator('.cm-content').click();
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  await expect(page.locator('.source-editor-wrap .document-search')).toBeVisible();
+  await expect(page.locator('.reader-pane .document-search')).toBeHidden();
+});
+
+test('watcher refreshes the open source view even with pending edits', async ({ page }) => {
+  await open(page, '# before');
+  await page.getByTestId('mode-source').click();
+  await page.locator('.cm-content').click();
+  await page.keyboard.type('Draft ');
+  await externalWrite(page, '/proj/a.md', '# replaced once');
+  const notify = () =>
+    page.evaluate(() => (window as unknown as Harness).__mivark.notifyExternalChange('/proj/a.md'));
+  await notify();
+  await expect(page.locator('.cm-content')).toHaveText('# replaced once');
+  await externalWrite(page, '/proj/a.md', '# replaced twice');
+  await notify();
+  await expect(page.locator('.cm-content')).toHaveText('# replaced twice');
+  await expect(page.getByTestId('mode-source')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('split updates preview and synchronizes scrolling both ways', async ({ page }) => {
@@ -186,7 +243,7 @@ test('dirty folder switch can be cancelled or saved before switching', async ({ 
   expect(await diskText(page, '/proj/a.md')).toContain('Edited');
 });
 
-test('autosave stops on a real disk conflict without overwriting it', async ({ page }) => {
+test('autosave reloads a disk conflict without overwriting it', async ({ page }) => {
   await open(page, '# original');
   await page.evaluate(() =>
     (window as unknown as Harness).__mivark.setPref({ autoSave: true, autoSaveDelay: 500 }),
@@ -195,11 +252,9 @@ test('autosave stops on a real disk conflict without overwriting it', async ({ p
   await externalWrite(page, '/proj/a.md', '# external version');
   await page.locator('.cm-content').click();
   await page.keyboard.type('Draft ');
-  await expect(page.getByTestId('modal-conflict')).toBeVisible();
+  await expect(page.locator('.cm-content')).toContainText('# external version');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await diskText(page, '/proj/a.md')).toBe('# external version');
-  expect(
-    await page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
-  ).toContain('Draft');
 });
 
 test('blank tab bar double-click creates a new tab', async ({ page }) => {

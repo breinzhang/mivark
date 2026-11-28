@@ -48,7 +48,7 @@ describe('docFromOpenResult', () => {
     expect(isDirty(doc)).toBe(false);
   });
 
-  it('keeps json raw text untouched', () => {
+  it('retains JSON text and encoding metadata', () => {
     const doc = docFromOpenResult('d2', {
       identity: {
         path: '/a.json',
@@ -59,13 +59,15 @@ describe('docFromOpenResult', () => {
         modifiedAtMs: 1,
       },
       kind: 'json',
-      eol: null,
-      hasBom: null,
-      mixedEol: null,
-      text: '{"a":1}\n',
+      eol: 'crlf',
+      hasBom: true,
+      mixedEol: false,
+      text: '{"a":1}\r\n',
       paged: false,
     });
-    expect(doc.rawText).toBe('{"a":1}\n');
+    expect(doc.canonicalText).toBe('{"a":1}\n');
+    expect(doc.eol).toBe('crlf');
+    expect(doc.hasBom).toBe(true);
   });
 });
 

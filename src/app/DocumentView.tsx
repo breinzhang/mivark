@@ -1,13 +1,14 @@
 import { lazy, Suspense, useRef } from 'react';
 import { useAppStore } from '../documents/store';
 import type { DocRecord } from '../documents/model';
+import { JSON_VISUAL_LIMITS } from '../shared/types';
 
 // Heavyweight editors load lazily per mode (02-ARCHITECTURE.md §9).
 const SourceEditor = lazy(() => import('../features/markdown/SourceEditor'));
 const RichEditor = lazy(() => import('../features/markdown/RichEditor'));
 const Reader = lazy(() => import('../features/markdown/Reader'));
 const RawViewer = lazy(() => import('../features/json/RawViewer'));
-const TreeViewer = lazy(() => import('../features/json/TreeViewer'));
+const VisualViewer = lazy(() => import('../features/json/VisualViewer'));
 const PagedJsonViewer = lazy(() =>
   import('../features/json/RawViewer').then((m) => ({ default: m.PagedJsonViewer })),
 );
@@ -72,9 +73,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
             {doc.mode === 'split' ? (
               <>
                 <SourceEditor docId={doc.id} text={doc.canonicalText} />
-                <div className="split-reader">
-                  <Reader documentId={doc.id} text={doc.canonicalText} />
-                </div>
+                <Reader documentId={doc.id} text={doc.canonicalText} split />
               </>
             ) : null}
             {doc.mode === 'source' ? (
@@ -97,26 +96,35 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       }
       break;
     case 'json': {
-      const overTreeLimit = (doc.file?.sizeBytes ?? 0) > 8 * 1024 * 1024;
-      if (doc.jsonMode === 'tree' && (overTreeLimit || doc.rawText === null)) {
+      const maxBytes = JSON_VISUAL_LIMITS.parseMaxBytes;
+      const text = doc.canonicalText;
+      const overVisualLimit =
+        doc.jsonMode === 'visual' &&
+        (text.length > maxBytes ||
+          (text.length * 3 > maxBytes && new TextEncoder().encode(text).length > maxBytes));
+      if (doc.paged) {
         content = (
-          <div className="tree-error" data-testid="json-tree-disabled">
-            {overTreeLimit
-              ? '文件超过 8 MiB,解析树已禁用;请使用原文或分页视图。'
-              : '分页大文件不提供解析树。'}
+          <PagedJsonViewer path={doc.file?.path ?? ''} fileToken={doc.file?.fileToken ?? ''} />
+        );
+      } else if (overVisualLimit) {
+        content = (
+          <div className="json-visual-message" data-testid="json-visual-disabled" role="status">
+            内容超过 8 MiB，请使用原文视图。
             <button type="button" onClick={() => setJsonMode(doc.id, 'raw')}>
               回到原文
             </button>
           </div>
         );
-      } else if (doc.jsonMode === 'tree' && doc.rawText !== null) {
-        content = <TreeViewer rawText={doc.rawText} />;
-      } else if (doc.rawText !== null) {
-        content = <RawViewer rawText={doc.rawText} />;
-      } else {
+      } else if (doc.jsonMode === 'visual') {
         content = (
-          <PagedJsonViewer path={doc.file?.path ?? ''} fileToken={doc.file?.fileToken ?? ''} />
+          <VisualViewer
+            key={doc.revision}
+            rawText={text}
+            onEdit={() => setJsonMode(doc.id, 'raw')}
+          />
         );
+      } else {
+        content = <RawViewer docId={doc.id} />;
       }
       break;
     }
@@ -148,8 +156,23 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       break;
   }
 
+  const rememberPane = (event: React.SyntheticEvent<HTMLDivElement>) => {
+    if (!(event.target instanceof Element)) return;
+    const pane = event.target.closest<HTMLElement>('[data-search-pane]');
+    if (pane?.dataset.searchPane)
+      event.currentTarget.dataset.searchActive = pane.dataset.searchPane;
+  };
+
   return (
-    <div className="document-view" data-kind={doc.kind}>
+    <div
+      className="document-view"
+      data-kind={doc.kind}
+      data-search-scope={
+        doc.kind === 'markdown' ? doc.mode : doc.kind === 'json' ? doc.jsonMode : undefined
+      }
+      onFocusCapture={rememberPane}
+      onPointerDownCapture={rememberPane}
+    >
       <Suspense fallback={<Loading />}>{content}</Suspense>
     </div>
   );

@@ -47,7 +47,7 @@
       {
         "name": "Mivark JSON 文档",
         "ext": ["json"],
-        "role": "Viewer"
+        "role": "Editor"
       },
       {
         "name": "Mivark 图片",

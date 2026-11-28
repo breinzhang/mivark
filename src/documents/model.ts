@@ -6,36 +6,33 @@ import type {
   FileKind,
   JsonMode,
   MarkdownMode,
+  TextFileKind,
 } from '../shared/types';
 
-/**
- * One open document. For Markdown this is the single authoritative state:
- * `canonicalText` (LF-normalized) is the ONLY text store; the three views are
- * projections mounted from it and flush back through the store actions
- * (02-ARCHITECTURE.md §4).
- */
+/** Markdown editor views and the JSON raw editor share one buffer per document. */
 export interface DocRecord {
   id: string;
   kind: FileKind;
   /** null for a new untitled Markdown document. */
   file: FileIdentity | null;
 
-  // ---- markdown ----
+  // ---- text documents ----
+  /** The editable UTF-8 buffer, normalized to LF. */
   canonicalText: string;
   eol: Eol;
   hasBom: boolean;
   mixedEol: boolean;
   revision: number;
   savedRevision: number;
+  /** Large text documents can open as a paged preview. */
+  paged: boolean;
+
+  // ---- markdown ----
   mode: MarkdownMode;
   richEligibility: { allowed: boolean; reasons: string[] };
-  /** Markdown larger than 5 MiB opens paged (text streamed from Rust). */
-  paged: boolean;
 
   // ---- json ----
   jsonMode: JsonMode;
-  /** Raw JSON bytes decoded as UTF-8, exactly as on disk (never saved). */
-  rawText: string | null;
 
   // ---- image and PDF viewing ----
   assetId: string | null;
@@ -60,6 +57,7 @@ export interface DocRecord {
    */
   preview: boolean;
   pinned: boolean;
+  /** The disk version could not be read. Suspend autosave until it is available. */
   externalChanged: boolean;
   guardBanner: string | null;
   assetError: string | null;
@@ -67,6 +65,10 @@ export interface DocRecord {
 
 export const PDF_MIN_ZOOM = 0.25;
 export const PDF_MAX_ZOOM = 4;
+
+export function isTextDocument(doc: DocRecord): doc is DocRecord & { kind: TextFileKind } {
+  return doc.kind === 'markdown' || doc.kind === 'json';
+}
 
 export function isDirty(doc: DocRecord): boolean {
   return doc.revision !== doc.savedRevision;
@@ -102,7 +104,6 @@ export function newUntitledMarkdown(id: string): DocRecord {
     richEligibility: { allowed: true, reasons: [] },
     paged: false,
     jsonMode: 'raw',
-    rawText: null,
     assetId: null,
     imageMime: null,
     zoom: 1,
@@ -138,11 +139,13 @@ export function docFromOpenResult(
     paged: open.paged,
   };
   switch (open.kind) {
+    case 'json':
     case 'markdown':
-      record.canonicalText = open.text === null ? '' : normalizeToLf(open.text);
+      record.canonicalText = normalizeToLf(open.text ?? '');
       record.eol = open.eol ?? 'lf';
       record.hasBom = open.hasBom ?? false;
       record.mixedEol = open.mixedEol ?? false;
+      if (open.kind === 'json') break;
       // First-open admission must match switch admission (N4): mixed-EOL and
       // paged documents start in source mode — editing them in WYSIWYG would
       // silently normalize line endings on save.
@@ -154,10 +157,6 @@ export function docFromOpenResult(
           record.guardBanner = `富文本编辑不可用：${guard.reasons.join('；')}。已使用源码模式。`;
         }
       }
-      break;
-    case 'json':
-      record.rawText = open.text;
-      record.jsonMode = 'raw';
       break;
     case 'pdf':
       break;

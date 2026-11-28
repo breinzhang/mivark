@@ -8,12 +8,12 @@ import {
 } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import {
-  searchKeymap,
-  highlightSelectionMatches,
-  search,
-  openSearchPanel,
-} from '@codemirror/search';
+  closeCodeMirrorSearch,
+  codeMirrorSearch,
+  openCodeMirrorSearch,
+} from '../search/codeMirrorSearch';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
@@ -36,7 +36,8 @@ export interface SourceMarkdownAdapterLike {
   /** The live EditorState (undo history), for caching across mode switches. */
   exportState(): EditorState | null;
   focus(): void;
-  openSearch(): void;
+  openSearch(replace: boolean): void;
+  closeSearch(): void;
   dispose(): void;
   setLineNumbers(on: boolean): void;
   isDirtySinceMount(): boolean;
@@ -73,7 +74,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
       drawSelection(),
       EditorView.lineWrapping,
       ...mivarkCodeMirror,
-      search({ top: true }),
+      codeMirrorSearch,
       foldGutter({ openText: '▾', closedText: '▸' }),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       keymap.of([
@@ -143,11 +144,17 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   }
 
   exportState(): EditorState | null {
-    return this.view ? this.view.state : null;
+    if (!this.view) return null;
+    this.closeSearch();
+    return this.view.state;
   }
 
-  openSearch(): void {
-    if (this.view) openSearchPanel(this.view);
+  openSearch(replace: boolean): void {
+    if (this.view) openCodeMirrorSearch(this.view, replace);
+  }
+
+  closeSearch(): void {
+    if (this.view) closeCodeMirrorSearch(this.view);
   }
 
   focus(): void {

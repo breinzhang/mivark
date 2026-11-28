@@ -80,15 +80,13 @@ fn read_text_file(path: &Path, kind: FileKind) -> Result<OpenResult, FileError> 
     let size = std::fs::metadata(path)
         .map_err(|e| io_error(&path.to_string_lossy(), &e))?
         .len();
-    let token = files::current_token(path)?;
-    let identity = files::file_identity(path, kind, token.clone())?;
-
     let inline_limit = match kind {
         FileKind::Markdown => files::MARKDOWN_INLINE_MAX,
         FileKind::Json => files::JSON_INLINE_MAX,
         FileKind::Image | FileKind::Pdf => unreachable!("binary files use a dedicated viewer"),
     };
     if size > inline_limit {
+        let identity = files::file_identity(path, kind, files::current_token(path)?)?;
         return Ok(OpenResult {
             identity,
             kind,
@@ -101,6 +99,8 @@ fn read_text_file(path: &Path, kind: FileKind) -> Result<OpenResult, FileError> 
     }
     let bytes = std::fs::read(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
     let decoded = files::decode_text(&bytes)?;
+    // For editable files, bind the token to the same bytes we just decoded.
+    let identity = files::file_identity(path, kind, files::token_for_written(path, &bytes)?)?;
     Ok(OpenResult {
         identity,
         kind,
@@ -288,11 +288,17 @@ pub async fn pick_save_destination(
     app: AppHandle,
     state: State<'_, AppState>,
     default_name: String,
+    kind: FileKind,
 ) -> Result<Option<String>, FileError> {
+    let (label, extensions) = match kind {
+        FileKind::Markdown => ("Markdown", files::MARKDOWN_EXTS),
+        FileKind::Json => ("JSON", files::JSON_EXTS),
+        _ => return Err(unsupported_text_save()),
+    };
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
     app.dialog()
         .file()
-        .add_filter("Markdown", &["md"])
+        .add_filter(label, extensions)
         .set_file_name(&default_name)
         .save_file(move |file| {
             let _ = tx.send(file);
@@ -396,55 +402,72 @@ pub fn read_file_page(
     })
 }
 
+fn unsupported_text_save() -> FileError {
+    FileError::new(
+        FileErrorCode::UnsupportedType,
+        "保存路径的扩展名须与文档类型匹配",
+        false,
+    )
+}
+
+fn validate_text_save(path: &Path, kind: FileKind) -> Result<(), FileError> {
+    if matches!(kind, FileKind::Markdown | FileKind::Json)
+        && files::kind_for_extension(path) == Some(kind)
+    {
+        Ok(())
+    } else {
+        Err(unsupported_text_save())
+    }
+}
+
 #[tauri::command]
-pub fn save_markdown(
+pub fn save_text_document(
     path: String,
+    kind: FileKind,
     expected_token: String,
     text: String,
     eol: Eol,
     has_bom: bool,
     state: State<'_, AppState>,
 ) -> Result<SaveResult, FileError> {
+    let _lock = state
+        .workspace_files
+        .lock()
+        .expect("workspace files poisoned");
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    validate_text_save(&canonical, kind)?;
 
-    // Re-verify the on-disk version right before writing (authoritative check).
-    let current = files::current_token(&canonical)?;
-    if current != expected_token {
+    if files::current_token(&canonical)? != expected_token {
         return Err(FileError::new(
             FileErrorCode::ExternalModification,
-            "文件已被外部程序修改;请选择重载或另存为",
+            "文件已被外部程序修改",
             true,
         ));
     }
 
     let bytes = files::encode_text(&text, eol, has_bom);
     files::atomic_write(&canonical, &bytes)?;
-
-    // Same algorithm current_token uses (RR06): a sha256-only token here
-    // guaranteed a false conflict on the next save of any >8 MiB file.
-    let new_token = files::token_for_written(&canonical, &bytes)?;
-    if let Some(w) = state.watcher() {
-        // Record the token we just wrote BEFORE the FS echo arrives, so the
-        // watcher does not report our own save as an external change (N2).
-        w.record_self_write(&canonical, &new_token);
-        // Watching is advisory. A re-arm failure must not turn a completed
-        // atomic save into an error and leave the frontend holding the old token.
-        let _ = w.watch(&canonical);
-    }
-    let identity = files::file_identity(&canonical, FileKind::Markdown, new_token.clone())?;
+    let token = files::token_for_written(&canonical, &bytes)?;
+    let identity = files::file_identity(&canonical, kind, token)?;
     Ok(SaveResult { identity })
 }
 
 #[tauri::command]
-pub fn save_markdown_as(
+pub fn save_text_document_as(
     path: String,
+    kind: FileKind,
     text: String,
     eol: Eol,
     has_bom: bool,
     overwrite_policy: OverwritePolicy,
     state: State<'_, AppState>,
 ) -> Result<FileIdentity, FileError> {
+    let _lock = state
+        .workspace_files
+        .lock()
+        .expect("workspace files poisoned");
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    validate_text_save(&canonical, kind)?;
 
     match std::fs::metadata(&canonical) {
         Ok(_) if overwrite_policy == OverwritePolicy::FailIfExists => {
@@ -462,17 +485,12 @@ pub fn save_markdown_as(
 
     let bytes = files::encode_text(&text, eol, has_bom);
     files::atomic_write(&canonical, &bytes)?;
-
-    // See save_markdown: the written token must match what current_token
-    // will return later (RR06).
-    let new_token = files::token_for_written(&canonical, &bytes)?;
+    let token = files::token_for_written(&canonical, &bytes)?;
     if let Some(w) = state.watcher() {
-        w.record_self_write(&canonical, &new_token);
-        // Watching is advisory. A re-arm failure must not turn a completed
-        // atomic save into an error and leave the frontend holding the old token.
+        // A watch failure must not turn a completed atomic save into an error.
         let _ = w.watch(&canonical);
     }
-    files::file_identity(&canonical, FileKind::Markdown, new_token)
+    files::file_identity(&canonical, kind, token)
 }
 
 #[tauri::command]

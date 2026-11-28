@@ -36,7 +36,7 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
     'Paragraph **bold** text [link](https://example.com) `code`.\n\n- list item\n- another\n\n'.repeat(
       3400,
     );
-  // ~7.5 MiB: just under the 8 MiB tree threshold (over-threshold is tested
+  // ~7.5 MiB: under the 8 MiB visual-mode threshold (over-threshold is tested
   // in smoke.spec with the disable path).
   const json8m = JSON.stringify({
     rows: Array.from({ length: 160000 }, (_, i) => ({ i, pad: 'x'.repeat(20) })),
@@ -86,7 +86,7 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
   for (let i = 0; i < 5; i++) wys1m.push(await openAndTime('/b/medium.md', 'wysiwyg'));
 
   const jsonRaw: number[] = [];
-  const jsonTree: number[] = [];
+  const jsonVisual: number[] = [];
   for (let i = 0; i < 5; i++) {
     const t0 = Date.now();
     await page.goto('/');
@@ -101,11 +101,11 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
     jsonRaw.push(Date.now() - t0);
 
     const t1 = Date.now();
-    await page.getByTestId('json-mode-tree').click();
-    await page.waitForSelector('[data-testid="json-tree"]');
-    await page.getByRole('button', { name: '展开/折叠 rows' }).click();
-    await page.waitForSelector('.tree-row');
-    jsonTree.push(Date.now() - t1);
+    await page.getByTestId('json-mode-visual').click();
+    await page.waitForSelector('[data-testid="json-visual"]');
+    await page.getByRole('button', { name: '展开 rows', exact: true }).click();
+    await page.getByRole('button', { name: '展开 [0]', exact: true }).waitFor();
+    jsonVisual.push(Date.now() - t1);
   }
 
   const results = {
@@ -114,12 +114,12 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
     open1MiBSource: percentiles(open1m),
     open300KiBWysiwygDev: percentiles(wys1m),
     json8MiBRaw: percentiles(jsonRaw),
-    json8MiBTreeFirstPage: percentiles(jsonTree),
+    json8MiBVisualFirstPage: percentiles(jsonVisual),
   };
 
   // sanity bounds: nothing pathological in the dev shell
   expect(results.open100KiBSource.p95).toBeLessThan(10000);
-  expect(results.json8MiBTreeFirstPage.p95).toBeLessThan(20000);
+  expect(results.json8MiBVisualFirstPage.p95).toBeLessThan(20000);
 
   const outDir = join(process.cwd(), 'artifacts', 'benchmarks');
   mkdirSync(outDir, { recursive: true });

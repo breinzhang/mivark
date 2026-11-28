@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
 import type { FileError, FileIdentity, OpenResult } from '../../src/shared/types';
 import { useAppStore } from '../../src/documents/store';
-import { isDirty, newUntitledMarkdown } from '../../src/documents/model';
+import { fileKindForPath, isDirty, newUntitledMarkdown } from '../../src/documents/model';
 import { registerFlush } from '../../src/documents/editorRegistry';
 import { sha256Hex } from '../helpers/hash';
 
 const ident = (path: string, bytes: string): FileIdentity => ({
   path,
   displayName: path.split('/').pop() ?? path,
-  kind: 'markdown',
+  kind: fileKindForPath(path) ?? 'markdown',
   fileToken: sha256Hex(bytes),
   sizeBytes: bytes.length,
   modifiedAtMs: 1,
@@ -31,11 +31,11 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     }
     return Promise.resolve({
       identity: ident(path, f.bytes),
-      kind: 'markdown' as const,
+      kind: fileKindForPath(path) ?? 'markdown',
       eol: f.eol,
       hasBom: f.hasBom,
       mixedEol: false,
-      text: f.bytes,
+      text: f.hasBom ? f.bytes.replace(/^\uFEFF/, '') : f.bytes,
       paged: false,
     });
   };
@@ -52,7 +52,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     pick_save_destination: ({ defaultName }) => Promise.resolve(`/dir/${defaultName}`),
     open_document: ({ path }) => open(path),
     read_file_page: () => Promise.reject({ code: 'UNKNOWN', message: 'n/a', recoverable: false }),
-    save_markdown: ({ path, expectedToken, text, eol, hasBom }) => {
+    save_text_document: ({ path, expectedToken, text, eol, hasBom }) => {
       const f = files.get(path);
       if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
       if (tokenOf(f) !== expectedToken) {
@@ -66,11 +66,12 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
       f.bytes = (hasBom ? '﻿' : '') + saved;
       return Promise.resolve({ identity: ident(path, f.bytes) });
     },
-    save_markdown_as: ({ path, text, overwritePolicy }) => {
+    save_text_document_as: ({ path, text, eol, hasBom, overwritePolicy }) => {
       if (files.has(path) && overwritePolicy === 'failIfExists') {
         throw { code: 'PATH_EXISTS', message: 'exists', recoverable: true } satisfies FileError;
       }
-      const f: MockFile = { bytes: text, eol: 'lf', hasBom: false };
+      const saved = text.replace(/\n/g, eol === 'crlf' ? '\r\n' : '\n');
+      const f: MockFile = { bytes: (hasBom ? '\uFEFF' : '') + saved, eol, hasBom };
       files.set(path, f);
       return Promise.resolve(ident(path, f.bytes));
     },
@@ -144,39 +145,18 @@ describe('document store save/conflict flows', () => {
     expect(files.get(path)?.bytes).toBe('# hello\n\nchanged\n');
   });
 
-  it('external modification surfaces conflict modal, disk version preserved', async () => {
+  it('reloads a save conflict without writing over the external version', async () => {
     const { path, files } = await setupDoc();
-    const doc = () => {
-      const d = useAppStore.getState().docs[0];
-      if (!d) throw new Error('expected one doc');
-      return d;
-    };
-    useAppStore.getState().applyEdit(doc().id, '# mine\n');
-    // External writer changes the file behind our back.
-    const external = files.get(path);
-    if (external) external.bytes = '# external\n';
-    const ok = await useAppStore.getState().save(doc().id);
-    expect(ok).toBe(false);
-    expect(files.get(path)?.bytes).toBe('# external\n'); // not clobbered (T-008)
-    expect(useAppStore.getState().modal?.kind).toBe('conflict');
-    expect(useAppStore.getState().docs[0]?.externalChanged).toBe(true);
-    expect(useAppStore.getState().docs[0]?.revision).toBe(1); // dirty kept
-  });
-
-  it('conflict → reload replaces buffer with disk content', async () => {
-    const { path, files } = await setupDoc();
-    const doc = () => {
-      const d = useAppStore.getState().docs[0];
-      if (!d) throw new Error('expected one doc');
-      return d;
-    };
-    useAppStore.getState().applyEdit(doc().id, '# mine\n');
+    const id = useAppStore.getState().activeId!;
+    useAppStore.getState().applyEdit(id, '# mine\n');
     files.get(path)!.bytes = '# external\n';
-    await useAppStore.getState().save(doc().id);
-    await useAppStore.getState().resolveModal('reload');
-    expect(useAppStore.getState().docs[0]?.canonicalText).toBe('# external\n');
-    expect(useAppStore.getState().modal).toBeNull();
-    // save-markdown untouched on disk
+
+    expect(await useAppStore.getState().save(id)).toBe(false);
+
+    const { docs, modal } = useAppStore.getState();
+    expect(docs[0]?.canonicalText).toBe('# external\n');
+    expect(docs[0]?.revision).toBe(docs[0]?.savedRevision);
+    expect(modal).toBeNull();
     expect(files.get(path)?.bytes).toBe('# external\n');
   });
 
@@ -216,7 +196,7 @@ describe('document store save/conflict flows', () => {
       ['/dir/a.md', { bytes: '# hello\n', eol: 'lf', hasBom: false }],
     ]);
     const backend = makeBackend(files);
-    backend.save_markdown = () => {
+    backend.save_text_document = () => {
       throw { code: 'DISK_FULL', message: 'no space', recoverable: true } satisfies FileError;
     };
     setIpcBackend(backend);
@@ -456,7 +436,7 @@ describe('document store save/conflict flows', () => {
       ['/dir/a.md', { bytes: '# v1\n', eol: 'lf', hasBom: false }],
     ]);
     const backend = makeBackend(files);
-    backend.save_markdown = ({ path, text }) => {
+    backend.save_text_document = ({ path, text }) => {
       const f = files.get(path);
       if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
       f.bytes = text; // disk gets the FIRST snapshot only
@@ -627,32 +607,51 @@ describe('document store save/conflict flows', () => {
     expect(confirmations).toBe(1);
   });
 
-  it('json/image docs are never saved', async () => {
-    const spy = vi.fn();
-    const backend = makeBackend(new Map());
-    backend.save_markdown = (args) => {
-      spy();
-      return Promise.resolve({ identity: ident(args.path, 'x') });
-    };
+  it('saves arbitrary JSON text with its original line endings and BOM', async () => {
+    const path = '/dir/a.json';
+    const files = new Map<string, MockFile>([
+      [path, { bytes: '\uFEFF{\r\n  "value": 1\r\n}\r\n', eol: 'crlf', hasBom: true }],
+    ]);
+    const backend = makeBackend(files);
     setIpcBackend(backend);
-    const base = newUntitledMarkdown('j1');
+    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
+    const store = useAppStore.getState();
+    await store.openPaths([path]);
+    const id = useAppStore.getState().activeId!;
+    store.applyEdit(id, '{\n  "value": ');
+    expect(await store.saveAll()).toBe(1);
+    expect(files.get(path)?.bytes).toBe('\uFEFF{\r\n  "value": ');
+    expect(useAppStore.getState().docs[0]?.file?.kind).toBe('json');
+
+    const pick = vi.fn(() => Promise.resolve('/dir/copy.json'));
+    backend.pick_save_destination = pick;
+    expect(await store.saveAs(id)).toBe(true);
+    expect(pick).toHaveBeenCalledWith({ defaultName: 'a.json', kind: 'json' });
+    expect(files.get('/dir/copy.json')?.bytes).toBe('\uFEFF{\r\n  "value": ');
+  });
+
+  it('image documents cannot be saved as text', async () => {
+    const backend = makeBackend(new Map());
+    const saveText = vi.spyOn(backend, 'save_text_document');
+    const saveCopy = vi.spyOn(backend, 'save_text_document_as');
+    setIpcBackend(backend);
     useAppStore.setState({
       docs: [
         {
-          ...base,
-          kind: 'json',
-          file: ident('/dir/a.json', '{}'),
-          jsonMode: 'raw',
-          rawText: '{}',
+          ...newUntitledMarkdown('image'),
+          kind: 'image',
+          file: ident('/dir/a.png', 'image'),
         },
       ],
-      activeId: 'j1',
+      activeId: 'image',
       modal: null,
       toasts: [],
     });
-    const ok = await useAppStore.getState().save('j1');
-    expect(ok).toBe(false);
-    expect(spy).not.toHaveBeenCalled();
+    const store = useAppStore.getState();
+    expect(await store.save('image')).toBe(false);
+    expect(await store.saveAs('image', '/dir/copy.png')).toBe(false);
+    expect(saveText).not.toHaveBeenCalled();
+    expect(saveCopy).not.toHaveBeenCalled();
   });
 
   // ---------- third-round review regressions (RR03–RR09) ----------
@@ -682,11 +681,11 @@ describe('document store save/conflict flows', () => {
   it('paged markdown rejects every write entry: no empty saveAs/save IPC (RR03)', async () => {
     const backend = await setupPagedDoc();
     const writeSpy = vi.fn();
-    backend.save_markdown = () => {
+    backend.save_text_document = () => {
       writeSpy();
       return Promise.resolve({ identity: ident('/dir/big.md', 'x') });
     };
-    backend.save_markdown_as = () => {
+    backend.save_text_document_as = () => {
       writeSpy();
       return Promise.resolve(ident('/dir/copy.md', 'x'));
     };
@@ -711,7 +710,7 @@ describe('document store save/conflict flows', () => {
       ['/dir/a.md', { bytes: '# v1\n', eol: 'lf', hasBom: false }],
     ]);
     const backend = makeBackend(files);
-    backend.save_markdown = ({ path, text }) => {
+    backend.save_text_document = ({ path, text }) => {
       const f = files.get(path);
       if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
       f.bytes = text;
@@ -760,7 +759,7 @@ describe('document store save/conflict flows', () => {
     ]);
     const backend = makeBackend(files);
     const saveSpy = vi.fn();
-    backend.save_markdown = ({ path, text }) => {
+    backend.save_text_document = ({ path, text }) => {
       saveSpy(text);
       const f = files.get(path);
       if (f) f.bytes = text;
@@ -781,7 +780,7 @@ describe('document store save/conflict flows', () => {
     expect(files.get('/dir/clean.md')?.bytes).toBe('# clean typed\n');
   });
 
-  it('save-and-close conflict switches confirm-close into the conflict modal (RR07)', async () => {
+  it('save-and-close conflict reloads the tab and dismisses its close dialog', async () => {
     const { path, files } = await setupDoc();
     const st = () => useAppStore.getState();
     const doc = () => {
@@ -795,10 +794,8 @@ describe('document store save/conflict flows', () => {
     expect(st().modal?.kind).toBe('confirm-close');
     const ok = await st().save(doc().id); // what 保存并关闭 runs
     expect(ok).toBe(false);
-    // The conflict replaces THIS doc's confirm-close: reload/saveAs are
-    // reachable without cancelling the close dialog first.
-    expect(st().modal?.kind).toBe('conflict');
-    expect(st().modal?.docId).toBe(doc().id);
+    expect(st().modal).toBeNull();
+    expect(doc().canonicalText).toBe('# external\n');
     expect(st().docs).toHaveLength(1); // tab kept
     expect(files.get(path)?.bytes).toBe('# external\n'); // disk untouched
   });
@@ -825,7 +822,7 @@ describe('document store save/conflict flows', () => {
     expect(ok).toBe(false);
     expect(st().modal?.kind).toBe('confirm-close'); // untouched
     expect(st().modal?.docId).toBe(a.id);
-    expect(st().docs.find((d) => d.id === b.id)?.externalChanged).toBe(true); // banner covers b
+    expect(st().docs.find((d) => d.id === b.id)?.canonicalText).toBe('# b external\n');
   });
 
   // ---------- fourth-round review regressions (F02/F03) ----------
@@ -841,7 +838,7 @@ describe('document store save/conflict flows', () => {
       confirmations++;
       return Promise.resolve();
     };
-    backend.save_markdown = ({ path, text }) => {
+    backend.save_text_document = ({ path, text }) => {
       const f = files.get(path);
       if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
       f.bytes = text; // disk gets the in-flight snapshot only
@@ -950,108 +947,50 @@ const diskResult = (path: string, bytes: string) => ({
   paged: false,
 });
 
-describe('reload snapshot guards (G01)', () => {
-  beforeEach(() => {
-    localStorage.clear();
+describe('watcher reloads', () => {
+  it('reloads a modified document in its selected mode and leaves unrelated dialogs open', async () => {
+    const { path, files } = await setupDoc();
+    const store = useAppStore.getState();
+    const id = store.activeId!;
+    store.setMode(id, 'split');
+    store.togglePinned(id);
+    store.applyEdit(id, '# draft');
+    const modal = { kind: 'about', docId: '' } as const;
+    useAppStore.setState({ modal });
+
+    files.get(path)!.bytes = '# external';
+    await store.markExternalChange(path);
+
+    expect(useAppStore.getState().docs[0]).toMatchObject({
+      id,
+      canonicalText: '# external',
+      mode: 'split',
+      pinned: true,
+      generation: 1,
+      revision: 0,
+      savedRevision: 0,
+    });
+    expect(useAppStore.getState().modal).toBe(modal);
   });
 
-  async function setupReloadDoc() {
-    const files = new Map<string, MockFile>([
-      ['/dir/a.md', { bytes: '# disk v1\n', eol: 'lf', hasBom: false }],
-    ]);
+  it('ignores a reload response after its tab was closed', async () => {
+    const { path, files } = await setupDoc();
     const backend = makeBackend(files);
+    let release: ((result: ReturnType<typeof diskResult>) => void) | undefined;
+    backend.open_document = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
     setIpcBackend(backend);
-    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
-    await useAppStore.getState().openPaths(['/dir/a.md']);
-    const doc = () => {
-      const d = useAppStore.getState().docs[0];
-      if (!d) throw new Error('expected one doc');
-      return d;
-    };
-    // Swap in a controllable open_document: resolves only when released.
-    const pending: Array<{ path: string; resolve: (r: ReturnType<typeof diskResult>) => void }> =
-      [];
-    backend.open_document = ({ path }) => new Promise((resolve) => pending.push({ path, resolve }));
-    const release = (index: number, bytes: string) => {
-      const entry = pending[index];
-      if (!entry) throw new Error(`no pending open_document #${index}`);
-      entry.resolve(diskResult(entry.path, bytes));
-    };
-    return { files, backend, doc, release };
-  }
-
-  it('input typed while open_document is in flight is never overwritten (G01)', async () => {
-    const { files, doc, release } = await setupReloadDoc();
-    files.get('/dir/a.md')!.bytes = '# disk v2\n';
-    await useAppStore.getState().markExternalChange('/dir/a.md');
-    const reloading = useAppStore.getState().reload(doc().id);
-    useAppStore.getState().applyEdit(doc().id, '# typed during reload\n'); // new unsaved input
-    release(0, '# disk v2\n');
-    await reloading;
-    expect(doc().canonicalText).toBe('# typed during reload\n'); // NOT the disk text
-    expect(doc().revision).toBe(1);
-    expect(doc().savedRevision).toBe(0); // never force-cleaned
-    expect(doc().generation).toBe(0); // buffer never replaced
-    expect(doc().externalChanged).toBe(true); // banner stays actionable
-    expect(useAppStore.getState().toasts.some((t) => t.text.includes('重载期间'))).toBe(true);
-  });
-
-  it('editor-debounced input landing during the reload wait survives (G01)', async () => {
-    const { files, doc, release } = await setupReloadDoc();
-    files.get('/dir/a.md')!.bytes = '# disk v2\n';
-    // A mounted editor holds text that has NOT reached the store yet.
-    let lateInput: string | null = null;
-    const unregister = registerFlush(doc().id, () => lateInput);
-    useAppStore.setState({ modal: { kind: 'conflict', docId: doc().id } });
-    const reloading = useAppStore.getState().resolveModal('reload');
-    await Promise.resolve();
-    lateInput = '# typed during reload\n'; // still inside the debounce window
-    release(0, '# disk v2\n');
-    await reloading;
-    expect(doc().canonicalText).toBe('# typed during reload\n');
-    expect(doc().savedRevision).toBe(0);
-    expect(doc().revision).toBe(1);
-    // Reload was aborted: the conflict modal stays up for re-confirmation.
-    expect(useAppStore.getState().modal?.kind).toBe('conflict');
-    unregister();
-  });
-
-  it('a stale reload response cannot restore state after saveAs moved the file (G01)', async () => {
-    const { backend, doc, release } = await setupReloadDoc();
-    backend.pick_save_destination = () => Promise.resolve('/other/b.md');
-    const reloading = useAppStore.getState().reload(doc().id);
-    await Promise.resolve();
-    // While the reload is in flight the document is saved into another dir.
-    await useAppStore.getState().saveAs(doc().id);
-    release(0, '# disk v2\n'); // response for the OLD path
-    await reloading;
-    expect(doc().file?.path).toBe('/other/b.md');
-    expect(doc().canonicalText).toBe('# disk v1\n'); // saveAs buffer untouched
-    expect(doc().generation).toBe(0);
-  });
-
-  it('a reload response for a closed tab is dropped (G01)', async () => {
-    const { doc, release } = await setupReloadDoc();
-    const reloading = useAppStore.getState().reload(doc().id);
-    await Promise.resolve();
-    useAppStore.getState().closeDoc(doc().id);
-    release(0, '# disk v2\n');
+    const store = useAppStore.getState();
+    const id = store.activeId!;
+    files.get(path)!.bytes = '# external';
+    const reloading = store.markExternalChange(path);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    store.closeDoc(id);
+    release!(diskResult(path, '# external'));
     await reloading;
     expect(useAppStore.getState().docs).toHaveLength(0);
-  });
-
-  it('concurrent reloads: the late response cannot restore stale state (G01)', async () => {
-    const { doc, release } = await setupReloadDoc();
-    const first = useAppStore.getState().reload(doc().id);
-    const second = useAppStore.getState().reload(doc().id);
-    await Promise.resolve();
-    release(1, '# disk v3\n'); // the newer read applies
-    await second;
-    release(0, '# disk v2\n'); // the older read must be dropped
-    await first;
-    expect(doc().canonicalText).toBe('# disk v3\n');
-    expect(doc().generation).toBe(1);
-    expect(doc().revision).toBe(doc().savedRevision); // clean after reload
   });
 });
 
@@ -1292,7 +1231,7 @@ describe('manual workspace and watcher safety', () => {
     expect(useAppStore.getState().docs).toHaveLength(0);
     expect(backend.open_folder_window).not.toHaveBeenCalled();
   });
-  it('keeps tabs and the old workspace when saving before switch conflicts', async () => {
+  it('reloads save conflicts before switching the workspace', async () => {
     const files = new Map([
       ['/dir/a.md', { bytes: '# original', eol: 'lf' as const, hasBom: false }],
     ]);
@@ -1304,8 +1243,8 @@ describe('manual workspace and watcher safety', () => {
     files.get('/dir/a.md')!.bytes = '# external';
     useAppStore.getState().switchFolder('/next');
     await useAppStore.getState().resolveModal('save');
-    expect(useAppStore.getState().workspaceDir).toBe('/dir');
-    expect(useAppStore.getState().docs[0]?.canonicalText).toBe('# draft');
+    expect(useAppStore.getState().workspaceDir).toBe('/next');
+    expect(useAppStore.getState().docs).toHaveLength(0);
     expect(files.get('/dir/a.md')?.bytes).toBe('# external');
   });
   it('ignores an obsolete stat response that predates a completed save', async () => {

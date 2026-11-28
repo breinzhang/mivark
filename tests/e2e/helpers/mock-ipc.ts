@@ -11,7 +11,7 @@ export interface MockSpec {
 
 /**
  * Install an in-memory IpcBackend into the page BEFORE app modules load.
- * Mirrors the Rust command surface: open_document, save_markdown with token
+ * Mirrors the Rust command surface: open_document, save_text_document with token
  * conflict detection, dialogs, etc. Also counts network attempts so security
  * assertions (no remote fetches) can be made.
  */
@@ -119,7 +119,7 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
         });
       },
       read_file_page: () => Promise.reject(err('UNKNOWN', 'paged unused in e2e')),
-      save_markdown: ({
+      save_text_document: ({
         path,
         expectedToken,
         text,
@@ -136,19 +136,21 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
         f.text = text;
         return Promise.resolve({ identity: ident(path) });
       },
-      save_markdown_as: ({
+      save_text_document_as: ({
         path,
+        kind,
         text,
         overwritePolicy,
       }: {
         path: string;
+        kind: 'markdown' | 'json';
         text: string;
         overwritePolicy: string;
       }) => {
         if (files[path] && overwritePolicy === 'failIfExists') {
           return Promise.reject(err('PATH_EXISTS', 'exists', true));
         }
-        files[path] = { kind: 'markdown', text };
+        files[path] = { kind, text };
         return Promise.resolve(ident(path));
       },
       stat_document: ({ path }: { path: string }) => {

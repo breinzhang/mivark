@@ -33,7 +33,8 @@ export function createJsonClient(): JsonClient {
     if (!entry) return;
     pending.delete(event.data.requestId);
     clearTimeout(entry.timer);
-    entry.resolve(event.data);
+    if (event.data.type === 'error') entry.reject(new Error(event.data.message));
+    else entry.resolve(event.data);
   };
 
   worker.onerror = (event) => {
@@ -76,7 +77,7 @@ export function createJsonClient(): JsonClient {
       }
       for (const [, entry] of pending) {
         clearTimeout(entry.timer);
-        entry.reject(new Error('JSON tree closed'));
+        entry.reject(new Error('JSON 可视化已关闭'));
       }
       pending.clear();
       worker.terminate();

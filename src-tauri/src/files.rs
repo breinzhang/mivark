@@ -123,8 +123,8 @@ pub fn current_token(path: &Path) -> Result<String, FileError> {
 
 /// Token for content we just wrote (RR06): MUST be byte-identical in format
 /// to what `current_token` returns for the same file, so the post-save
-/// identity, the next save's expected-token check, `stat_document` and the
-/// watcher's self-write echo comparison can never disagree. Previously the
+/// identity, the next save's expected-token check and `stat_document`
+/// can never disagree. Previously the
 /// save path always returned a sha256 hex while reads returned `lite:…` for
 /// files over the limit — a guaranteed false EXTERNAL_MODIFICATION on the
 /// second save of any >8 MiB document. Bytes below the limit are hashed in

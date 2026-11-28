@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 import { fireOnce } from './actionDedup';
+import { requestDocumentSearch } from '../features/search/searchRouting';
 
 /**
  * Global keyboard shortcuts (01-PRODUCT-SPEC §3.2). fireOnce shares its dedup
@@ -55,13 +56,14 @@ export function useShortcuts(): void {
           fontSize: key === '0' ? 16 : store.prefs.fontSize + (key === '-' ? -1 : 1),
         });
       } else if ((key === 'f' || key === 'h') && !store.settingsOpen && !store.modal) {
-        const doc = store.docs.find((d) => d.id === activeId);
-        if (!doc || doc.paged || (doc.kind !== 'markdown' && doc.kind !== 'json')) return;
+        if (e.shiftKey) return;
+        const doc = store.docs.find((entry) => entry.id === activeId);
+        if (key === 'h' && doc?.kind === 'json' && doc.jsonMode === 'visual' && !doc.paged) {
+          requestDocumentSearch(true, 'raw');
+          store.setJsonMode(doc.id, 'raw');
+        } else if (!requestDocumentSearch(key === 'h')) return;
         e.preventDefault();
         e.stopPropagation();
-        if (doc.kind === 'markdown' && doc.mode !== 'split') store.setMode(doc.id, 'source');
-        if (doc.kind === 'json') store.setJsonMode(doc.id, 'raw');
-        useAppStore.setState({ searchRequest: store.searchRequest + 1 });
       } else if (key === 's' && !e.shiftKey) {
         e.preventDefault();
         if (activeId) void fireOnce('save', () => void store.save(activeId));

@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { invoke } from '../../shared/ipc';
@@ -6,6 +6,7 @@ import { buildAssetUrl } from '../../shared/assetUrl';
 import { useAppStore } from '../../documents/store';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
+import { installRenderedSearch } from '../search/renderedSearch';
 
 /**
  * Read mode: react-markdown + remark-gfm. Raw HTML is never rendered
@@ -224,8 +225,21 @@ export function SafeImage(props: {
  */
 export { buildAssetUrl } from '../../shared/assetUrl';
 
-export default function Reader(props: { documentId: string; text: string }): React.ReactElement {
-  const { documentId, text } = props;
+export default function Reader(props: {
+  documentId: string;
+  text: string;
+  split?: boolean;
+}): React.ReactElement {
+  const { documentId, text, split } = props;
+  const paneRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const readerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const pane = paneRef.current;
+    const scroller = scrollerRef.current;
+    const reader = readerRef.current;
+    if (pane && scroller && reader) return installRenderedSearch(pane, scroller, reader);
+  }, []);
   const components = useMemo<Components>(() => {
     const heading = (level: number) => {
       const H = (p: { node?: unknown; children?: ReactNode }) => {
@@ -271,10 +285,19 @@ export default function Reader(props: { documentId: string; text: string }): Rea
     };
   }, [documentId]);
   return (
-    <div className="reader" style={{ maxWidth: 'var(--reading-width, 100%)' }}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {text}
-      </ReactMarkdown>
+    <div className="reader-pane" data-search-pane="reader" ref={paneRef}>
+      <div
+        className={split ? 'reader-scroll split-reader' : 'reader-scroll'}
+        ref={scrollerRef}
+        tabIndex={0}
+        aria-label="Markdown 阅读区"
+      >
+        <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+            {text}
+          </ReactMarkdown>
+        </div>
+      </div>
     </div>
   );
 }

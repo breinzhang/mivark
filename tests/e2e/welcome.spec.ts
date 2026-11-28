@@ -240,7 +240,7 @@ test('switching folders ignores the previous directory response', async ({ page 
   await expect(page.getByRole('treeitem', { name: 'stale.md' })).toHaveCount(0);
 });
 
-test('JSON raw and worker tree render without console errors', async ({ page }) => {
+test('JSON raw and visual views render without console errors', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
@@ -259,8 +259,8 @@ test('JSON raw and worker tree render without console errors', async ({ page }) 
     state.__mivark.openPaths(['/proj/data.json']);
   });
   await expect(page.getByTestId('json-raw')).toBeVisible();
-  await page.getByTestId('json-mode-tree').click();
-  await expect(page.getByTestId('json-tree')).toContainText('name');
+  await page.getByTestId('json-mode-visual').click();
+  await expect(page.getByTestId('json-visual')).toContainText('name');
   await page.getByTestId('json-mode-raw').click();
   await expect(page.locator('.cm-content')).toContainText('"ready":true');
   expect(errors).toEqual([]);

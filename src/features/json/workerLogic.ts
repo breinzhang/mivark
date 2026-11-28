@@ -1,13 +1,13 @@
-// Pure JSON-tree logic shared by the worker and the test suite.
+// Pure JSON browsing logic shared by the worker and the test suite.
 // Parsing happens inside the worker; this module never touches the DOM.
-import { JSON_TREE_LIMITS, type JsonTreeNode } from '../../shared/types';
+import {
+  JSON_VISUAL_LIMITS,
+  type JsonEntry,
+  type JsonPage,
+  type JsonValueType,
+} from '../../shared/types';
 
-export interface ParsedOk {
-  ok: true;
-  rootType: string;
-  precisionLoss: boolean;
-}
-export interface ParsedErr {
+interface ParsedErr {
   ok: false;
   error: string;
   offset?: number;
@@ -34,22 +34,10 @@ export function parseErrorOffset(error: unknown, text: string): number | undefin
   return undefined;
 }
 
-/** Detect integer literals beyond Number.MAX_SAFE_INTEGER in the raw text. */
-export function hasBigNumbers(text: string): boolean {
-  // Integers with >=16 digits, not part of a longer token or string content heuristics.
-  return /(^|[^0-9.eE])(\d{16,})/.test(text);
-}
-
-export interface ParsedValue extends ParsedOk {
-  value: unknown;
-}
-
-/** Single-pass parse that returns the value (worker keeps it) plus metadata. */
-export function tryParseJson(text: string): ParsedValue | ParsedErr {
+export function tryParseJson(text: string): { ok: true; value: unknown } | ParsedErr {
   try {
     const value: unknown = JSON.parse(text);
-    const rootType = describeType(value);
-    return { ok: true, rootType, precisionLoss: hasBigNumbers(text), value };
+    return { ok: true, value };
   } catch (e) {
     return {
       ok: false,
@@ -59,16 +47,7 @@ export function tryParseJson(text: string): ParsedValue | ParsedErr {
   }
 }
 
-export function parseJsonText(text: string): ParsedOk | ParsedErr {
-  const result = tryParseJson(text);
-  if (result.ok)
-    return { ok: true, rootType: result.rootType, precisionLoss: result.precisionLoss };
-  return result;
-}
-
-export function describeType(
-  value: unknown,
-): 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null' {
+function describeType(value: unknown): JsonValueType {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'array';
   switch (typeof value) {
@@ -85,10 +64,6 @@ export function describeType(
   }
 }
 
-function escapePointerToken(token: string): string {
-  return token.replace(/~/g, '~0').replace(/\//g, '~1');
-}
-
 function unescapePointerToken(token: string): string {
   return token.replace(/~1/g, '/').replace(/~0/g, '~');
 }
@@ -100,26 +75,27 @@ export function pointerTokens(pointer: string): string[] {
   return pointer.slice(1).split('/').map(unescapePointerToken);
 }
 
-function previewOf(value: unknown): string {
-  let preview: string;
-  try {
-    preview = JSON.stringify(value) ?? String(value);
-  } catch {
-    preview = String(value);
-  }
-  if (preview.length > JSON_TREE_LIMITS.previewLength) {
-    preview = `${preview.slice(0, JSON_TREE_LIMITS.previewLength)}…`;
-  }
-  return preview;
-}
-
-function precisionWarn(value: unknown): boolean {
-  return typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value);
-}
-
-export interface ChildrenResult {
-  nodes: JsonTreeNode[];
-  total: number;
+function describeEntry(key: string, value: unknown): JsonEntry {
+  const type = describeType(value);
+  const hasChildren = type === 'array' || type === 'object';
+  const childCount = Array.isArray(value)
+    ? value.length
+    : hasChildren
+      ? Object.keys(value as object).length
+      : 0;
+  const text = hasChildren ? '' : String(value);
+  const { previewLength } = JSON_VISUAL_LIMITS;
+  return {
+    key,
+    type,
+    hasChildren,
+    childCount,
+    preview: text.length > previewLength ? `${text.slice(0, previewLength)}…` : text,
+    ...(typeof value === 'number' &&
+    (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+      ? { precisionWarning: true }
+      : {}),
+  };
 }
 
 /**
@@ -131,13 +107,13 @@ export function getChildren(
   pointer: string,
   offset: number,
   limit: number,
-): ChildrenResult {
+): JsonPage {
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) {
     throw new Error('非法分页参数');
   }
-  const effectiveLimit = Math.min(limit, JSON_TREE_LIMITS.childPageLimit);
+  const effectiveLimit = Math.min(limit, JSON_VISUAL_LIMITS.childPageLimit);
   const tokens = pointerTokens(pointer);
-  if (tokens.length > JSON_TREE_LIMITS.maxDepth) {
+  if (tokens.length > JSON_VISUAL_LIMITS.maxDepth) {
     throw new Error('超出安全深度');
   }
   let node: unknown = value;
@@ -160,21 +136,11 @@ export function getChildren(
     }
   }
 
-  // A scalar root (null/number/string/boolean) is one visible node, not an
-  // empty tree (N12).
+  const kind = describeType(node);
   if (tokens.length === 0 && (node === null || typeof node !== 'object')) {
-    const type = describeType(node);
     return {
-      nodes: [
-        {
-          pointer: '',
-          key: '',
-          type,
-          preview: previewOf(node),
-          hasChildren: false,
-          childCount: 0,
-        },
-      ],
+      kind,
+      nodes: offset === 0 && effectiveLimit > 0 ? [describeEntry('', node)] : [],
       total: 1,
     };
   }
@@ -191,30 +157,9 @@ export function getChildren(
     total = keys.length;
     for (const key of keys.slice(offset, offset + effectiveLimit)) page.push([key, record[key]]);
   } else {
-    return { nodes: [], total: 0 };
+    return { kind, nodes: [], total: 0 };
   }
 
-  const nodes: JsonTreeNode[] = page.map(([key, child]) => {
-    const type = describeType(child);
-    const hasChildren = type === 'object' || type === 'array';
-    const childCount = Array.isArray(child)
-      ? child.length
-      : hasChildren
-        ? Object.keys(child as object).length
-        : 0;
-    return {
-      pointer: `${pointer}/${escapePointerToken(key)}`,
-      key,
-      type,
-      preview: hasChildren
-        ? type === 'array'
-          ? `Array(${childCount})`
-          : `Object(${childCount})`
-        : previewOf(child),
-      hasChildren,
-      childCount,
-      ...(precisionWarn(child) ? { precisionWarning: true } : {}),
-    };
-  });
-  return { nodes, total };
+  const nodes = page.map(([key, child]) => describeEntry(key, child));
+  return { kind, nodes, total };
 }

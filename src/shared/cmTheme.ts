@@ -1,9 +1,8 @@
 // Shared CodeMirror 6 theme for the source editor and JSON raw viewer.
 // All colors resolve from CSS variables defined in app.css (light/dark), so a
 // single theme serves both modes — switching never reconfigures the editor.
-import { EditorView, ViewPlugin } from '@codemirror/view';
+import { EditorView } from '@codemirror/view';
 import { EditorState } from '@codemirror/state';
-import { SearchQuery, setSearchQuery, replaceNext } from '@codemirror/search';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 
@@ -67,59 +66,7 @@ export const mivarkCodeMirror = [
   mivarkCmTheme,
   syntaxHighlighting(mivarkHighlightStyle),
   EditorState.phrases.of({
-    Find: '查找',
-    Replace: '替换',
-    next: '下一个',
-    previous: '上一个',
-    all: '全选匹配',
-    replace: '替换',
-    'replace all': '全部替换',
-    close: '关闭',
-    'match case': '区分大小写',
-    regexp: '正则表达式',
-    'by word': '全字匹配',
     'No matches': '没有匹配项',
     '$ matches': '$ 处匹配',
-  }),
-  ViewPlugin.define((view) => {
-    const onInput = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLInputElement)) return;
-      const panel = target.closest('.cm-search');
-      if (!panel) return;
-      const field = (name: string) =>
-        panel.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
-      view.dispatch({
-        effects: setSearchQuery.of(
-          new SearchQuery({
-            search: field('search').value,
-            replace: field('replace').value,
-            caseSensitive: field('case').checked,
-            regexp: field('re').checked,
-            wholeWord: field('word').checked,
-          }),
-        ),
-      });
-    };
-    const onClick = (event: MouseEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element) || !target.closest('.cm-search button[name="replace"]'))
-        return;
-      // CodeMirror's first invocation may only select the first match.
-      // A click on Replace should also replace that match immediately.
-      event.preventDefault();
-      event.stopPropagation();
-      const before = view.state.doc;
-      replaceNext(view);
-      if (view.state.doc === before) replaceNext(view);
-    };
-    view.dom.addEventListener('input', onInput);
-    view.dom.addEventListener('click', onClick, true);
-    return {
-      destroy: () => {
-        view.dom.removeEventListener('input', onInput);
-        view.dom.removeEventListener('click', onClick, true);
-      },
-    };
   }),
 ];
