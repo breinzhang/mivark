@@ -23,7 +23,7 @@ const MD_MODES: Array<{
         height="15"
         fill="none"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.75"
         strokeLinecap="round"
         aria-hidden="true"
         focusable="false"
@@ -43,7 +43,7 @@ const MD_MODES: Array<{
         height="15"
         fill="none"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
@@ -64,7 +64,7 @@ const MD_MODES: Array<{
         height="15"
         fill="none"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
@@ -85,7 +85,7 @@ const MD_MODES: Array<{
         height="15"
         fill="none"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
@@ -135,7 +135,7 @@ function ViewerControls({
             height="15"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.75"
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
@@ -163,7 +163,7 @@ function SearchButton(): React.ReactElement {
         height="15"
         fill="none"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.75"
         strokeLinecap="round"
         aria-hidden="true"
       >
@@ -205,6 +205,7 @@ export function Toolbar(): React.ReactElement | null {
             {icon}
           </button>
         ))}
+        <span className="toolbar-divider" aria-hidden="true" />
         <SearchButton />
       </div>
     );
@@ -232,7 +233,7 @@ export function Toolbar(): React.ReactElement | null {
                 height="15"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="1.75"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
@@ -246,6 +247,7 @@ export function Toolbar(): React.ReactElement | null {
             </button>
           );
         })}
+        <span className="toolbar-divider" aria-hidden="true" />
         <SearchButton />
       </div>
     );

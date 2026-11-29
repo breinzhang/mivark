@@ -60,7 +60,7 @@ export function StatusBar(): React.ReactElement {
           height="15"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2"
+          strokeWidth="1.75"
           aria-hidden="true"
         >
           <rect x="2" y="3" width="20" height="18" rx="3" />
@@ -86,7 +86,7 @@ export function StatusBar(): React.ReactElement {
             height="15"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.75"
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"

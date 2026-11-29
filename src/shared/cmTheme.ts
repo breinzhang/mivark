@@ -8,14 +8,19 @@ import { tags as t } from '@lezer/highlight';
 
 export const mivarkCmTheme = EditorView.theme({
   '&': { color: 'var(--fg)', backgroundColor: 'var(--bg)' },
-  '.cm-content': { caretColor: 'var(--fg)' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)' },
+  '.cm-content': { caretColor: 'var(--fg)', lineHeight: '1.6', padding: '12px 0' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)', borderLeftWidth: '1.8px' },
   '.cm-activeLine': { backgroundColor: 'var(--cm-active-line)' },
   '.cm-gutters': {
     backgroundColor: 'var(--bg)',
     color: 'var(--fg-muted)',
     border: 'none',
     borderRight: '1px solid var(--border)',
+    paddingRight: '4px',
+  },
+  '.cm-lineNumbers .cm-gutterElement': {
+    padding: '0 8px 0 12px',
+    fontVariantNumeric: 'tabular-nums',
   },
   '.cm-activeLineGutter': { backgroundColor: 'var(--cm-active-line)', color: 'var(--fg)' },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {

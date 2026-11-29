@@ -77,8 +77,33 @@ export function Welcome(): React.ReactElement {
         aria-label="欢迎使用 Mivark"
       >
         <header className="welcome-header">
-          <div className="welcome-mark">
-            <WelcomeIcon kind="new" />
+          <div className="welcome-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
+              <defs>
+                <linearGradient
+                  id="mivark-mark-bg"
+                  x1="0"
+                  y1="0"
+                  x2="64"
+                  y2="64"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0" stopColor="#0e2260" />
+                  <stop offset="1" stopColor="#061238" />
+                </linearGradient>
+                <linearGradient id="mivark-mark-fold" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stopColor="#2563eb" />
+                  <stop offset="1" stopColor="#0f3ac4" />
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="14" fill="url(#mivark-mark-bg)" />
+              <path d="M16 44V20l10 14-10 10Z" fill="url(#mivark-mark-fold)" />
+              <path d="M48 44V20L38 34l10 10Z" fill="url(#mivark-mark-fold)" />
+              <path
+                d="M14 45V20c0-1.6 1.9-2.4 3.1-1.3L32 33.4l14.9-14.7c1.2-1.1 3.1-.3 3.1 1.3v25h-7.5V29.5L34.2 37.8a3.1 3.1 0 0 1-4.4 0L21.5 29.5V45H14Z"
+                fill="#f8fafc"
+              />
+            </svg>
           </div>
           <h1>Mivark</h1>
           <p className="welcome-tagline">专注内容，自在书写。</p>

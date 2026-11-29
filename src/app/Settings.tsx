@@ -29,73 +29,80 @@ export function Settings(): React.ReactElement | null {
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="设置"
+      aria-labelledby="settings-title"
       onKeyDown={(e) => {
         if (e.key === 'Escape') useAppStore.setState({ settingsOpen: false });
       }}
     >
       <section className="modal settings">
-        <h2>设置</h2>
-        <label>
-          主题
-          <select
-            value={prefs.theme}
-            onChange={(e) => update({ theme: e.target.value as typeof prefs.theme })}
-          >
-            <option value="light">浅色</option>
-            <option value="dark">深色</option>
-          </select>
-        </label>
-        <label>
-          字体
-          <select
-            aria-label="字体"
-            value={prefs.fontFamily}
-            onChange={(e) => update({ fontFamily: e.target.value })}
-          >
-            <option value="">系统默认</option>
-            {fonts.map((font) => (
-              <option key={font}>{font}</option>
-            ))}
-          </select>
-        </label>
-        {error ? <p className="muted">{error}</p> : null}
-        <label>
-          字体大小
-          <input
-            aria-label="字体大小"
-            type="number"
-            min="10"
-            max="40"
-            value={prefs.fontSize}
-            onChange={(e) => update({ fontSize: Number(e.target.value) })}
-          />
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={prefs.autoSave}
-            onChange={(e) => update({ autoSave: e.target.checked })}
-          />
-          自动保存已命名 Markdown
-        </label>
-        <label>
-          自动保存延时（毫秒）
-          <input
-            aria-label="自动保存延时"
-            type="number"
-            min="500"
-            max="60000"
-            step="500"
-            value={prefs.autoSaveDelay}
-            onChange={(e) => update({ autoSaveDelay: Number(e.target.value) })}
-          />
-        </label>
-        <p className="muted">
+        <h2 id="settings-title">设置</h2>
+        <div className="settings-group">
+          <label className="settings-row">
+            主题
+            <select
+              value={prefs.theme}
+              onChange={(e) => update({ theme: e.target.value as typeof prefs.theme })}
+            >
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </label>
+          <label className="settings-row">
+            字体
+            <select
+              aria-label="字体"
+              value={prefs.fontFamily}
+              onChange={(e) => update({ fontFamily: e.target.value })}
+            >
+              <option value="">系统默认</option>
+              {fonts.map((font) => (
+                <option key={font}>{font}</option>
+              ))}
+            </select>
+          </label>
+          <label className="settings-row">
+            字体大小
+            <input
+              aria-label="字体大小"
+              type="number"
+              min="10"
+              max="40"
+              value={prefs.fontSize}
+              onChange={(e) => update({ fontSize: Number(e.target.value) })}
+            />
+          </label>
+          <label className="settings-row settings-checkbox">
+            <input
+              type="checkbox"
+              checked={prefs.autoSave}
+              onChange={(e) => update({ autoSave: e.target.checked })}
+            />
+            自动保存已命名 Markdown
+          </label>
+          <label className="settings-row">
+            自动保存延时（毫秒）
+            <input
+              aria-label="自动保存延时"
+              type="number"
+              min="500"
+              max="60000"
+              step="500"
+              value={prefs.autoSaveDelay}
+              onChange={(e) => update({ autoSaveDelay: Number(e.target.value) })}
+            />
+          </label>
+        </div>
+        {error ? <p className="muted settings-hint">{error}</p> : null}
+        <p className="muted settings-hint">
           ⌘/Ctrl + 加减号或滚轮调整字体，⌘/Ctrl + 0 复位。发生磁盘冲突时自动保存暂停。
         </p>
         <div className="modal-actions">
-          <button autoFocus onClick={() => useAppStore.setState({ settingsOpen: false })}>
+          <button
+            type="button"
+            className="btn-primary"
+            autoFocus
+            onClick={() => useAppStore.setState({ settingsOpen: false })}
+          >
             完成
           </button>
         </div>

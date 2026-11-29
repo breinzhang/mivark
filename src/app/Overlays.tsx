@@ -34,7 +34,12 @@ export function Modals(): React.ReactElement | null {
             <p>Mivark {version}</p>
             <p>Markdown 与 JSON 编辑器，支持查看 PDF 和图片。</p>
             <div className="modal-actions">
-              <button onClick={() => void resolve('cancel')} autoFocus>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void resolve('cancel')}
+                autoFocus
+              >
                 好
               </button>
             </div>
@@ -45,9 +50,17 @@ export function Modals(): React.ReactElement | null {
             <h2>打开文件夹</h2>
             <p className="modal-path">{modal.targetPath}</p>
             <div className="modal-actions">
-              <button onClick={() => void resolve('currentWindow')}>在当前窗口打开</button>
-              <button onClick={() => void resolve('newWindow')}>在新窗口打开</button>
-              <button onClick={() => void resolve('cancel')} autoFocus>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void resolve('currentWindow')}
+              >
+                在当前窗口打开
+              </button>
+              <button type="button" onClick={() => void resolve('newWindow')}>
+                在新窗口打开
+              </button>
+              <button type="button" onClick={() => void resolve('cancel')} autoFocus>
                 取消
               </button>
             </div>
@@ -58,9 +71,13 @@ export function Modals(): React.ReactElement | null {
             <h2>切换文件夹前保存修改？</h2>
             <p>当前标签页将在切换后关闭。</p>
             <div className="modal-actions">
-              <button onClick={() => void resolve('save')}>保存全部并切换</button>
-              <button onClick={() => void resolve('discard')}>放弃修改并切换</button>
-              <button onClick={() => void resolve('cancel')} autoFocus>
+              <button type="button" className="btn-primary" onClick={() => void resolve('save')}>
+                保存全部并切换
+              </button>
+              <button type="button" className="btn-danger" onClick={() => void resolve('discard')}>
+                放弃修改并切换
+              </button>
+              <button type="button" onClick={() => void resolve('cancel')} autoFocus>
                 取消
               </button>
             </div>
@@ -71,11 +88,17 @@ export function Modals(): React.ReactElement | null {
             <h2>关闭「{title}」？</h2>
             <p>此文档有未保存的修改。</p>
             <div className="modal-actions">
-              <button type="button" data-testid="modal-save" onClick={() => void resolve('save')}>
+              <button
+                type="button"
+                className="btn-primary"
+                data-testid="modal-save"
+                onClick={() => void resolve('save')}
+              >
                 保存并关闭
               </button>
               <button
                 type="button"
+                className="btn-danger"
                 data-testid="modal-discard"
                 onClick={() => void resolve('discard')}
               >
@@ -97,11 +120,17 @@ export function Modals(): React.ReactElement | null {
             <h2>有未保存的修改</h2>
             <p>窗口关闭前请处理这些修改。</p>
             <div className="modal-actions">
-              <button type="button" data-testid="modal-save" onClick={() => void resolve('save')}>
+              <button
+                type="button"
+                className="btn-primary"
+                data-testid="modal-save"
+                onClick={() => void resolve('save')}
+              >
                 保存全部并关闭
               </button>
               <button
                 type="button"
+                className="btn-danger"
                 data-testid="modal-discard"
                 onClick={() => void resolve('discard')}
               >
@@ -125,6 +154,7 @@ export function Modals(): React.ReactElement | null {
             <div className="modal-actions">
               <button
                 type="button"
+                className="btn-danger"
                 data-testid="modal-overwrite"
                 onClick={() => void resolve('overwrite')}
               >
@@ -160,7 +190,18 @@ export function Toasts(): React.ReactElement {
         <div key={t.id} className="toast">
           <span>{t.text}</span>
           <button type="button" aria-label="关闭通知" onClick={() => dismiss(t.id)}>
-            ×
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="m4 4 8 8M12 4l-8 8" />
+            </svg>
           </button>
         </div>
       ))}

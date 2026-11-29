@@ -37,36 +37,55 @@ function EntryIcon({ entry, open }: { entry: DirEntry; open: boolean }): React.R
   const image = entry.fileKind === 'image' && Object.hasOwn(imageMarks, format);
 
   return (
-    <svg
-      aria-hidden="true"
-      className={image ? 'explorer-image-icon' : 'explorer-entry-icon'}
-      data-format={image ? format : undefined}
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.15"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <>
       {entry.isDir ? (
-        <path d={open ? 'M2 13V3h4l2 2h5v2M2 13l2-6h11l-2 6Z' : 'M2 13V3h4l2 2h6v8Z'} />
-      ) : image ? (
-        <>
-          <rect x="1.5" y="2" width="13" height="12" rx="2" />
-          <path d={imageMarks[format]} />
-        </>
-      ) : entry.fileKind === 'markdown' ? (
-        <path d="M1.5 4h13v8h-13zM4 10V6l2 2 2-2v4m3-4v4m-1.5-1.5L11 10l1.5-1.5" />
-      ) : entry.fileKind === 'pdf' ? (
-        <path d="M3.5 2h6l3 3v9h-9zM9.5 2v3h3M5.5 11l2-3 3 3z" />
-      ) : entry.fileKind === 'json' ? (
-        <path d="M6 3H5Q4 3 4 4v2l-1 2 1 2v2q0 1 1 1h1m4-10h1q1 0 1 1v2l1 2-1 2v2q0 1-1 1h-1" />
-      ) : (
-        <path d="M3.5 2h6l3 3v9h-9zM9.5 2v3h3" />
-      )}
-    </svg>
+        <svg
+          aria-hidden="true"
+          className="explorer-chevron"
+          width="11"
+          height="11"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M4.5 2.5 8 6 4.5 9.5" />
+        </svg>
+      ) : null}
+      <svg
+        aria-hidden="true"
+        className={image ? 'explorer-image-icon' : 'explorer-entry-icon'}
+        data-format={image ? format : undefined}
+        data-kind={!image ? (entry.fileKind ?? undefined) : undefined}
+        width="16"
+        height="16"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {entry.isDir ? (
+          <path d={open ? 'M2 13V3h4l2 2h5v2M2 13l2-6h11l-2 6Z' : 'M2 13V3h4l2 2h6v8Z'} />
+        ) : image ? (
+          <>
+            <rect x="1.5" y="2" width="13" height="12" rx="2" />
+            <path d={imageMarks[format]} />
+          </>
+        ) : entry.fileKind === 'markdown' ? (
+          <path d="M1.5 4h13v8h-13zM4 10V6l2 2 2-2v4m3-4v4m-1.5-1.5L11 10l1.5-1.5" />
+        ) : entry.fileKind === 'pdf' ? (
+          <path d="M3.5 2h6l3 3v9h-9zM9.5 2v3h3M5.5 11l2-3 3 3z" />
+        ) : entry.fileKind === 'json' ? (
+          <path d="M6 3H5Q4 3 4 4v2l-1 2 1 2v2q0 1 1 1h1m4-10h1q1 0 1 1v2l1 2-1 2v2q0 1-1 1h-1" />
+        ) : (
+          <path d="M3.5 2h6l3 3v9h-9zM9.5 2v3h3" />
+        )}
+      </svg>
+    </>
   );
 }
 
