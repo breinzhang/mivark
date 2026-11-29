@@ -69,10 +69,11 @@ mivark /path/to/README.md
 
 ### 3. Homebrew Cask (macOS)
 
-If published to a Homebrew Tap:
+Install via the shared Homebrew Tap ([`breinzhang/homebrew-apps`](https://github.com/breinzhang/homebrew-apps)):
 
 ```sh
-brew install --cask breinzhang/mivark/mivark
+brew tap breinzhang/apps
+brew install --cask breinzhang/apps/mivark
 ```
 
 ### First-Launch Notice (Unsigned / Ad-hoc Builds)

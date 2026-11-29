@@ -69,10 +69,11 @@ mivark /path/to/README.md
 
 ### 3. 通过 Homebrew Cask 安装（macOS）
 
-若维护者已配置 Homebrew Tap：
+通过共享 Homebrew Tap（[`breinzhang/homebrew-apps`](https://github.com/breinzhang/homebrew-apps)）安装：
 
 ```sh
-brew install --cask breinzhang/mivark/mivark
+brew tap breinzhang/apps
+brew install --cask breinzhang/apps/mivark
 ```
 
 ### 首次打开提示（无商业签名证书版本）
