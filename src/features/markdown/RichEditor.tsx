@@ -147,6 +147,7 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
             ? null
             : adapter.mount(host, text, {
                 resolveImage,
+                onImageError: (message) => useAppStore.getState().pushToast(message),
                 assetRootRevision: currentAssetRootRevision(),
               }),
         )

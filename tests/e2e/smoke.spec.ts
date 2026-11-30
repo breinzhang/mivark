@@ -60,13 +60,11 @@ test('markdown opens, three modes switch, reader renders', async ({ page }) => {
   await expect(page.getByTestId('tab')).toHaveCount(1);
   await expect(page.getByTestId('tab')).toContainText('readme.md');
 
-  // WYSIWYG (default): real Milkdown mounts a ProseMirror contenteditable
-  const pm = page.locator('.ProseMirror, [contenteditable="true"]').first();
-  await expect(pm).toBeVisible({ timeout: 15000 });
-
-  await page.getByTestId('mode-read').click();
+  await expect(page.getByTestId('mode-read')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Hello Mivark');
   await expect(page.getByRole('link', { name: /link/ })).toBeVisible();
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(page.locator('.ProseMirror')).toBeVisible({ timeout: 15000 });
 
   await page.getByTestId('mode-source').click();
   await expect(page.locator('.cm-editor')).toBeVisible();
@@ -138,13 +136,14 @@ test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
   await expect(page.locator('.cm-content')).toContainText('Unsaved.');
 });
 
-test('raw html doc opens wysiwyg inert; script never executes (ADR-0002)', async ({ page }) => {
+test('raw HTML stays inert in WYSIWYG; script never executes (ADR-0002)', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
     ).__mivark.openPaths(['/docs/bad.md']);
   });
+  await page.getByTestId('mode-wysiwyg').click();
   const pm = page.locator('.ProseMirror, [contenteditable="true"]').first();
   await expect(pm).toBeVisible({ timeout: 15000 });
   // markup shown as inert raw text (preset-commonmark htmlSchema), never rendered
@@ -210,7 +209,7 @@ test('JSON can be edited, replaced, previewed before saving, and saved with inva
   await page.getByRole('button', { name: '全部替换' }).click();
   await expect(raw).toContainText('"other":"orange"');
   await page.getByTestId('json-mode-visual').click();
-  await expect(page.getByTestId('json-visual')).toContainText('orange');
+  await expect(page.getByRole('textbox', { name: '值 other' })).toHaveValue('orange');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
 
   await page.keyboard.press('Control+h');
@@ -234,7 +233,7 @@ test('JSON can be edited, replaced, previewed before saving, and saved with inva
   ).toBe('{"name":');
 });
 
-test('JSON visual tree pages a 100k-record branch and expands nested values in place', async ({
+test('JSON form pages a 100k-record branch and expands nested values in place', async ({
   page,
 }) => {
   await page.goto('/');
@@ -246,9 +245,9 @@ test('JSON visual tree pages a 100k-record branch and expands nested values in p
   const mode = page.getByTestId('json-mode-visual');
   await expect(mode).toHaveText('');
   await expect(page.getByTestId('json-mode-raw')).toHaveText('');
-  await expect(mode).toHaveAccessibleName('可视化');
+  await expect(mode).toHaveAccessibleName('表单');
   await mode.click();
-  const tree = page.getByLabel('JSON 可视化树');
+  const tree = page.getByLabel('JSON 表单字段');
   await tree.getByRole('button', { name: '展开 items', exact: true }).click();
   await expect(tree.getByRole('button', { name: '展开 [0]', exact: true })).toBeVisible();
   expect(await tree.locator('.json-visual-row').count()).toBeLessThan(50);
@@ -266,10 +265,11 @@ test('JSON visual tree pages a 100k-record branch and expands nested values in p
   await page.getByRole('button', { name: '下一页' }).click();
   await tree.getByRole('button', { name: '展开 [50]', exact: true }).click();
   await tree.getByRole('button', { name: '展开 a/b~c', exact: true }).click();
-  await expect(tree.locator('[data-depth="3"]')).toContainText('Nested value');
+  const nestedValue = tree.locator('[data-depth="3"] textarea[name="value"]');
+  await expect(nestedValue).toHaveValue('Nested value');
   await expect(tree.getByRole('button', { name: '收起 items', exact: true })).toBeVisible();
   await tree.getByRole('button', { name: '收起 [50]', exact: true }).click();
-  await expect(tree.getByText('Nested value')).toHaveCount(0);
+  await expect(nestedValue).toHaveCount(0);
   await page.getByRole('button', { name: '上一页' }).click();
   await expect(tree.getByRole('button', { name: '展开 [0]', exact: true })).toBeVisible();
   await tree.getByRole('button', { name: '收起 items', exact: true }).click();

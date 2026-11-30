@@ -668,21 +668,20 @@ pub fn dispatch_open_paths(app: &AppHandle, state: &AppState, paths: Vec<PathBuf
     };
     let label = target.label().to_string();
     let ready_windows = state.ready_windows.lock().expect("ready windows poisoned");
-    if !ready_windows.contains(&label) {
-        // Cold start: the event races the listener registration, so buffer as
-        // well. Only the receiving window drains its own queue once.
+    if ready_windows.contains(&label) {
+        let _ = target.emit_to(label.as_str(), "mivark://open-paths", payload);
+    } else {
         state
             .pending_open
             .lock()
             .expect("pending open poisoned")
-            .entry(label.clone())
+            .entry(label)
             .or_default()
-            .extend(payload.iter().cloned());
+            .extend(payload);
     }
     drop(ready_windows);
-    let count = payload.len();
-    let _ = target.emit_to(label.as_str(), "mivark://open-paths", payload);
-    eprintln!("[mivark] dispatched {count} open path(s) to {label}");
+    let _ = target.show();
+    let _ = target.set_focus();
 }
 
 #[tauri::command]
@@ -772,6 +771,27 @@ pub async fn pick_folder(
 
 pub const DIRECTORY_LIST_CAP: usize = 2000;
 
+fn contains_supported_files(path: &Path) -> bool {
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let Ok(items) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for item in items.flatten() {
+            if item.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = item.file_type() else { continue };
+            if kind.is_dir() {
+                pending.push(item.path());
+            } else if kind.is_file() && files::kind_for_extension(&item.path()).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Directory listing for the workspace explorer. The directory itself must be
 /// authorized (user picked it via dialog); the listed ENTRIES are NOT
 /// auto-authorized — opening a file re-enters through the explicit
@@ -789,10 +809,6 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
     let read = std::fs::read_dir(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
     let mut truncated = false;
     for item in read {
-        if entries.len() >= DIRECTORY_LIST_CAP {
-            truncated = true;
-            break;
-        }
         let Ok(item) = item else { continue };
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -814,8 +830,12 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
         } else {
             files::kind_for_extension(&child_path)
         };
-        if !is_dir && file_kind.is_none() {
+        if (is_dir && !contains_supported_files(&child_path)) || (!is_dir && file_kind.is_none()) {
             continue;
+        }
+        if entries.len() >= DIRECTORY_LIST_CAP {
+            truncated = true;
+            break;
         }
         entries.push(crate::types::DirEntry {
             name: name.clone(),
@@ -838,17 +858,27 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
 }
 
 #[tauri::command]
-pub fn list_directory(
+pub async fn list_directory(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<crate::types::DirListing, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
-    list_dir_entries(&canonical)
+    tauri::async_runtime::spawn_blocking(move || list_dir_entries(&canonical))
+        .await
+        .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_as_accepts_the_frontend_overwrite_policy() {
+        assert_eq!(
+            serde_json::from_str::<OverwritePolicy>(r#""failIfExists""#).unwrap(),
+            OverwritePolicy::FailIfExists
+        );
+    }
 
     #[test]
     fn pending_paths_are_only_drained_by_their_receiving_window() {
@@ -986,7 +1016,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mivark_list_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::create_dir_all(dir.join("alpha")).unwrap();
+        std::fs::create_dir_all(dir.join("alpha/nested")).unwrap();
+        std::fs::write(dir.join("alpha/nested/a.md"), b"# nested").unwrap();
+        std::fs::write(dir.join("sub/unsupported.txt"), b"x").unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::write(dir.join("b.md"), b"# b").unwrap();
         std::fs::write(dir.join("a.json"), b"{}").unwrap();
         std::fs::write(dir.join(".hidden"), b"x").unwrap();
@@ -999,14 +1032,14 @@ mod tests {
         let dir = setup("sort");
         let listing = list_dir_entries(&dir).unwrap();
         let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["alpha", "sub", "a.json", "b.md"]);
+        assert_eq!(names, vec!["alpha", "a.json", "b.md"]);
         assert!(listing.entries[0].is_dir);
         assert_eq!(
-            listing.entries[2].file_kind,
+            listing.entries[1].file_kind,
             Some(crate::types::FileKind::Json)
         );
         assert_eq!(
-            listing.entries[3].file_kind,
+            listing.entries[2].file_kind,
             Some(crate::types::FileKind::Markdown)
         );
         assert!(!listing.truncated);

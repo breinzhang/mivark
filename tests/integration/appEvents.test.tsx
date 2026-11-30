@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { useAppEvents } from '../../src/app/useAppEvents';
 import { setIpcBackend } from '../../src/shared/ipc';
+import { PROJECTS_KEY, useAppStore } from '../../src/documents/store';
 
 afterEach(async () => {
   cleanup();
@@ -66,5 +67,67 @@ it('registers document and native-drop listeners only for this webview window', 
         ? { kind: 'Any' }
         : { kind: 'WebviewWindow', label: 'main-1' },
     );
+  }
+});
+
+it('syncs saved projects and opens menu selections independently of recent history', async () => {
+  const initial = useAppStore.getState();
+  const storedProjects = localStorage.getItem(PROJECTS_KEY);
+  const openRecent = vi.fn(() => Promise.resolve());
+  const callbacks: Array<(event: { payload: unknown }) => void> = [];
+  let menuCallback: ((event: { payload: unknown }) => void) | undefined;
+  const invoke = vi.fn((command: string, args?: { event?: string; handler?: number }) => {
+    if (command === 'plugin:event|listen') {
+      if (args?.event === 'mivark://menu') menuCallback = callbacks[args.handler!];
+      return Promise.resolve(args?.handler);
+    }
+    if (command === 'take_pending_folder') return Promise.resolve(null);
+    return Promise.resolve([]);
+  });
+  setIpcBackend(null);
+  Reflect.set(window, '__TAURI_INTERNALS__', {
+    invoke,
+    transformCallback: (callback: (event: { payload: unknown }) => void) =>
+      callbacks.push(callback) - 1,
+    metadata: { currentWindow: { label: 'main' } },
+  });
+  Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
+  const project = '/work/notes';
+  const removedProject = '/work/references';
+  localStorage.setItem(PROJECTS_KEY, JSON.stringify([project, removedProject]));
+  useAppStore.setState({
+    openRecent,
+    prefs: { ...initial.prefs, recentFilesEnabled: false },
+    projects: [project, removedProject],
+  });
+  try {
+    const view = renderHook(() => useAppEvents());
+    await waitFor(() => expect(menuCallback).toBeDefined());
+    expect(invoke).toHaveBeenCalledWith('sync_projects_menu', { paths: [project, removedProject] });
+    expect(invoke).toHaveBeenCalledWith('sync_recent_menu', { entries: [] });
+
+    const select = (path: string) =>
+      menuCallback!({ payload: { action: 'open-project', project: path } });
+    act(() => select('/work/not-saved'));
+    expect(openRecent).not.toHaveBeenCalled();
+    act(() => select(project));
+    expect(openRecent).toHaveBeenCalledWith({ path: project, directory: true });
+
+    act(() => {
+      localStorage.setItem(PROJECTS_KEY, '[]');
+      window.dispatchEvent(new StorageEvent('storage', { key: PROJECTS_KEY }));
+    });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sync_projects_menu', { paths: [] }));
+    act(() => select(removedProject));
+    expect(openRecent).toHaveBeenCalledTimes(1);
+    view.unmount();
+  } finally {
+    if (storedProjects === null) localStorage.removeItem(PROJECTS_KEY);
+    else localStorage.setItem(PROJECTS_KEY, storedProjects);
+    useAppStore.setState({
+      openRecent: initial.openRecent,
+      prefs: initial.prefs,
+      projects: initial.projects,
+    });
   }
 });

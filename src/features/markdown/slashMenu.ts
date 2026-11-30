@@ -284,13 +284,11 @@ class MivarkSlashView implements SlashMenuHandle {
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
-      this.hover = Math.min(this.hover + 1, this.filtered.length - 1);
-      this.paintSelection();
+      this.moveSelection(1);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      this.hover = Math.max(this.hover - 1, 0);
-      this.paintSelection();
+      this.moveSelection(-1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
@@ -351,6 +349,7 @@ class MivarkSlashView implements SlashMenuHandle {
     };
     this.provider.onHide = () => {
       this.visible = false;
+      this.hover = 0;
       this.content.dataset.show = 'false';
     };
     window.addEventListener('keydown', this.onKeydown, { capture: true });
@@ -409,7 +408,8 @@ class MivarkSlashView implements SlashMenuHandle {
           e.preventDefault();
         });
         li.addEventListener('pointerup', () => this.run(index));
-        li.addEventListener('pointerenter', () => {
+        li.addEventListener('pointermove', () => {
+          if (this.hover === index) return;
           this.hover = index;
           this.paintSelection();
         });
@@ -420,13 +420,22 @@ class MivarkSlashView implements SlashMenuHandle {
     this.content.dataset.show = 'true';
   }
 
+  private moveSelection(delta: number): void {
+    if (!this.filtered.length) return;
+    this.hover = Math.min(Math.max(0, this.hover + delta), this.filtered.length - 1);
+    this.paintSelection();
+    const item = this.content.querySelector<HTMLElement>(`li[data-index="${this.hover}"]`);
+    if (!item) return;
+    const menu = this.content.getBoundingClientRect();
+    const row = item.getBoundingClientRect();
+    if (row.top < menu.top) this.content.scrollTop += row.top - menu.top;
+    else if (row.bottom > menu.bottom) this.content.scrollTop += row.bottom - menu.bottom;
+  }
+
   private paintSelection(): void {
     for (const li of Array.from(this.content.querySelectorAll('li'))) {
       li.classList.toggle('hover', Number(li.dataset.index) === this.hover);
     }
-    this.content
-      .querySelector(`li[data-index="${this.hover}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
   }
 
   /**

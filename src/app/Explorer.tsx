@@ -100,6 +100,7 @@ interface TreeState {
   expanded: ReadonlySet<string>;
   version: number;
   editing: string | null;
+  newFolder: string | null;
   selected: string | null;
   pending: boolean;
   expand(path: string, open: boolean): void;
@@ -253,6 +254,7 @@ function TreeRow({
         <div
           id={groupId}
           className="explorer-group"
+          data-active={selected || undefined}
           style={{ '--explorer-indent-guide': `${depth * 14 + 16}px` } as CSSProperties}
           role="group"
           aria-label={entry.name}
@@ -265,7 +267,7 @@ function TreeRow({
 }
 
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
-  const { version } = useTree();
+  const { version, editing, newFolder } = useTree();
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -309,9 +311,18 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
         加载中…
       </div>
     );
+  // A new empty folder needs a row long enough for the inline rename.
+  const draft =
+    newFolder &&
+    newFolder === editing &&
+    (newFolder.startsWith(path + '/') || newFolder.startsWith(path + '\\')) &&
+    newFolder.slice(path.length + 1).search(/[\\/]/) === -1 &&
+    !listing.entries.some((entry) => entry.path === newFolder)
+      ? [{ path: newFolder, name: fileName(newFolder), isDir: true, fileKind: null, sizeBytes: 0 }]
+      : [];
   return (
     <>
-      {listing.entries
+      {[...draft, ...listing.entries]
         .filter((entry) => entry.isDir || entry.fileKind)
         .map((entry) => (
           <TreeRow key={entry.path} entry={entry} parent={path} depth={depth} />
@@ -329,6 +340,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([root]));
   const [selected, setSelected] = useState<string | null>(root);
   const [editing, setEditing] = useState<string | null>(null);
+  const [newFolder, setNewFolder] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [target, setTarget] = useState<MenuTarget | null>(null);
   const [clipboard, setClipboard] = useState<{ path: string; cut: boolean } | null>(null);
@@ -416,6 +428,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       void perform({ kind: 'create', parent: directory, directory: isDirectory }, (path) => {
         expand(directory, true);
         setSelected(path);
+        if (isDirectory) setNewFolder(path);
         setEditing(path);
       });
     const paste = () => {
@@ -503,6 +516,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
             expanded,
             version,
             editing,
+            newFolder,
             selected,
             pending,
             expand,

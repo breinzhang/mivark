@@ -14,34 +14,39 @@ class FakeWorker {
   private handlers: ((req: JsonWorkerRequest) => JsonWorkerResponse) | null = null;
   constructor(url: URL | string) {
     if (String(url).includes('json.worker')) {
-      void import('../../src/features/json/workerLogic').then(({ getChildren, tryParseJson }) => {
-        let current: unknown;
-        this.handlers = (req) => {
-          switch (req.type) {
-            case 'parse': {
-              const r = tryParseJson(req.text);
-              if (r.ok) {
-                current = r.value;
-                return { type: 'parsed', requestId: req.requestId, ok: true };
+      void import('../../src/features/json/workerLogic').then(
+        ({ getChildren, parseJsonDocument, formatJson }) => {
+          let current:
+            Extract<ReturnType<typeof parseJsonDocument>, { ok: true }>['document'] | undefined;
+          this.handlers = (req) => {
+            switch (req.type) {
+              case 'parse': {
+                const r = parseJsonDocument(req.text);
+                if (r.ok) {
+                  current = r.document;
+                  return { type: 'parsed', requestId: req.requestId, ok: true };
+                }
+                return {
+                  type: 'parsed',
+                  requestId: req.requestId,
+                  ok: false,
+                  error: r.error,
+                  ...(r.offset !== undefined ? { offset: r.offset } : {}),
+                };
               }
-              return {
-                type: 'parsed',
-                requestId: req.requestId,
-                ok: false,
-                error: r.error,
-                ...(r.offset !== undefined ? { offset: r.offset } : {}),
-              };
+              case 'children': {
+                const page = getChildren(current!, req.branch, req.offset, req.limit);
+                return { type: 'children', requestId: req.requestId, ...page };
+              }
+              case 'format':
+                return { type: 'format', requestId: req.requestId, text: formatJson(req.text) };
+              case 'dispose':
+                current = undefined;
+                return { type: 'error', requestId: req.requestId, message: 'disposed' };
             }
-            case 'children': {
-              const page = getChildren(current, req.pointer, req.offset, req.limit);
-              return { type: 'children', requestId: req.requestId, ...page };
-            }
-            case 'dispose':
-              current = undefined;
-              return { type: 'error', requestId: req.requestId, message: 'disposed' };
-          }
-        };
-      });
+          };
+        },
+      );
     }
   }
   postMessage(req: JsonWorkerRequest): void {
@@ -66,6 +71,7 @@ function backendWith(
     read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
     reveal_path: () => Promise.resolve(),
     sync_recent_menu: () => Promise.resolve(),
+    sync_projects_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),

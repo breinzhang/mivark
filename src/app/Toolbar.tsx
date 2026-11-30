@@ -129,24 +129,43 @@ function ViewerControls({
           disabled={disabled}
           onClick={run}
         >
-          <svg
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d={path} />
-          </svg>
+          <ToolbarIcon path={path} />
         </button>
       ))}
     </div>
   );
 }
+
+function ToolbarIcon({ path }: { path: string }): React.ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="15"
+      height="15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={path} />
+    </svg>
+  );
+}
+
+const JSON_MODES = [
+  {
+    mode: 'raw',
+    label: '原文',
+    path: 'M9 3H8a2 2 0 0 0-2 2v4a3 3 0 0 1-3 3 3 3 0 0 1 3 3v4a2 2 0 0 0 2 2h1m6-18h1a2 2 0 0 1 2 2v4a3 3 0 0 0 3 3 3 3 0 0 0-3 3v4a2 2 0 0 1-2 2h-1',
+  },
+  {
+    mode: 'visual',
+    label: '表单',
+    path: 'M3 4h6v6H3zM12 4h9v6h-9zM3 14h6v6H3zM12 14h9v6h-9zM15 17h3',
+  },
+] as const;
 
 function SearchButton(): React.ReactElement {
   return (
@@ -178,6 +197,8 @@ export function Toolbar(): React.ReactElement | null {
   const activeId = useAppStore((s) => s.activeId);
   const setMode = useAppStore((s) => s.setMode);
   const setJsonMode = useAppStore((s) => s.setJsonMode);
+  const formatJson = useAppStore((s) => s.formatJson);
+  const restoreJsonFormat = useAppStore((s) => s.restoreJsonFormat);
   const setZoom = useAppStore((s) => s.setZoom);
   const zoomBy = useAppStore((s) => s.zoomBy);
   const togglePdfNavigation = useAppStore((s) => s.togglePdfNavigation);
@@ -212,42 +233,48 @@ export function Toolbar(): React.ReactElement | null {
   }
 
   if (doc.kind === 'json' && !doc.paged) {
+    const formatted = doc.canonicalText === doc.jsonFormatBackup?.formatted;
     return (
       <div className="mode-switch" data-testid="json-mode-switch">
-        {(['raw', 'visual'] as const).map((mode) => {
-          const label = mode === 'raw' ? '原文' : '可视化';
-          return (
-            <button
-              key={mode}
-              type="button"
-              className={doc.jsonMode === mode ? 'icon-button active' : 'icon-button'}
-              aria-pressed={doc.jsonMode === mode}
-              aria-label={label}
-              title={label}
-              data-testid={`json-mode-${mode}`}
-              onClick={() => setJsonMode(doc.id, mode)}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="15"
-                height="15"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                {mode === 'raw' ? (
-                  <path d="M9 3H8a2 2 0 0 0-2 2v4a3 3 0 0 1-3 3 3 3 0 0 1 3 3v4a2 2 0 0 0 2 2h1m6-18h1a2 2 0 0 1 2 2v4a3 3 0 0 0 3 3 3 3 0 0 0-3 3v4a2 2 0 0 1-2 2h-1" />
-                ) : (
-                  <path d="M4 4v14h6m-6-7h6m4-9h6v4h-6zm0 7h6v4h-6zm0 7h6v4h-6zM4 4h6" />
-                )}
-              </svg>
-            </button>
-          );
-        })}
+        {JSON_MODES.map(({ mode, label, path }) => (
+          <button
+            key={mode}
+            type="button"
+            className={doc.jsonMode === mode ? 'icon-button active' : 'icon-button'}
+            aria-pressed={doc.jsonMode === mode}
+            aria-label={label}
+            title={label}
+            data-testid={`json-mode-${mode}`}
+            onClick={() => setJsonMode(doc.id, mode)}
+          >
+            <ToolbarIcon path={path} />
+          </button>
+        ))}
         <span className="toolbar-divider" aria-hidden="true" />
+        {doc.jsonMode === 'raw' ? (
+          <>
+            <button
+              type="button"
+              className={`icon-button json-format-command${formatted ? ' active' : ''}`}
+              aria-label="格式化"
+              title="格式化"
+              onClick={() => void formatJson(doc.id)}
+            >
+              <ToolbarIcon path="M3 5h18M8 10h13M8 15h13M3 20h18M3 11l2 2-2 2" />
+            </button>
+            <button
+              type="button"
+              className="icon-button json-format-command"
+              aria-label="还原格式化"
+              title="还原格式化"
+              disabled={!formatted}
+              onClick={() => restoreJsonFormat(doc.id)}
+            >
+              <ToolbarIcon path="M9 6H3v6M3.5 11a9 9 0 1 1 2.1 6.9" />
+            </button>
+            <span className="toolbar-divider" aria-hidden="true" />
+          </>
+        ) : null}
         <SearchButton />
       </div>
     );

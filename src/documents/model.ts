@@ -33,6 +33,7 @@ export interface DocRecord {
 
   // ---- json ----
   jsonMode: JsonMode;
+  jsonFormatBackup?: { original: string; formatted: string; cleanRevision: number | null };
 
   // ---- image and PDF viewing ----
   assetId: string | null;
@@ -146,16 +147,10 @@ export function docFromOpenResult(
       record.hasBom = open.hasBom ?? false;
       record.mixedEol = open.mixedEol ?? false;
       if (open.kind === 'json') break;
-      // First-open admission must match switch admission (N4): mixed-EOL and
-      // paged documents start in source mode — editing them in WYSIWYG would
-      // silently normalize line endings on save.
-      {
+      record.mode = 'read';
+      if (!record.paged) {
         const guard = assessRichEditEligibility(record.canonicalText);
         record.richEligibility = { allowed: guard.allowed, reasons: guard.reasons };
-        record.mode = record.mixedEol || record.paged || !guard.allowed ? 'source' : 'wysiwyg';
-        if (!guard.allowed && !record.paged) {
-          record.guardBanner = `富文本编辑不可用：${guard.reasons.join('；')}。已使用源码模式。`;
-        }
       }
       break;
     case 'pdf':

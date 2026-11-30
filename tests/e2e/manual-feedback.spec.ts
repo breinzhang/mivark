@@ -17,6 +17,7 @@ const open = async (page: Page, text: string) => {
 };
 test('B01 rich quotation and table have visible formatting', async ({ page }) => {
   await open(page, '# Heading\n\n> quotation\n\n| A | B |\n| - | - |\n| a | b |\n');
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.ProseMirror')).toBeVisible();
   expect(
     await page
@@ -33,6 +34,7 @@ test('B01 rich quotation and table have visible formatting', async ({ page }) =>
 test('B02 irregular table stays editable without rewriting unedited source', async ({ page }) => {
   const text = '| A | B | C |\n| - | - | - |\n| a | b | c | extra |\n| short |\n';
   await open(page, text);
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.ProseMirror')).toBeVisible();
   await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
   await expect
@@ -67,6 +69,7 @@ test('find and replace highlight matches and preserve edits', async ({ page }) =
 
 test('search stays in rich and reading modes and follows focus in split mode', async ({ page }) => {
   await open(page, '# Apple\n\n**apple** and pineapple.\n');
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.ProseMirror')).toBeVisible();
   await page.getByRole('button', { name: '搜索文档' }).click();
   const find = page.getByRole('textbox', { name: '查找' });

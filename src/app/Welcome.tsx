@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Projects } from './Projects';
 import { useAppStore } from '../documents/store';
 import { describeFileError } from '../shared/errors';
 import { isFileError } from '../shared/types';
@@ -147,6 +148,7 @@ export function Welcome(): React.ReactElement {
                 {'shortcut' in rest ? <kbd>{rest.shortcut}</kbd> : null}
               </button>
             ))}
+            <Projects pending={pending} run={run} />
           </section>
           <section className="welcome-recent" aria-labelledby="welcome-recent-title">
             <div className="welcome-section-heading">

@@ -3,6 +3,9 @@
 import { Crepe } from '@milkdown/crepe';
 import { editorViewCtx, prosePluginsCtx } from '@milkdown/kit/core';
 import { syncHeadingIdPlugin } from '@milkdown/kit/preset/commonmark';
+import { uploadConfig } from '@milkdown/kit/plugin/upload';
+import { imageBlockSchema } from '@milkdown/kit/component/image-block';
+import { embedImage } from './embeddedImage';
 import { listener } from '@milkdown/kit/plugin/listener';
 import { mivarkHeadingIds, mivarkHeadingView } from './headingView';
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
@@ -30,11 +33,17 @@ const PREVIEW_ONLY_ICON = svgIcon(
   '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12Z"/><circle cx="12" cy="12" r="3"/>',
 );
 
+interface RichMountOptions {
+  resolveImage?: ImageResolver;
+  assetRootRevision?: number;
+  onImageError?: (message: string) => void;
+}
+
 export interface RichMarkdownAdapterLike extends StashableRichEditor {
   mount(
     el: HTMLElement,
     fullMarkdown: string,
-    opts?: { resolveImage?: ImageResolver; assetRootRevision?: number },
+    opts?: RichMountOptions,
   ): Promise<RichEditGuardResult>;
   /**
    * Synchronous real-edit signal (RR01): fires inside the ProseMirror
@@ -101,7 +110,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
   async mount(
     el: HTMLElement,
     fullMarkdown: string,
-    opts?: { resolveImage?: ImageResolver; assetRootRevision?: number },
+    opts?: RichMountOptions,
   ): Promise<RichEditGuardResult> {
     const guard = assessRichEditEligibility(fullMarkdown);
     if (!guard.allowed) return guard;
@@ -119,6 +128,11 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     el.appendChild(host);
     this.host = host;
 
+    const uploadImage = (file: File) =>
+      embedImage(file).catch((error: Error) => {
+        opts?.onImageError?.(error.message);
+        return '';
+      });
     const crepe = new Crepe({
       root: host,
       defaultValue: this.body,
@@ -138,6 +152,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         // (ADR-0002).
       },
       featureConfigs: {
+        [Crepe.Feature.ImageBlock]: { onUpload: uploadImage },
         [Crepe.Feature.Placeholder]: {
           text: '输入 Markdown,或键入 / 唤起指令菜单…',
           mode: 'doc' as const,
@@ -186,6 +201,15 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // true until create() + the round-trip check finished, so the initial
     // parse and our own setup transactions never count as user edits.
     crepe.editor.config((ctx) => {
+      ctx.update(uploadConfig.key, (config) => ({
+        ...config,
+        uploader: async (files) => {
+          const images = Array.from(files).filter((file) => file.type.startsWith('image/'));
+          const sources = await Promise.all(images.map(uploadImage));
+          const type = imageBlockSchema.type(ctx);
+          return sources.filter(Boolean).map((src) => type.create({ src }));
+        },
+      }));
       configureSlashMenu(ctx, host, (handle) => {
         if (!this.disposed) this.slashMenu = handle;
       });

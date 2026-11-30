@@ -59,7 +59,7 @@ pub struct SaveResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum OverwritePolicy {
     /// Fail when destination exists (caller then confirms and retries).
     FailIfExists,

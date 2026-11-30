@@ -17,7 +17,7 @@ export function Settings(): React.ReactElement | null {
         if (!cancelled) setFonts(list);
       })
       .catch(() => {
-        if (!cancelled) setError('系统字体列表暂不可用，仍可使用系统默认字体。');
+        if (!cancelled) setError('系统字体列表暂不可用，仍可使用内置 Geist。');
       });
     return () => {
       cancelled = true;
@@ -54,10 +54,13 @@ export function Settings(): React.ReactElement | null {
               value={prefs.fontFamily}
               onChange={(e) => update({ fontFamily: e.target.value })}
             >
-              <option value="">系统默认</option>
-              {fonts.map((font) => (
-                <option key={font}>{font}</option>
-              ))}
+              <option value="">Geist（内置默认）</option>
+              <option value="Geist Mono">Geist Mono（内置）</option>
+              {fonts
+                .filter((font) => font !== 'Geist' && font !== 'Geist Mono')
+                .map((font) => (
+                  <option key={font}>{font}</option>
+                ))}
             </select>
           </label>
           <label className="settings-row">
@@ -120,11 +123,11 @@ export function useDocumentPreferences(): void {
     style.setProperty('--document-font-size', `${prefs.fontSize}px`);
     style.setProperty(
       '--document-font',
-      prefs.fontFamily ? JSON.stringify(prefs.fontFamily) : 'var(--sans)',
+      prefs.fontFamily ? `${JSON.stringify(prefs.fontFamily)}, var(--sans)` : 'var(--sans)',
     );
     style.setProperty(
       '--document-code-font',
-      prefs.fontFamily ? JSON.stringify(prefs.fontFamily) : 'var(--mono)',
+      prefs.fontFamily ? `${JSON.stringify(prefs.fontFamily)}, var(--mono)` : 'var(--mono)',
     );
     style.setProperty(
       '--reading-width',

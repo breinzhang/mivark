@@ -56,19 +56,7 @@ fn system_fonts() -> Result<Vec<String>, FileError> {
     Ok(fonts)
 }
 
-#[cfg(target_os = "windows")]
-fn system_fonts() -> Result<Vec<String>, FileError> {
-    use std::os::windows::process::CommandExt;
-    // Fixed script, no user input and no downloaded font data.
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; $fonts = New-Object System.Drawing.Text.InstalledFontCollection; @($fonts.Families | ForEach-Object { $_.Name } | Sort-Object -Unique) | ConvertTo-Json -Compress"])
-        .creation_flags(0x08000000).output()
-        .map_err(|e| FileError::new(FileErrorCode::Unknown, e.to_string(), true))?;
-    serde_json::from_slice(&output.stdout)
-        .map_err(|e| FileError::new(FileErrorCode::Unknown, e.to_string(), true))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "macos"))]
 fn system_fonts() -> Result<Vec<String>, FileError> {
     Ok(Vec::new())
 }

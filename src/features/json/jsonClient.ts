@@ -11,11 +11,12 @@ type Pending = {
 export interface JsonClient {
   parse(text: string, timeoutMs?: number): Promise<Extract<JsonWorkerResponse, { type: 'parsed' }>>;
   children(
-    pointer: string,
+    branch: string,
     offset: number,
     limit: number,
     timeoutMs?: number,
   ): Promise<Extract<JsonWorkerResponse, { type: 'children' }>>;
+  format(text: string): Promise<string>;
   dispose(): void;
 }
 
@@ -61,11 +62,19 @@ export function createJsonClient(): JsonClient {
       send({ type: 'parse', requestId: nextRequestId++, text }, timeoutMs) as Promise<
         Extract<JsonWorkerResponse, { type: 'parsed' }>
       >,
-    children: (pointer, offset, limit, timeoutMs = DEFAULT_TIMEOUT) =>
+    children: (branch, offset, limit, timeoutMs = DEFAULT_TIMEOUT) =>
       send(
-        { type: 'children', requestId: nextRequestId++, pointer, offset, limit },
+        { type: 'children', requestId: nextRequestId++, branch, offset, limit },
         timeoutMs,
       ) as Promise<Extract<JsonWorkerResponse, { type: 'children' }>>,
+    format: async (text) => {
+      const response = await send(
+        { type: 'format', requestId: nextRequestId++, text },
+        DEFAULT_TIMEOUT,
+      );
+      if (response.type !== 'format') throw new Error('无法格式化 JSON。');
+      return response.text;
+    },
     dispose: () => {
       try {
         worker.postMessage({

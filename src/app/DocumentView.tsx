@@ -109,7 +109,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       } else if (overVisualLimit) {
         content = (
           <div className="json-visual-message" data-testid="json-visual-disabled" role="status">
-            内容超过 8 MiB，请使用原文视图。
+            内容超过 8 MiB，请使用原文视图编辑。
             <button type="button" onClick={() => setJsonMode(doc.id, 'raw')}>
               回到原文
             </button>
@@ -118,9 +118,17 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       } else if (doc.jsonMode === 'visual') {
         content = (
           <VisualViewer
-            key={doc.revision}
             rawText={text}
             onEdit={() => setJsonMode(doc.id, 'raw')}
+            onChange={(next, previous) => {
+              const state = useAppStore.getState();
+              const current = state.docs.find((entry) => entry.id === doc.id);
+              if (current?.generation !== doc.generation || current.canonicalText !== previous) {
+                return false;
+              }
+              state.applyEdit(doc.id, next);
+              return true;
+            }}
           />
         );
       } else {

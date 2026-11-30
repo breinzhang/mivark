@@ -23,19 +23,19 @@
 ## Features
 
 - **Markdown Editing (Three Modes)**
-  - Switch seamlessly between **Rich (WYSIWYG)**, **Reader**, and **Source** modes while preserving a single canonical Markdown text state.
-  - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, Mivark automatically keeps it in Source mode so your original bytes are never silently rewritten.
+  - Markdown opens in **Reader**. Switch to **Rich (WYSIWYG)**, **Source**, or **Split** to edit the same document.
+  - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, the round-trip guard blocks rich editing so your original bytes are preserved.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, slash commands, and light and dark themes.
   - **Safe saving**: manual save by default (optional auto-save in Settings), disk modification conflict detection before writing, and atomic file replacement.
 - **JSON Editor**
-  - Edit and save text in the syntax-highlighted **Raw** view, with find and replace. Switch to **Visual** to read the current buffer as an expandable tree with indented fields and values.
-  - Visual mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.
+  - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
+  - Form mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
 - **PDF Viewer (Read-Only)**
   - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
 - **Desktop Workflow**
-  - Multi-tab workspace, folder explorer sidebar, drag-and-drop file opening, OS file associations, and single-instance window focus.
+  - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
 
 ## Security & Privacy
 
@@ -65,6 +65,7 @@ If published to npm under a maintainer scope, you can install the precompiled de
 npm install -g @breinzhang/mivark
 mivark --version
 mivark /path/to/README.md
+mivark /path/to/project
 ```
 
 ### 3. Homebrew Cask (macOS)

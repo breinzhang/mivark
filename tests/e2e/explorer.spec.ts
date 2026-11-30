@@ -37,7 +37,7 @@ test.describe('workspace explorer', () => {
     // Single click on readme.md → preview tab (italic) on the right.
     await page.locator('.explorer-row', { hasText: 'readme.md' }).click();
     await expect(page.getByTestId('tab')).toHaveCount(1);
-    await expect(page.locator('.ProseMirror, [contenteditable="true"]').first()).toBeVisible();
+    await expect(page.locator('.reader').getByRole('heading', { name: 'Readme' })).toBeVisible();
     let state = await page.evaluate(() =>
       (
         window as unknown as { __mivark: { docState: () => { preview: boolean } } }

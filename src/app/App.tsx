@@ -31,7 +31,7 @@ export default function App(): React.ReactElement {
     // Expose a minimal hook for E2E harnesses (dev/test mode only).
     if (!import.meta.env.DEV) return;
     (window as unknown as Record<string, unknown>).__mivark = {
-      openPaths: (paths: string[]) => void openPaths(paths),
+      openPaths,
       notifyExternalChange: (path: string) => useAppStore.getState().markExternalChange(path),
       openText: (name: string, text: string) => {
         const { openTextDoc } = useAppStore.getState();

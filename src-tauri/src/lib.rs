@@ -68,24 +68,40 @@ fn asset_protocol(
     }
 }
 
-/// Collect CLI file arguments; ignore anything that is not an existing
-/// supported document file. Never executes shell content.
-fn collect_cli_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for arg in std::env::args().skip(1) {
-        if arg.starts_with('-') {
-            if arg == "--version" || arg == "-V" {
-                println!("Mivark {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
+/// Accept folders and supported documents from CLI and desktop open events.
+fn is_openable_path(path: &std::path::Path) -> bool {
+    path.is_dir() || (path.is_file() && files::kind_for_extension(path).is_some())
+}
+
+fn cli_paths(args: impl IntoIterator<Item = String>, cwd: &std::path::Path) -> Vec<PathBuf> {
+    let mut positional_only = false;
+    args.into_iter()
+        .filter_map(|arg| {
+            if !positional_only && arg == "--" {
+                positional_only = true;
+                return None;
             }
-            continue;
-        }
-        let p = PathBuf::from(&arg);
-        if p.is_file() && files::kind_for_extension(&p).is_some() {
-            out.push(p);
-        }
+            if !positional_only && arg.starts_with('-') {
+                return None;
+            }
+            let path = cwd.join(arg);
+            is_openable_path(&path).then_some(path)
+        })
+        .collect()
+}
+
+fn collect_cli_paths() -> Vec<PathBuf> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("Mivark {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
     }
-    out
+    let cwd = std::env::current_dir().unwrap_or_default();
+    cli_paths(args, &cwd)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -93,20 +109,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // Second launch: forward file args to the running window.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            // Second launch: forward paths with the invoking process’s cwd.
             let state: State<AppState> = app.state();
-            let paths: Vec<PathBuf> = argv
-                .iter()
-                .skip(1)
-                .filter(|a| !a.starts_with('-'))
-                .map(PathBuf::from)
-                .filter(|p| p.is_file() && files::kind_for_extension(p).is_some())
-                .collect();
-            commands::dispatch_open_paths(app, &state, paths);
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.set_focus();
+            let paths = cli_paths(argv.into_iter().skip(1), std::path::Path::new(&cwd));
+            if paths.is_empty() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            } else {
+                commands::dispatch_open_paths(app, &state, paths);
             }
         }))
         .manage(commands::AppState::new())
@@ -135,6 +148,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             fonts::list_system_fonts,
             menu::sync_recent_menu,
+            menu::sync_projects_menu,
             commands::path_is_directory,
             commands::open_folder_window,
             commands::take_pending_folder,
@@ -189,7 +203,7 @@ pub fn run() {
                     let paths: Vec<PathBuf> = urls
                         .iter()
                         .filter_map(|u| u.to_file_path().ok())
-                        .filter(|p| p.is_file() && files::kind_for_extension(p).is_some())
+                        .filter(|p| is_openable_path(p))
                         .collect();
                     commands::dispatch_open_paths(app, &state, paths);
                 }

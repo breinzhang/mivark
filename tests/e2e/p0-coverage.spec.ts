@@ -41,7 +41,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
     await expect(page.getByTestId('tab').nth(1)).toContainText('b.json');
     await expect(page.getByTestId('tab').nth(2)).toContainText('c.md');
     // Each kind gets its own view: active tab is the last opened markdown.
-    await expect(page.locator('.ProseMirror, [contenteditable="true"]').first()).toBeVisible();
+    await expect(page.getByTestId('mode-read')).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('T-003: type in ProseMirror → switch to source keeps the edit', async ({ page }) => {
@@ -165,6 +165,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
         window as unknown as { __mivark: { openPaths: (p: string[]) => Promise<void> } }
       ).__mivark.openPaths(['/docs/img.md']);
     });
+    await page.getByTestId('mode-wysiwyg').click();
     const pm = page.locator('.ProseMirror');
     await expect(pm).toBeVisible({ timeout: 15000 });
     const img = pm.locator('img');
@@ -271,6 +272,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
         window as unknown as { __mivark: { openPaths: (p: string[]) => Promise<void> } }
       ).__mivark.openPaths(['/docs/a.md']);
     });
+    await page.getByTestId('mode-wysiwyg').click();
     const pm = page.locator('.ProseMirror');
     await expect(pm).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(800);
@@ -313,6 +315,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
         window as unknown as { __mivark: { openPaths: (p: string[]) => Promise<void> } }
       ).__mivark.openPaths(['/docs/c.md']);
     });
+    await page.getByTestId('mode-wysiwyg').click();
     const pm = page.locator('.ProseMirror');
     await expect(pm).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(800);
@@ -437,6 +440,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
         window as unknown as { __mivark: { openPaths: (p: string[]) => Promise<void> } }
       ).__mivark.openPaths(['/docs/a.md']);
     });
+    await page.getByTestId('mode-wysiwyg').click();
     const pm = page.locator('.ProseMirror');
     await expect(pm).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(800); // init quiet period
@@ -531,6 +535,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
         window as unknown as { __mivark: { openPaths: (p: string[]) => Promise<void> } }
       ).__mivark.openPaths(['/docs/img.md']);
     });
+    await page.getByTestId('mode-wysiwyg').click();
     const pm = page.locator('.ProseMirror');
     await expect(pm).toBeVisible({ timeout: 15000 });
     const img = pm.locator('img');

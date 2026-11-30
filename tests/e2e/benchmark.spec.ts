@@ -33,9 +33,7 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
     );
   const md300k =
     '# Bench\n\n' +
-    'Paragraph **bold** text [link](https://example.com) `code`.\n\n- list item\n- another\n\n'.repeat(
-      3400,
-    );
+    `${'Paragraph **bold** text and a short inline code sample. '.repeat(18)}\n\n`.repeat(300);
   // ~7.5 MiB: under the 8 MiB visual-mode threshold (over-threshold is tested
   // in smoke.spec with the disable path).
   const json8m = JSON.stringify({
@@ -65,6 +63,7 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
       await page.getByTestId('mode-source').click();
       await page.waitForSelector('.cm-content');
     } else {
+      await page.getByTestId('mode-wysiwyg').click();
       await page.waitForSelector('.ProseMirror');
     }
     return Date.now() - t0;

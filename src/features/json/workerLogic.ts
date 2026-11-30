@@ -1,5 +1,6 @@
 // Pure JSON browsing logic shared by the worker and the test suite.
 // Parsing happens inside the worker; this module never touches the DOM.
+import { parser } from '@lezer/json';
 import {
   JSON_VISUAL_LIMITS,
   type JsonEntry,
@@ -47,119 +48,219 @@ export function tryParseJson(text: string): { ok: true; value: unknown } | Parse
   }
 }
 
-function describeType(value: unknown): JsonValueType {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return 'array';
-  switch (typeof value) {
-    case 'object':
+type JsonNode = NonNullable<ReturnType<typeof parser.parse>['topNode']['firstChild']>;
+type JsonDocument = { text: string; root: JsonNode };
+
+export function parseJsonDocument(text: string): { ok: true; document: JsonDocument } | ParsedErr {
+  const result = tryParseJson(text);
+  if (!result.ok) return result;
+  const root = parser.parse(text).topNode.firstChild;
+  if (!root) return { ok: false, error: '空 JSON 文档' };
+  return { ok: true, document: { text, root } };
+}
+
+function nodeType(node: JsonNode): JsonValueType {
+  switch (node.name) {
+    case 'Object':
       return 'object';
-    case 'string':
+    case 'Array':
+      return 'array';
+    case 'String':
       return 'string';
-    case 'number':
+    case 'Number':
       return 'number';
-    case 'boolean':
+    case 'True':
+    case 'False':
       return 'boolean';
     default:
       return 'null';
   }
 }
 
-function unescapePointerToken(token: string): string {
-  return token.replace(/~1/g, '/').replace(/~0/g, '~');
+function firstMember(node: JsonNode): JsonNode | null {
+  if (node.name !== 'Object' && node.name !== 'Array') return null;
+  const first = node.firstChild?.nextSibling ?? null;
+  return first?.nextSibling ? first : null;
 }
 
-/** RFC 6901 pointer -> path tokens. Empty string = root. */
-export function pointerTokens(pointer: string): string[] {
-  if (pointer === '') return [];
-  if (!pointer.startsWith('/')) throw new Error(`非法 JSON Pointer: ${pointer}`);
-  return pointer.slice(1).split('/').map(unescapePointerToken);
+function nextMember(node: JsonNode): JsonNode | null {
+  const separator = node.nextSibling;
+  return separator?.name === ',' ? separator.nextSibling : null;
 }
 
-function describeEntry(key: string, value: unknown): JsonEntry {
-  const type = describeType(value);
-  const hasChildren = type === 'array' || type === 'object';
-  const childCount = Array.isArray(value)
-    ? value.length
-    : hasChildren
-      ? Object.keys(value as object).length
-      : 0;
-  const text = hasChildren ? '' : String(value);
-  const { previewLength } = JSON_VISUAL_LIMITS;
+function memberValue(node: JsonNode): JsonNode {
+  return node.name === 'Property' ? node.lastChild! : node;
+}
+
+const NEW_FIELD = '新字段';
+
+function propertyName(text: string, node: JsonNode): string {
+  return JSON.parse(text.slice(node.from, node.to)) as string;
+}
+
+function countNewField(text: string, keyNode: JsonNode | null): number {
+  if (!keyNode) return 0;
+  const token = text.slice(keyNode.from, keyNode.to);
+  if (!token.startsWith(`"${NEW_FIELD}`) && !token.includes('\\')) return 0;
+  const key = propertyName(text, keyNode);
+  const suffix = /^新字段(?: ([1-9]\d*))?$/.exec(key);
+  if (!suffix) return 0;
+  const number = Number(suffix[1] ?? 1);
+  return Number.isSafeInteger(number) ? number : 0;
+}
+
+function nextFieldName(used: Set<number>): string {
+  let next = 1;
+  while (used.has(next)) next++;
+  return next === 1 ? NEW_FIELD : `${NEW_FIELD} ${next}`;
+}
+
+function summarizeMembers(text: string, node: JsonNode) {
+  let total = 0;
+  const object = node.name === 'Object';
+  const used = new Set<number>();
+  for (let member = firstMember(node); member; member = nextMember(member)) {
+    total++;
+    if (object) {
+      const fieldNumber = countNewField(text, member.getChild('PropertyName'));
+      if (fieldNumber) used.add(fieldNumber);
+    }
+  }
+  return { total, nextKey: object ? nextFieldName(used) : undefined };
+}
+
+function describeEntry(text: string, member: JsonNode, index: number, root = false): JsonEntry {
+  const value = memberValue(member);
+  const type = nodeType(value);
+  const hasChildren = type === 'object' || type === 'array';
+  const summary = hasChildren ? summarizeMembers(text, value) : null;
+  const display: string = hasChildren
+    ? ''
+    : type === 'string'
+      ? propertyName(text, value)
+      : text.slice(value.from, value.to);
+  const limit = JSON_VISUAL_LIMITS.previewLength;
+  const preview = display.length > limit ? `${display.slice(0, limit)}…` : display;
+  const keyNode = member.getChild('PropertyName');
+  const key = root ? '' : keyNode ? propertyName(text, keyNode) : String(index);
+  const next = member.nextSibling;
+  const previous = member.prevSibling;
+  const remove = root
+    ? undefined
+    : next?.name === ','
+      ? { from: member.from, to: next.to }
+      : previous?.name === ','
+        ? { from: previous.from, to: member.to }
+        : { from: member.from, to: member.to };
   return {
     key,
     type,
+    preview,
     hasChildren,
-    childCount,
-    preview: text.length > previewLength ? `${text.slice(0, previewLength)}…` : text,
-    ...(typeof value === 'number' &&
-    (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
-      ? { precisionWarning: true }
-      : {}),
+    childCount: summary?.total ?? 0,
+    from: value.from,
+    to: value.to,
+    remove,
+    keyRange: keyNode ? { from: keyNode.from, to: keyNode.to } : undefined,
+    nextKey: summary?.nextKey,
+    editValue: !hasChildren && display.length <= 512 * 1024 ? display : undefined,
   };
 }
 
-/**
- * Return one page of children for the node at `pointer`.
- * Iterative pointer walk — deep documents can never overflow the stack.
- */
+/** Index paths distinguish duplicate fields while preserving the original key and number tokens. */
 export function getChildren(
-  value: unknown,
-  pointer: string,
+  document: JsonDocument,
+  branch: string,
   offset: number,
   limit: number,
 ): JsonPage {
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) {
     throw new Error('非法分页参数');
   }
-  const effectiveLimit = Math.min(limit, JSON_VISUAL_LIMITS.childPageLimit);
-  const tokens = pointerTokens(pointer);
-  if (tokens.length > JSON_VISUAL_LIMITS.maxDepth) {
-    throw new Error('超出安全深度');
-  }
-  let node: unknown = value;
-  for (const token of tokens) {
-    if (node === null || typeof node !== 'object') {
-      throw new Error(`指针指向标量: ${pointer}`);
-    }
-    if (Array.isArray(node)) {
-      const index = Number(token);
-      if (!Number.isInteger(index) || index < 0 || index >= node.length) {
-        throw new Error(`数组索引越界: ${pointer}`);
-      }
-      node = node[index];
-    } else {
-      const record = node as Record<string, unknown>;
-      if (!Object.prototype.hasOwnProperty.call(record, token)) {
-        throw new Error(`对象键不存在: ${pointer}`);
-      }
-      node = record[token];
-    }
+  const indices = branch === '' ? [] : branch.split('/').slice(1).map(Number);
+  if (indices.length > JSON_VISUAL_LIMITS.maxDepth) throw new Error('超出安全深度');
+  let node = document.root;
+  for (const index of indices) {
+    let child = firstMember(node);
+    for (let i = 0; child && i < index; i++) child = nextMember(child);
+    if (!child || !Number.isSafeInteger(index) || index < 0) throw new Error('字段已不存在');
+    node = memberValue(child);
   }
 
-  const kind = describeType(node);
-  if (tokens.length === 0 && (node === null || typeof node !== 'object')) {
+  const kind = nodeType(node);
+  const from = node.from;
+  const to = node.to;
+  const count = Math.min(limit, JSON_VISUAL_LIMITS.childPageLimit);
+  if (kind !== 'array' && kind !== 'object') {
     return {
       kind,
-      nodes: offset === 0 && effectiveLimit > 0 ? [describeEntry('', node)] : [],
-      total: 1,
+      from,
+      to,
+      nodes:
+        branch === '' && offset === 0 && count > 0
+          ? [describeEntry(document.text, node, 0, true)]
+          : [],
+      total: branch === '' ? 1 : 0,
     };
   }
-
-  let total: number;
-  const page: Array<[string, unknown]> = [];
-  if (Array.isArray(node)) {
-    total = node.length;
-    const end = Math.min(total, offset + effectiveLimit);
-    for (let i = offset; i < end; i++) page.push([String(i), node[i]]);
-  } else if (node !== null && typeof node === 'object') {
-    const record = node as Record<string, unknown>;
-    const keys = Object.keys(record);
-    total = keys.length;
-    for (const key of keys.slice(offset, offset + effectiveLimit)) page.push([key, record[key]]);
-  } else {
-    return { kind, nodes: [], total: 0 };
+  const nodes: JsonEntry[] = [];
+  let total = 0;
+  const used = new Set<number>();
+  for (let member = firstMember(node); member; member = nextMember(member), total++) {
+    if (kind === 'object') {
+      const fieldNumber = countNewField(document.text, member.getChild('PropertyName'));
+      if (fieldNumber) used.add(fieldNumber);
+    }
+    if (total >= offset && nodes.length < count) {
+      nodes.push(describeEntry(document.text, member, total));
+    }
   }
+  return {
+    kind,
+    from,
+    to,
+    nodes,
+    total,
+    nextKey: kind === 'object' ? nextFieldName(used) : undefined,
+  };
+}
 
-  const nodes = page.map(([key, child]) => describeEntry(key, child));
-  return { kind, nodes, total };
+const FORMAT_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Format whitespace only. JSON.parse/stringify would round numbers and drop duplicate keys. */
+export function formatJson(text: string): string {
+  if (text.length > FORMAT_MAX_BYTES || new TextEncoder().encode(text).length > FORMAT_MAX_BYTES) {
+    throw new Error('JSON 内容超过 32 MiB，无法格式化。');
+  }
+  const result = tryParseJson(text);
+  if (!result.ok) throw new Error(`JSON 解析失败：${result.error}`);
+  let formatted = '';
+  let depth = 0;
+  let previous = '';
+  parser
+    .parse(text)
+    .cursor()
+    .iterate((node) => {
+      if (['JsonText', 'Array', 'Object', 'Property'].includes(node.name)) return;
+      const token = text.slice(node.from, node.to);
+      const opened = previous === '{' || previous === '[';
+      const closing = token === '}' || token === ']';
+      if (closing) depth--;
+      if ((opened && !closing) || (closing && !opened) || previous === ',') {
+        const indent = depth * 2;
+        if (formatted.length + indent + token.length > FORMAT_MAX_BYTES) {
+          throw new Error('格式化结果超过 32 MiB。');
+        }
+        formatted += '\n' + ' '.repeat(indent);
+      }
+      if (previous === ':') formatted += ' ';
+      formatted += token;
+      if (token === '{' || token === '[') depth++;
+      previous = token;
+    });
+  formatted += '\n';
+  if (new TextEncoder().encode(formatted).length > FORMAT_MAX_BYTES) {
+    throw new Error('格式化结果超过 32 MiB。');
+  }
+  return formatted;
 }

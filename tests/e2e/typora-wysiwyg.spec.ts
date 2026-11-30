@@ -34,6 +34,7 @@ const openDoc = async (page: import('@playwright/test').Page, name = '/docs/diag
       window as unknown as { __mivark: { openPaths: (x: string[]) => void } }
     ).__mivark.openPaths([p]);
   }, name);
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.ProseMirror')).toBeVisible({ timeout: 15000 });
 };
 
@@ -165,6 +166,13 @@ test('slash menu keyboard navigation and escape', async ({ page }) => {
   await page.keyboard.press('ArrowDown');
   await expect(menu.locator('li').nth(1)).toHaveClass(/hover/);
   await page.keyboard.press('ArrowUp');
+  await expect(first).toHaveClass(/hover/);
+  const options = menu.locator('li');
+  await options.nth(3).hover();
+  const count = await options.count();
+  for (let i = 0; i <= count; i++) await page.keyboard.press('ArrowDown');
+  await expect(options.last()).toHaveClass(/hover/);
+  for (let i = 0; i <= count; i++) await page.keyboard.press('ArrowUp');
   await expect(first).toHaveClass(/hover/);
   await page.keyboard.press('Escape');
   await expect(menu).toHaveAttribute('data-show', 'false');

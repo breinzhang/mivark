@@ -1,9 +1,9 @@
 /// <reference lib="webworker" />
 // Keep the parsed document off the main thread and send one page at a time.
 import type { JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
-import { getChildren, tryParseJson } from './workerLogic';
+import { formatJson, getChildren, parseJsonDocument } from './workerLogic';
 
-let current: unknown;
+let current: Extract<ReturnType<typeof parseJsonDocument>, { ok: true }>['document'] | undefined;
 
 function respond(response: JsonWorkerResponse): void {
   self.postMessage(response);
@@ -14,9 +14,9 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
   try {
     switch (req.type) {
       case 'parse': {
-        const result = tryParseJson(req.text);
+        const result = parseJsonDocument(req.text);
         if (result.ok) {
-          current = result.value;
+          current = result.document;
           respond({ type: 'parsed', requestId: req.requestId, ok: true });
         } else {
           current = undefined;
@@ -35,10 +35,13 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
           respond({ type: 'error', requestId: req.requestId, message: '文档未解析或已释放' });
           break;
         }
-        const page = getChildren(current, req.pointer, req.offset, req.limit);
+        const page = getChildren(current, req.branch, req.offset, req.limit);
         respond({ type: 'children', requestId: req.requestId, ...page });
         break;
       }
+      case 'format':
+        respond({ type: 'format', requestId: req.requestId, text: formatJson(req.text) });
+        break;
       case 'dispose': {
         current = undefined;
         break;

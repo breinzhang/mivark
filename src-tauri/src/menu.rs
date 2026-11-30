@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use serde::Deserialize;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
@@ -22,6 +22,8 @@ const QUIT_ACCELERATOR: &str = "Alt+F4";
 const FILE_MENU: &str = "mivark-file-menu";
 const RECENT_FILES: &str = "mivark-recent-files";
 const RECENT_FOLDERS: &str = "mivark-recent-folders";
+const PROJECTS: &str = "mivark-projects";
+const PROJECT_ITEM: &str = "mivark-project:";
 const RECENT_FILE_ITEM: &str = "mivark-recent-file:";
 const RECENT_FOLDER_ITEM: &str = "mivark-recent-folder:";
 
@@ -31,44 +33,45 @@ pub struct RecentEntry {
     directory: bool,
 }
 
-fn empty_recent_item<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::MenuItem<R>> {
-    MenuItemBuilder::new("无记录").enabled(false).build(app)
+fn empty_menu_item<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+) -> tauri::Result<tauri::menu::MenuItem<R>> {
+    MenuItemBuilder::new(label).enabled(false).build(app)
 }
 
-fn refresh_recent_submenu<R: Runtime>(
+fn path_label(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
+
+fn refresh_path_submenu<R: Runtime>(
     app: &AppHandle<R>,
     submenu: &Submenu<R>,
-    entries: impl Iterator<Item = String>,
+    paths: Vec<String>,
     prefix: &str,
+    empty_label: &str,
 ) -> tauri::Result<()> {
-    let paths: Vec<String> = entries.take(10).collect();
-    let label_for = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(path)
-            .to_owned()
-    };
-
+    let mut name_counts = HashMap::new();
+    for path in &paths {
+        *name_counts.entry(path_label(path)).or_insert(0) += 1;
+    }
     let mut items = Vec::new();
     for path in &paths {
-        let name = label_for(path);
-        let label = if paths
-            .iter()
-            .filter(|other| label_for(other) == name)
-            .count()
-            > 1
-        {
+        let name = path_label(path);
+        let label = if name_counts[name] > 1 {
             path.as_str()
         } else {
-            name.as_str()
+            name
         };
         let label = label.replace('&', "&&").replace(['\r', '\n', '\t'], " ");
         items.push(MenuItemBuilder::with_id(format!("{prefix}{path}"), label).build(app)?);
     }
     if items.is_empty() {
-        items.push(empty_recent_item(app)?);
+        items.push(empty_menu_item(app, empty_label)?);
     }
     for item in submenu.items()? {
         submenu.remove(&item)?;
@@ -79,30 +82,40 @@ fn refresh_recent_submenu<R: Runtime>(
     Ok(())
 }
 
+fn file_submenu(app: &AppHandle, id: &str) -> Result<Submenu<tauri::Wry>, String> {
+    app.menu()
+        .and_then(|menu| menu.get(FILE_MENU))
+        .and_then(|file| file.as_submenu().and_then(|submenu| submenu.get(id)))
+        .and_then(|item| item.as_submenu().cloned())
+        .ok_or_else(|| format!("文件子菜单不可用：{id}"))
+}
+
 #[tauri::command]
 pub fn sync_recent_menu(app: AppHandle, entries: Vec<RecentEntry>) -> Result<(), String> {
-    let file = app
-        .menu()
-        .and_then(|menu| menu.get(FILE_MENU))
-        .and_then(|item| item.as_submenu().cloned())
-        .ok_or_else(|| "文件菜单不可用".to_owned())?;
-
     for (id, directory, prefix) in [
         (RECENT_FILES, false, RECENT_FILE_ITEM),
         (RECENT_FOLDERS, true, RECENT_FOLDER_ITEM),
     ] {
-        let submenu = file
-            .get(id)
-            .and_then(|item| item.as_submenu().cloned())
-            .ok_or_else(|| "最近打开菜单不可用".to_owned())?;
+        let submenu = file_submenu(&app, id)?;
         let paths = entries
             .iter()
             .filter(|entry| entry.directory == directory && !entry.path.is_empty())
-            .map(|entry| entry.path.clone());
-        refresh_recent_submenu(&app, &submenu, paths, prefix).map_err(|error| error.to_string())?;
+            .take(10)
+            .map(|entry| entry.path.clone())
+            .collect();
+        refresh_path_submenu(&app, &submenu, paths, prefix, "无记录")
+            .map_err(|error| error.to_string())?;
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn sync_projects_menu(app: AppHandle, paths: Vec<String>) -> Result<(), String> {
+    let submenu = file_submenu(&app, PROJECTS)?;
+    let paths = paths.into_iter().filter(|path| !path.is_empty()).collect();
+    refresh_path_submenu(&app, &submenu, paths, PROJECT_ITEM, "暂无项目")
+        .map_err(|error| error.to_string())
 }
 
 pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -154,10 +167,14 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let welcome = MenuItemBuilder::with_id("mivark-open-welcome", "打开起始页").build(app)?;
 
     let recent_files = SubmenuBuilder::with_id(app, RECENT_FILES, "最近打开的文件")
-        .item(&empty_recent_item(app)?)
+        .item(&empty_menu_item(app, "无记录")?)
         .build()?;
     let recent_folders = SubmenuBuilder::with_id(app, RECENT_FOLDERS, "最近打开的文件夹")
-        .item(&empty_recent_item(app)?)
+        .item(&empty_menu_item(app, "无记录")?)
+        .build()?;
+
+    let projects = SubmenuBuilder::with_id(app, PROJECTS, "项目")
+        .item(&empty_menu_item(app, "暂无项目")?)
         .build()?;
 
     let file = SubmenuBuilder::with_id(app, FILE_MENU, "文件")
@@ -165,6 +182,7 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .item(&open_folder)
         .item(&recent_files)
         .item(&recent_folders)
+        .item(&projects)
         .item(&new_doc)
         .item(&new_window)
         .separator()
@@ -209,6 +227,7 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     app.on_menu_event(move |app, event| {
         let action = event.id().as_ref();
+        let project = action.strip_prefix(PROJECT_ITEM);
         let recent = action.strip_prefix(RECENT_FILE_ITEM).map(|path| (path, false))
             .or_else(|| action.strip_prefix(RECENT_FOLDER_ITEM).map(|path| (path, true)));
         let payload = match action {
@@ -227,6 +246,7 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "mivark-about" => Some("about"),
             "mivark-settings" => Some("settings"),
             "mivark-quit" => Some("quit"),
+            _ if project.is_some() => Some("open-project"),
             _ => recent.map(|_| "open-recent"),
         };
         if let Some(action) = payload {
@@ -253,6 +273,8 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             if let Some(win) = target {
                 let payload = if let Some((path, directory)) = recent {
                     serde_json::json!({ "action": action, "recent": { "path": path, "directory": directory } })
+                } else if let Some(path) = project {
+                    serde_json::json!({ "action": action, "project": path })
                 } else {
                     serde_json::json!({ "action": action })
                 };

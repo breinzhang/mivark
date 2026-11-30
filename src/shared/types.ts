@@ -77,7 +77,8 @@ export function isFileError(value: unknown): value is FileError {
 
 export type JsonWorkerRequest =
   | { type: 'parse'; requestId: number; text: string }
-  | { type: 'children'; requestId: number; pointer: string; offset: number; limit: number }
+  | { type: 'children'; requestId: number; branch: string; offset: number; limit: number }
+  | { type: 'format'; requestId: number; text: string }
   | { type: 'dispose'; requestId: number };
 
 export type JsonValueType = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
@@ -86,15 +87,22 @@ export interface JsonEntry {
   key: string;
   type: JsonValueType;
   preview: string;
+  editValue?: string;
+  keyRange?: { from: number; to: number };
+  nextKey?: string;
   hasChildren: boolean;
   childCount: number;
-  /** Present for numbers that may be rounded or exceed the number range. */
-  precisionWarning?: boolean;
+  from: number;
+  to: number;
+  remove?: { from: number; to: number };
 }
 
 export interface JsonPage {
   kind: JsonValueType;
+  from: number;
+  to: number;
   nodes: JsonEntry[];
+  nextKey?: string;
   total: number;
 }
 
@@ -102,6 +110,7 @@ export type JsonWorkerResponse =
   | { type: 'parsed'; requestId: number; ok: true }
   | { type: 'parsed'; requestId: number; ok: false; error: string; offset?: number }
   | ({ type: 'children'; requestId: number } & JsonPage)
+  | { type: 'format'; requestId: number; text: string }
   | { type: 'error'; requestId: number; message: string };
 
 // ---------- rich-edit guard (04-INTERFACES §3.1) ----------

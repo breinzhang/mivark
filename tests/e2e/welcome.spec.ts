@@ -217,7 +217,11 @@ test('switching folders ignores the previous directory response', async ({ page 
   await page.goto('/');
   await page.getByRole('button', { name: /打开文件夹/ }).click();
   await expect(page.getByTestId('explorer')).toContainText('加载中');
-  await page.getByRole('button', { name: /打开文件夹/ }).click();
+  await page.evaluate(() =>
+    (
+      window as unknown as { __mivark: { runMenuAction(action: string): Promise<void> } }
+    ).__mivark.runMenuAction('open-folder'),
+  );
   await expect(page.getByRole('treeitem', { name: 'new.md' })).toBeVisible();
   await page.evaluate(() => {
     const state = window as unknown as { __resolveOldListings: Array<(listing: unknown) => void> };
@@ -260,7 +264,7 @@ test('JSON raw and visual views render without console errors', async ({ page })
   });
   await expect(page.getByTestId('json-raw')).toBeVisible();
   await page.getByTestId('json-mode-visual').click();
-  await expect(page.getByTestId('json-visual')).toContainText('name');
+  await expect(page.getByRole('textbox', { name: '字段名 name' })).toHaveValue('name');
   await page.getByTestId('json-mode-raw').click();
   await expect(page.locator('.cm-content')).toContainText('"ready":true');
   expect(errors).toEqual([]);

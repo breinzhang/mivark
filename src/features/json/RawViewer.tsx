@@ -88,6 +88,17 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
     const view = new EditorView({ state, parent: host });
     if (reuse && cached?.scrollTop) view.scrollDOM.scrollTop = cached.scrollTop;
 
+    const offText = useAppStore.subscribe((current, previous) => {
+      const next = current.docs.find((entry) => entry.id === docId);
+      const prior = previous.docs.find((entry) => entry.id === docId);
+      if (next?.generation !== doc.generation || next.canonicalText === prior?.canonicalText)
+        return;
+      if (next.canonicalText === syncedText) return;
+      clearTimeout(timer);
+      syncedText = next.canonicalText;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: syncedText } });
+    });
+
     const offSearch = registerSearchTarget(host, (replace) => openCodeMirrorSearch(view, replace));
     const offFlush = registerFlush(docId, () => {
       if (!isCurrent()) return null;
@@ -98,6 +109,7 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
       clearTimeout(timer);
       offFlush();
       offSearch();
+      offText();
       if (isCurrent()) {
         sync(view);
         closeCodeMirrorSearch(view);

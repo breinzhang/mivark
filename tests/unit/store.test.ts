@@ -43,6 +43,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
     reveal_path: () => Promise.resolve(),
     sync_recent_menu: () => Promise.resolve(),
+    sync_projects_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),
@@ -514,7 +515,7 @@ describe('document store save/conflict flows', () => {
     unregister();
   });
 
-  it('mixed-EOL markdown opens in source mode (N4)', async () => {
+  it('mixed-EOL Markdown opens in Reader and rejects rich editing (N4)', async () => {
     const backend = makeBackend(
       new Map([['/dir/mixed.md', { bytes: '# t\n', eol: 'lf', hasBom: false }]]),
     );
@@ -534,8 +535,11 @@ describe('document store save/conflict flows', () => {
     };
     setIpcBackend(backend);
     useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
-    await useAppStore.getState().openPaths(['/dir/mixed.md']);
-    expect(useAppStore.getState().docs[0]?.mode).toBe('source');
+    const store = useAppStore.getState();
+    await store.openPaths(['/dir/mixed.md']);
+    const doc = useAppStore.getState().docs[0]!;
+    expect(doc.mode).toBe('read');
+    expect(store.setMode(doc.id, 'wysiwyg').ok).toBe(false);
   });
 
   it('markdown documents bind their directory as asset root (R09)', async () => {
@@ -919,8 +923,7 @@ describe('document store save/conflict flows', () => {
     const st = () => useAppStore.getState();
     await st().openPaths(['/a/doc.md']);
     const id = st().docs[0]?.id ?? '';
-    expect(st().docs[0]?.assetRootRevision).toBe(0);
-    await vi.waitFor(() => expect(binds).toHaveLength(1)); // initial bind on open
+    await vi.waitFor(() => expect(st().docs[0]?.assetRootRevision).toBe(1));
 
     const ok = await st().saveAs(id);
     expect(ok).toBe(true);
@@ -930,7 +933,7 @@ describe('document store save/conflict flows', () => {
     expect(binds).toHaveLength(2);
     expect(binds[1]?.path).toBe('/b/doc.md');
     expect(releases).toEqual([id, id]);
-    expect(st().docs[0]?.assetRootRevision).toBe(1);
+    expect(st().docs[0]?.assetRootRevision).toBe(2);
     expect(files.get('/b/doc.md')?.bytes).toContain('pic.png');
   });
 });
@@ -1326,12 +1329,12 @@ describe('2026-11-06 review regressions', () => {
 });
 
 describe('dense Markdown source fallback', () => {
-  it('opens over-budget documents directly in source without changing the saved text', async () => {
+  it('opens over-budget documents in Reader and blocks rich editing', async () => {
     const original = '# heading\n\n'.repeat(4001);
     await setupDoc(original);
     const doc = useAppStore.getState().docs[0]!;
-    expect(doc.mode).toBe('source');
-    expect(doc.guardBanner).toContain('结构复杂度');
+    expect(doc.mode).toBe('read');
+    expect(doc.richEligibility.reasons.join(' ')).toContain('结构复杂度');
     expect(doc.canonicalText).toBe(original);
     expect(isDirty(doc)).toBe(false);
     expect(useAppStore.getState().setMode(doc.id, 'wysiwyg').ok).toBe(false);
@@ -1341,6 +1344,7 @@ describe('dense Markdown source fallback', () => {
     const store = useAppStore.getState();
     const id = store.activeId!;
     const dense = '# heading\n\n'.repeat(4001);
+    expect(store.setMode(id, 'wysiwyg').ok).toBe(true);
     store.applyEdit(id, dense);
     const doc = useAppStore.getState().docs[0]!;
     expect(doc.mode).toBe('source');

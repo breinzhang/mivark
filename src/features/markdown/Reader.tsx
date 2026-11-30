@@ -1,11 +1,12 @@
 import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { invoke } from '../../shared/ipc';
 import { buildAssetUrl } from '../../shared/assetUrl';
 import { useAppStore } from '../../documents/store';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
+import { isEmbeddedImage } from './embeddedImage';
 import { installRenderedSearch } from '../search/renderedSearch';
 
 /**
@@ -148,6 +149,7 @@ export function SafeImage(props: {
   );
 
   // Deterministic rejection is computed during render — no network, no state.
+  const embedded = !!src && isEmbeddedImage(src);
   const blocked = !src
     ? '空图片引用'
     : /^(https?:|data:|blob:|javascript:)/i.test(src.trim())
@@ -171,7 +173,7 @@ export function SafeImage(props: {
     blocked ?? (state.src === src && state.rootRev === assetRootRevision ? state.failed : null);
 
   useEffect(() => {
-    if (blocked || state.src !== src || state.resolved || state.failed) return;
+    if (embedded || blocked || state.src !== src || state.resolved || state.failed) return;
     let cancelled = false;
     void invoke('register_asset', { documentId, reference: src as string })
       .then((asset) => {
@@ -199,6 +201,7 @@ export function SafeImage(props: {
     documentId,
     src,
     blocked,
+    embedded,
     state.resolved,
     state.failed,
     state.src,
@@ -206,6 +209,7 @@ export function SafeImage(props: {
     assetRootRevision,
   ]);
 
+  if (embedded) return <img src={src} alt={alt ?? ''} loading="lazy" />;
   if (failed) {
     return (
       <span className="img-placeholder" role="img" aria-label={alt ?? 'image'}>
@@ -293,7 +297,15 @@ export default function Reader(props: {
         aria-label="Markdown 阅读区"
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={components}
+            urlTransform={(value, key, node) =>
+              key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)
+                ? value
+                : defaultUrlTransform(value)
+            }
+          >
             {text}
           </ReactMarkdown>
         </div>

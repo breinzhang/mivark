@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauriRuntime } from '../shared/ipc';
-import { useAppStore } from '../documents/store';
+import { PROJECTS_KEY, useAppStore } from '../documents/store';
 import { isFileError, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { fireOnce } from './actionDedup';
@@ -15,17 +15,29 @@ type UnlistenFn = () => void;
 export function useAppEvents(): void {
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
+  const projects = useAppStore((s) => s.projects);
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void invoke('sync_recent_menu', { entries: recentEnabled ? recentFiles : [] }).catch(
       console.error,
     );
   }, [recentFiles, recentEnabled]);
-
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    void invoke('sync_projects_menu', { paths: projects }).catch(console.error);
+  }, [projects]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'mivark.prefs') useAppStore.getState().syncPrefsFromStorage();
+      if (e.key === 'mivark.recentFiles') useAppStore.getState().syncRecentFiles();
+      if (e.key === PROJECTS_KEY) useAppStore.getState().syncProjects();
+    };
+    window.addEventListener('storage', onStorage);
+    const stopStorage = () => window.removeEventListener('storage', onStorage);
+    if (!isTauriRuntime()) return stopStorage;
     let disposed = false;
-    const unlisten: UnlistenFn[] = [];
+    const unlisten: UnlistenFn[] = [stopStorage];
 
     void invoke('take_pending_folder')
       .then((path) => {
@@ -57,31 +69,43 @@ export function useAppEvents(): void {
 
     // Rust marks the window ready during the drain. Register FIRST so events
     // delivered after that point cannot fall between buffering and listening.
+    let opening = Promise.resolve();
+    const open = (paths: string[]) => {
+      opening = opening.then(() => useAppStore.getState().openLaunchPaths(paths));
+      return opening;
+    };
     void listen('mivark://open-paths', (payload) => {
-      if (Array.isArray(payload)) void useAppStore.getState().openPaths(payload as string[]);
+      if (Array.isArray(payload)) void open(payload as string[]);
     })
       .then(async () => {
         if (disposed) return;
         const paths = await invoke('take_pending_open_paths');
-        if (!disposed && paths.length) await useAppStore.getState().openPaths(paths);
+        if (!disposed && paths.length) await open(paths);
       })
       .catch(() => undefined);
     void listen('mivark://menu', (payload) => {
-      const p = payload as { action?: string; recent?: RecentEntry } | null;
+      const p = payload as { action?: string; recent?: RecentEntry; project?: string } | null;
       const action = p?.action;
       if (!action) return;
       if (action === 'theme-light' || action === 'theme-dark') {
         useAppStore.getState().updatePrefs({ theme: action === 'theme-light' ? 'light' : 'dark' });
         return;
       }
-      if (action === 'open-recent') {
-        const recent = p?.recent;
-        if (!recent) return;
+      if (action === 'open-recent' || action === 'open-project') {
         const store = useAppStore.getState();
-        const entry = store.recentFiles.find(
-          (item) => item.path === recent.path && item.directory === recent.directory,
-        );
-        if (entry && store.prefs.recentFilesEnabled) {
+        const recent = p?.recent;
+        const project = p?.project;
+        const entry =
+          action === 'open-project'
+            ? typeof project === 'string' && store.projects.includes(project)
+              ? { path: project, directory: true }
+              : undefined
+            : recent && store.prefs.recentFilesEnabled
+              ? store.recentFiles.find(
+                  (item) => item.path === recent.path && item.directory === recent.directory,
+                )
+              : undefined;
+        if (entry) {
           void fireOnce(`${action}:${entry.path}`, () =>
             store
               .openRecent(entry)
@@ -101,14 +125,6 @@ export function useAppEvents(): void {
       fireOnce(a, () => void runMenuAction(a));
     }).catch(() => undefined);
 
-    // A theme change in another window (menu is routed to the focused window)
-    // lands in shared localStorage; keep this window's prefs in sync.
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'mivark.prefs') useAppStore.getState().syncPrefsFromStorage();
-      if (e.key === 'mivark.recentFiles') useAppStore.getState().syncRecentFiles();
-    };
-    window.addEventListener('storage', onStorage);
-    unlisten.push(() => window.removeEventListener('storage', onStorage));
     void listen('mivark://external-change', (payload) => {
       const p = payload as { path?: string } | null;
       if (p?.path) void useAppStore.getState().markExternalChange(p.path);

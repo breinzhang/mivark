@@ -31,7 +31,7 @@ if (flagArgs.includes('--help') || flagArgs.includes('-h')) {
 
 用法:
   mivark [--version] [--help]
-  mivark <文件路径...>        启动/聚焦 Mivark 并打开文件(支持 .md/.json/图片)
+  mivark <文件或文件夹路径...>  启动/聚焦 Mivark 并打开指定路径
 
 说明:
   - npm 包只负责启动预编译的桌面程序;不包含也不执行 Rust 编译。
@@ -140,7 +140,12 @@ try {
       manifest,
     });
     // Wait for LaunchServices acceptance, not for the long-lived GUI to exit.
-    runChecked('open', ['-a', appPath, ...(fileArgs.length ? ['--args', ...fileArgs] : [])]);
+    // Start a process for path requests even when LaunchServices already has a
+    // window. The single-instance plugin forwards the arguments to that window.
+    runChecked(
+      'open',
+      fileArgs.length ? ['-n', '-a', appPath, '--args', ...fileArgs] : ['-a', appPath],
+    );
   } else {
     const exePath = path.join(payloadDir, expectedArtifact);
     await verifyArtifact(exePath, manifest.sha256);

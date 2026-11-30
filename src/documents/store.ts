@@ -11,6 +11,7 @@ import {
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { assessRichEditEligibility } from '../features/markdown/guard';
+import { createJsonClient } from '../features/json/jsonClient';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
 import { dropEditorState, flushDoc as flushEditor } from './editorRegistry';
 import {
@@ -67,6 +68,18 @@ const DEFAULT_PREFS: Prefs = {
 
 const RECENT_KEY = 'mivark.recentFiles';
 const PREFS_KEY = 'mivark.prefs';
+export const PROJECTS_KEY = 'mivark.projects';
+
+function loadProjects(): string[] {
+  try {
+    const paths: unknown = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? '[]');
+    return Array.isArray(paths)
+      ? paths.filter((path): path is string => typeof path === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadPrefs(): Prefs {
   const preferredTheme = globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches
@@ -79,6 +92,11 @@ function loadPrefs(): Prefs {
       return {
         ...DEFAULT_PREFS,
         ...stored,
+        fontFamily:
+          /Windows/i.test(globalThis.navigator?.userAgent ?? '') &&
+          stored.fontFamily !== 'Geist Mono'
+            ? ''
+            : (stored.fontFamily ?? ''),
         theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : preferredTheme,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.
@@ -176,6 +194,11 @@ export interface AppStore {
   toasts: Toast[];
   prefs: Prefs;
   recentFiles: RecentEntry[];
+  projects: string[];
+  addProject(path: string): void;
+  removeProject(path: string): void;
+  syncProjects(): void;
+  openLaunchPaths(paths: string[]): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
   explorerVisible: boolean;
@@ -200,6 +223,8 @@ export interface AppStore {
   setRichEligibility(id: string, allowed: boolean, reasons: string[]): void;
   setGuardBanner(id: string, message: string | null): void;
   setJsonMode(id: string, mode: JsonMode): void;
+  formatJson(id: string): Promise<void>;
+  restoreJsonFormat(id: string): void;
   setZoom(id: string, zoom: number, fitToWindow: boolean): void;
   zoomBy(id: string, factor: number): void;
   togglePdfNavigation(id: string): void;
@@ -273,6 +298,15 @@ export const useAppStore = create<AppStore>((set, get) => {
     ]);
   };
 
+  const storeProjects = (paths: string[]) => {
+    try {
+      localStorage.setItem(PROJECTS_KEY, JSON.stringify(paths));
+      set({ projects: paths });
+    } catch {
+      get().pushToast('无法保存项目列表。');
+    }
+  };
+
   /**
    * Pull pending debounced input out of EVERY mounted editor into the store
    * (RR05/F02). Any code that judges dirtiness after an await must go through
@@ -335,7 +369,8 @@ export const useAppStore = create<AppStore>((set, get) => {
       set((s) => ({
         docs: updateDoc(s.docs, id, {
           ...fresh,
-          mode: keepMode ? current.mode : fresh.mode,
+          mode: keepMode ? current.mode : 'source',
+          jsonFormatBackup: undefined,
           jsonMode: fresh.paged ? fresh.jsonMode : current.jsonMode,
           pinned: current.pinned,
           preview: current.preview,
@@ -364,7 +399,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       get().pushToast('分页预览为只读，无法保存。');
       return false;
     }
-    if (!doc.file) return performSaveAs(id);
+    if (!doc.file || doc.file.path.startsWith('virtual:')) return performSaveAs(id);
     // Nothing to write: a double-fire (menu accelerator + keydown) or an
     // explicit second Cmd+S on a clean document must not touch the disk.
     if (!isDirty(doc)) return true;
@@ -450,32 +485,32 @@ export const useAppStore = create<AppStore>((set, get) => {
       return false;
     }
     let target = destination ?? null;
-    if (!target) {
-      const suggested =
-        doc.file?.displayName ?? (doc.kind === 'json' ? 'untitled.json' : 'untitled.md');
-      const picked = await invoke('pick_save_destination', {
-        defaultName: suggested,
-        kind: doc.kind,
-      });
-      if (!picked) return false; // user cancelled: keep buffer intact
-      target = picked;
-    }
-    // Re-acquire AFTER the await (F03): input produced while the dialog was
-    // open may still sit in editor debounce — re-reading the store alone
-    // would write the pre-dialog snapshot. Kind/paged are re-validated too:
-    // a reload during the dialog may have swapped the record.
-    doc = acquireWritableSnapshot(id);
-    if (!doc || !isTextDocument(doc)) return false;
-    if (doc.paged) {
-      get().pushToast('分页预览为只读，无法另存为。');
-      return false;
-    }
     try {
+      if (!target) {
+        const suggested =
+          doc.file?.displayName ?? (doc.kind === 'json' ? 'untitled.json' : 'untitled.md');
+        const picked = await invoke('pick_save_destination', {
+          defaultName: suggested,
+          kind: doc.kind,
+        });
+        if (!picked) return false; // user cancelled: keep buffer intact
+        target = picked;
+      }
+      // Re-acquire AFTER the await (F03): input produced while the dialog was
+      // open may still sit in editor debounce — re-reading the store alone
+      // would write the pre-dialog snapshot. Kind/paged are re-validated too:
+      // a reload during the dialog may have swapped the record.
+      doc = acquireWritableSnapshot(id);
+      if (!doc || !isTextDocument(doc)) return false;
+      if (doc.paged) {
+        get().pushToast('分页预览为只读，无法另存为。');
+        return false;
+      }
       await writeCopy(doc, target, 'failIfExists');
       return true;
     } catch (e) {
       if (isFileError(e)) {
-        if (e.code === 'PATH_EXISTS') {
+        if (e.code === 'PATH_EXISTS' && target) {
           // Remember WHICH destination the user chose (R01): the confirm
           // dialog must overwrite the picked target, not the original file.
           set({ modal: { kind: 'overwrite', docId: id, targetPath: target } });
@@ -497,6 +532,13 @@ export const useAppStore = create<AppStore>((set, get) => {
     toasts: [],
     prefs: loadPrefs(),
     recentFiles: loadRecent(),
+    projects: loadProjects(),
+    addProject: (path) => {
+      const paths = loadProjects();
+      if (!paths.includes(path)) storeProjects([...paths, path]);
+    },
+    removeProject: (path) => storeProjects(loadProjects().filter((project) => project !== path)),
+    syncProjects: () => set({ projects: loadProjects() }),
     workspaceDir: null,
     explorerVisible: true,
     settingsOpen: false,
@@ -582,7 +624,14 @@ export const useAppStore = create<AppStore>((set, get) => {
             // Relative image references resolve against the document's own
             // directory (R09: previously only image docs bound a root). A
             // failed bind just leaves relative images unresolved.
-            void rebindDocumentRoot(id, path);
+            void rebindDocumentRoot(id, open.identity.path).then((bound) => {
+              const current = get().docs.find((entry) => entry.id === id);
+              if (bound && current?.file?.path === open.identity.path) {
+                set((s) => ({
+                  docs: updateDoc(s.docs, id, { assetRootRevision: current.assetRootRevision + 1 }),
+                }));
+              }
+            });
           }
           recordRecent(open.identity.path, false);
         } catch (e) {
@@ -639,6 +688,24 @@ export const useAppStore = create<AppStore>((set, get) => {
       const dir = await invoke('pick_folder');
       if (!dir) return; // cancelled
       get().switchFolder(dir);
+    },
+
+    openLaunchPaths: async (paths) => {
+      const files: string[] = [];
+      for (const path of new Set(paths)) {
+        try {
+          if (!(await invoke('path_is_directory', { path }))) {
+            files.push(path);
+          } else if (path === get().workspaceDir || (!get().workspaceDir && !get().docs.length)) {
+            get().switchFolder(path);
+          } else {
+            await invoke('open_folder_window', { path });
+          }
+        } catch (error) {
+          get().pushToast(isFileError(error) ? describeFileError(error) : String(error));
+        }
+      }
+      await get().openPaths(files);
     },
 
     dropPaths: async (paths) => {
@@ -796,6 +863,57 @@ export const useAppStore = create<AppStore>((set, get) => {
       const doc = acquireWritableSnapshot(id);
       if (!doc || doc.kind !== 'json' || doc.paged || doc.jsonMode === mode) return;
       set((s) => ({ docs: updateDoc(s.docs, id, { jsonMode: mode }) }));
+    },
+
+    formatJson: async (id) => {
+      const doc = acquireWritableSnapshot(id);
+      if (!doc || doc.kind !== 'json' || doc.jsonMode !== 'raw' || doc.paged) return;
+      let client: ReturnType<typeof createJsonClient> | undefined;
+      try {
+        client = createJsonClient();
+        const formatted = await client.format(doc.canonicalText);
+        const current = acquireWritableSnapshot(id);
+        if (current?.jsonMode !== 'raw') return;
+        if (
+          !current ||
+          current.generation !== doc.generation ||
+          current.revision !== doc.revision
+        ) {
+          get().pushToast('格式化期间文档已更改，请重试。');
+          return;
+        }
+        if (formatted === doc.canonicalText) return;
+        set((s) => ({
+          docs: updateDoc(s.docs, id, {
+            canonicalText: formatted,
+            revision: current.revision + 1,
+            jsonFormatBackup: {
+              formatted,
+              original: current.canonicalText,
+              cleanRevision: isDirty(current) ? null : current.savedRevision,
+            },
+          }),
+        }));
+      } catch (error) {
+        get().pushToast(error instanceof Error ? error.message : String(error));
+      } finally {
+        client?.dispose();
+      }
+    },
+
+    restoreJsonFormat: (id) => {
+      const doc = acquireWritableSnapshot(id);
+      const backup = doc?.jsonFormatBackup;
+      if (doc?.jsonMode !== 'raw' || !backup || doc.canonicalText !== backup.formatted) return;
+      const revision = doc.revision + 1;
+      set((s) => ({
+        docs: updateDoc(s.docs, id, {
+          canonicalText: backup.original,
+          revision,
+          savedRevision: backup.cleanRevision === doc.savedRevision ? revision : doc.savedRevision,
+          jsonFormatBackup: undefined,
+        }),
+      }));
     },
 
     setZoom: (id, zoom, fitToWindow) =>

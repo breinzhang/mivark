@@ -23,6 +23,7 @@ export type WorkspaceAction =
 export interface IpcBackend {
   list_system_fonts(): Promise<string[]>;
   sync_recent_menu(args: { entries: RecentEntry[] }): Promise<void>;
+  sync_projects_menu(args: { paths: string[] }): Promise<void>;
   path_is_directory(args: { path: string }): Promise<boolean>;
   open_folder_window(args: { path: string }): Promise<void>;
   take_pending_folder(): Promise<string | null>;

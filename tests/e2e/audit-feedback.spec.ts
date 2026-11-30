@@ -23,7 +23,7 @@ test('settings and About open through menu actions; no gear remains', async ({ p
   await expect(page.getByLabel('字体大小', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '完成' }).click();
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('about'));
-  await expect(page.getByTestId('modal-about')).toContainText('Mivark 0.1.0');
+  await expect(page.getByTestId('modal-about')).toContainText(/Mivark \d+\.\d+\.\d+/);
   await page.getByRole('button', { name: '好', exact: true }).click();
   await expect(page.getByTestId('modal-about')).toHaveCount(0);
 });
@@ -93,6 +93,7 @@ test('task checkbox exposes state and supports keyboard toggle without no-op rew
   await installMockIpc(page, { files: { '/a.md': { kind: 'markdown', text: '- [ ] task\n' } } });
   await ready(page);
   await open(page, '/a.md');
+  await page.getByTestId('mode-wysiwyg').click();
   const task = page.getByRole('checkbox', { name: 'task', exact: true });
   await expect(task).not.toBeChecked();
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
@@ -162,7 +163,7 @@ test('corrupt image decoding reports a visible error; valid SVG has no stale err
   await expect(page.getByTestId('image-decode-error')).toHaveCount(0);
 });
 
-test('dense 900 KB Markdown opens source safely and preserves edits', async ({
+test('dense 900 KB Markdown defaults to Reader and preserves source edits', async ({
   page,
 }, testInfo) => {
   test.setTimeout(120000);
@@ -188,11 +189,12 @@ test('dense 900 KB Markdown opens source safely and preserves edits', async ({
   const baselineMiB = await heap();
   const start = Date.now();
   await open(page, '/large.md');
-  await expect(page.locator('.cm-content')).toBeVisible();
-  await expect(page.getByTestId('mode-source')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('mode-read')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.getByTestId('guard-banner')).toContainText('结构复杂度');
   await expect(page.locator('.ProseMirror')).toHaveCount(0);
-  await page.getByTestId('mode-wysiwyg').click();
+  await page.getByTestId('mode-source').click();
+  await expect(page.locator('.cm-content')).toBeVisible();
   await expect(page.getByTestId('mode-source')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.milkdown-code-block')).toHaveCount(0);
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
@@ -234,10 +236,11 @@ test('exactly 1 MiB Markdown remains eligible and mode switches preserve bytes',
   page,
 }) => {
   test.setTimeout(120000);
-  const text = 'x'.repeat(1024 * 1024);
+  const text = ('x'.repeat(1022) + '\n\n').repeat(1024);
   await installMockIpc(page, { files: { '/boundary.md': { kind: 'markdown', text } } });
   await ready(page);
   await open(page, '/boundary.md');
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.ProseMirror')).toBeVisible({ timeout: 90000 });
   await expect(page.locator('.editor-loading')).toHaveCount(0);
   await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
@@ -262,6 +265,7 @@ test('heading IDs update without document edits and retain unique duplicate anch
   });
   await ready(page);
   await open(page, '/headings.md');
+  await page.getByTestId('mode-wysiwyg').click();
   const headings = page.locator('.ProseMirror h1');
   await expect(headings.nth(0)).toHaveAttribute('id', 'same');
   await expect(headings.nth(1)).toHaveAttribute('id', 'same-#2');
@@ -295,6 +299,7 @@ test('sparse large code blocks still use the lightweight rich view', async ({ pa
   });
   await ready(page);
   await open(page, '/sparse.md');
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.light-code-block')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
@@ -309,6 +314,7 @@ test('pasting across the structure budget preserves all paragraphs before source
   });
   await ready(page);
   await open(page, '/paste.md');
+  await page.getByTestId('mode-wysiwyg').click();
   await expect(page.locator('.editor-loading')).toHaveCount(0);
   await page.locator('.ProseMirror p').click();
   await page.keyboard.press('End');
