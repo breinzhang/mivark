@@ -31,7 +31,7 @@ import {
   type ImageResolver,
 } from './richImages';
 import {
-  listMarkerSelectionPlugin,
+  listGutterSelectionPlugin,
   mivarkListItemView,
   mivarkOrderedListView,
 } from './listItemView';
@@ -406,7 +406,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       ctx.update(prosePluginsCtx, (plugins) => [
         ...plugins,
         richSearchPlugin(),
-        listMarkerSelectionPlugin(),
+        listGutterSelectionPlugin(),
         selectionGesturePlugin(host),
         linkTooltipEnhancerPlugin(host),
         blockEditPlugin(

@@ -216,10 +216,18 @@
   }
 
   /* Standard scrollbar styling (never animate scrollbar-color) */
-  :root,
+  :root {
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scrollbar-width: auto;
+  }
+
   .explorer-body,
   .reader-scroll,
   .document-view,
+  .markdown-view[data-mode='read'],
+  .rich-editor-wrap > div:not([class]),
+  .source-editor-wrap .cm-scroller,
+  .raw-viewer .cm-scroller,
   .json-visual-scroll,
   .pdf-scroll,
   .pdf-navigation,
@@ -229,42 +237,118 @@
   .context-menu,
   .modal {
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-    scrollbar-width: auto;
+    scrollbar-width: thin;
   }
 
   @supports not (scrollbar-color: auto) {
     .explorer-body,
     .reader-scroll,
+    .document-view,
+    .markdown-view[data-mode='read'],
+    .rich-editor-wrap > div:not([class]),
+    .source-editor-wrap .cm-scroller,
+    .raw-viewer .cm-scroller,
     .json-visual-scroll,
     .pdf-scroll,
-    .welcome-scroll {
+    .pdf-navigation,
+    .pdf-thumbnails,
+    .welcome-scroll,
+    .mivark-slash-menu,
+    .context-menu,
+    .modal {
       scrollbar-width: auto;
     }
 
     .explorer-body::-webkit-scrollbar,
     .reader-scroll::-webkit-scrollbar,
+    .document-view::-webkit-scrollbar,
+    .markdown-view[data-mode='read']::-webkit-scrollbar,
+    .rich-editor-wrap > div:not([class])::-webkit-scrollbar,
+    .source-editor-wrap .cm-scroller::-webkit-scrollbar,
+    .raw-viewer .cm-scroller::-webkit-scrollbar,
     .json-visual-scroll::-webkit-scrollbar,
     .pdf-scroll::-webkit-scrollbar,
-    .welcome-scroll::-webkit-scrollbar {
-      width: 10px;
-      height: 10px;
+    .pdf-navigation::-webkit-scrollbar,
+    .pdf-thumbnails::-webkit-scrollbar,
+    .welcome-scroll::-webkit-scrollbar,
+    .mivark-slash-menu::-webkit-scrollbar,
+    .context-menu::-webkit-scrollbar,
+    .modal::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
     }
 
     .explorer-body::-webkit-scrollbar-thumb,
     .reader-scroll::-webkit-scrollbar-thumb,
+    .document-view::-webkit-scrollbar-thumb,
+    .markdown-view[data-mode='read']::-webkit-scrollbar-thumb,
+    .rich-editor-wrap > div:not([class])::-webkit-scrollbar-thumb,
+    .source-editor-wrap .cm-scroller::-webkit-scrollbar-thumb,
+    .raw-viewer .cm-scroller::-webkit-scrollbar-thumb,
     .json-visual-scroll::-webkit-scrollbar-thumb,
     .pdf-scroll::-webkit-scrollbar-thumb,
-    .welcome-scroll::-webkit-scrollbar-thumb {
+    .pdf-navigation::-webkit-scrollbar-thumb,
+    .pdf-thumbnails::-webkit-scrollbar-thumb,
+    .welcome-scroll::-webkit-scrollbar-thumb,
+    .mivark-slash-menu::-webkit-scrollbar-thumb,
+    .context-menu::-webkit-scrollbar-thumb,
+    .modal::-webkit-scrollbar-thumb {
       background: var(--scrollbar-thumb);
       border-radius: 999px;
     }
 
+    .explorer-body::-webkit-scrollbar-thumb:hover,
+    .reader-scroll::-webkit-scrollbar-thumb:hover,
+    .document-view::-webkit-scrollbar-thumb:hover,
+    .markdown-view[data-mode='read']::-webkit-scrollbar-thumb:hover,
+    .rich-editor-wrap > div:not([class])::-webkit-scrollbar-thumb:hover,
+    .source-editor-wrap .cm-scroller::-webkit-scrollbar-thumb:hover,
+    .raw-viewer .cm-scroller::-webkit-scrollbar-thumb:hover,
+    .json-visual-scroll::-webkit-scrollbar-thumb:hover,
+    .pdf-scroll::-webkit-scrollbar-thumb:hover,
+    .pdf-navigation::-webkit-scrollbar-thumb:hover,
+    .pdf-thumbnails::-webkit-scrollbar-thumb:hover,
+    .welcome-scroll::-webkit-scrollbar-thumb:hover,
+    .mivark-slash-menu::-webkit-scrollbar-thumb:hover,
+    .context-menu::-webkit-scrollbar-thumb:hover,
+    .modal::-webkit-scrollbar-thumb:hover {
+      background: var(--fg-muted);
+    }
+
     .explorer-body::-webkit-scrollbar-track,
     .reader-scroll::-webkit-scrollbar-track,
+    .document-view::-webkit-scrollbar-track,
+    .markdown-view[data-mode='read']::-webkit-scrollbar-track,
+    .rich-editor-wrap > div:not([class])::-webkit-scrollbar-track,
+    .source-editor-wrap .cm-scroller::-webkit-scrollbar-track,
+    .raw-viewer .cm-scroller::-webkit-scrollbar-track,
     .json-visual-scroll::-webkit-scrollbar-track,
     .pdf-scroll::-webkit-scrollbar-track,
-    .welcome-scroll::-webkit-scrollbar-track {
+    .pdf-navigation::-webkit-scrollbar-track,
+    .pdf-thumbnails::-webkit-scrollbar-track,
+    .welcome-scroll::-webkit-scrollbar-track,
+    .mivark-slash-menu::-webkit-scrollbar-track,
+    .context-menu::-webkit-scrollbar-track,
+    .modal::-webkit-scrollbar-track {
       background: var(--scrollbar-track);
+    }
+
+    .explorer-body::-webkit-scrollbar-corner,
+    .reader-scroll::-webkit-scrollbar-corner,
+    .document-view::-webkit-scrollbar-corner,
+    .markdown-view[data-mode='read']::-webkit-scrollbar-corner,
+    .rich-editor-wrap > div:not([class])::-webkit-scrollbar-corner,
+    .source-editor-wrap .cm-scroller::-webkit-scrollbar-corner,
+    .raw-viewer .cm-scroller::-webkit-scrollbar-corner,
+    .json-visual-scroll::-webkit-scrollbar-corner,
+    .pdf-scroll::-webkit-scrollbar-corner,
+    .pdf-navigation::-webkit-scrollbar-corner,
+    .pdf-thumbnails::-webkit-scrollbar-corner,
+    .welcome-scroll::-webkit-scrollbar-corner,
+    .mivark-slash-menu::-webkit-scrollbar-corner,
+    .context-menu::-webkit-scrollbar-corner,
+    .modal::-webkit-scrollbar-corner {
+      background: transparent;
     }
   }
 
@@ -363,7 +447,7 @@
     display: flex;
     align-items: stretch;
     min-block-size: 42px;
-    border-bottom: 1px solid var(--border);
+    box-shadow: inset 0 -1px 0 var(--border);
     background: var(--bg-chrome);
     -webkit-user-select: none;
     user-select: none;
@@ -382,7 +466,6 @@
     justify-content: center;
     inline-size: var(--active-editor-gutter-width, var(--editor-gutter-min-width));
     padding-inline: 4px;
-    border-inline-end: 1px solid var(--border);
   }
 
   .tab-navigation .icon-button {
@@ -730,28 +813,23 @@
   .tab-pinned-group {
     display: flex;
     flex: none;
-    align-items: flex-end;
-    gap: 2px;
-    padding: 6px 6px 0 8px;
-    border-inline-end: 1px solid var(--border);
-    background: var(--bg-chrome);
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+    background: transparent;
   }
 
   .tab-bar {
     display: flex;
-    align-items: flex-end;
-    gap: 2px;
-    padding: 6px 8px 0;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-chrome);
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+    border-bottom: none;
+    background: transparent;
     overflow-x: auto;
     scrollbar-width: none;
     min-block-size: 42px;
     min-width: 0;
-  }
-
-  .tab-pinned-group + .tab-bar {
-    padding-inline-start: 6px;
   }
 
   .tab {
@@ -759,11 +837,9 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    min-block-size: 35px;
-    padding: 4px 6px 4px 11px;
-    border: 1px solid transparent;
-    border-bottom: none;
-    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    padding: 0 6px 0 11px;
+    border: 0;
+    border-radius: 0;
     cursor: pointer;
     white-space: nowrap;
     color: var(--fg-muted);
@@ -775,9 +851,18 @@
       border-color var(--dur-fast) var(--ease-out);
   }
 
+  .tab + .tab,
+  .tab-pinned-group + .tab-bar > .tab:first-child {
+    border-inline-start: 1px solid var(--border);
+  }
+
+  .tab:not(.active) {
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+
   .tab.active {
     background: var(--bg);
-    border-color: var(--border);
+    box-shadow: none;
     color: var(--fg);
     font-weight: 500;
   }
@@ -785,10 +870,10 @@
   .tab.active::before {
     content: '';
     position: absolute;
-    inset-inline: 10px;
+    inset-inline: 0;
     top: 0;
     height: 2px;
-    border-radius: 0 0 2px 2px;
+    border-radius: 0;
     background: var(--accent);
     pointer-events: none;
   }
@@ -2948,7 +3033,6 @@
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 .mivark-rich-editor {
@@ -3098,6 +3182,7 @@ html[data-theme-scheme='light']
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -3113,6 +3198,8 @@ html[data-theme-scheme='light']
     inset-inline-end: calc(100% + var(--list-marker-gap));
     block-size: 1lh;
     inline-size: max-content;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   > .label-wrapper:empty {
@@ -3141,6 +3228,8 @@ html[data-theme-scheme='light']
   border-radius: 3px;
   background: var(--bg);
   opacity: 1;
+  -webkit-user-select: none;
+  user-select: none;
 
   &:checked {
     border-color: var(--accent);
@@ -3158,12 +3247,12 @@ html[data-theme-scheme='light']
   }
 }
 
-.list-item.mivark-list-marker-selected::before {
-  background: var(--cm-selection);
-}
-
-.list-item.mivark-list-marker-selected > .label-wrapper {
-  background: var(--cm-selection);
+:is(
+  .reader .task-list-item input[type='checkbox'],
+  .mivark-rich-editor .list-item > .label-wrapper,
+  .mivark-rich-editor .list-item > .label-wrapper input[type='checkbox']
+)::selection {
+  background: transparent;
 }
 
 .mivark-rich-editor .milkdown .milkdown-code-block {

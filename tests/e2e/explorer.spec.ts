@@ -437,3 +437,117 @@ test('pinned tabs stay stationary while wheel scrolling moves only the regular t
   await previous.click();
   await expect(tab(names.at(-2)!)).toHaveAttribute('aria-selected', 'true');
 });
+
+test('tabs are full-height square-cornered without extra dividers and vertical scrollbars are thin', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/alpha.md': {
+        kind: 'markdown',
+        text: Array.from({ length: 80 }, (_, index) => `- Item ${index + 1}`).join('\n') + '\n',
+      },
+      '/proj/beta.md': { kind: 'markdown', text: '# Beta\n' },
+      '/proj/gamma.md': { kind: 'markdown', text: '# Gamma\n' },
+    },
+  });
+  await page.goto('/');
+  await expect(page.locator('.welcome-scroll')).toBeVisible();
+  expect(
+    await page.locator('.welcome-scroll').evaluate((el) => getComputedStyle(el).scrollbarWidth),
+  ).toBe('thin');
+
+  await page.getByRole('button', { name: /打开文件夹/ }).click();
+  await expect(page.getByTestId('explorer')).toBeVisible();
+
+  const file = (name: string) => page.getByRole('treeitem', { name, exact: true });
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  await file('alpha.md').click();
+  await tab('alpha.md').dblclick();
+  await file('beta.md').click();
+  await tab('beta.md').dblclick();
+  await file('gamma.md').click();
+
+  await tab('alpha.md').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '固定', exact: true }).click();
+  await tab('alpha.md').click();
+
+  const metrics = await page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>('.tab-row')!;
+    const nav = document.querySelector<HTMLElement>('.tab-navigation')!;
+    const pinnedGroup = document.querySelector<HTMLElement>('[data-testid="tab-pinned-group"]')!;
+    const bar = document.querySelector<HTMLElement>('[data-testid="tab-bar"]')!;
+    const tabs = Array.from(document.querySelectorAll<HTMLElement>('.tab'));
+    const barRect = bar.getBoundingClientRect();
+    const rowStyle = getComputedStyle(row);
+    const rowRect = row.getBoundingClientRect();
+    return {
+      rowBorderBottom: rowStyle.borderBottomWidth,
+      rowBoxShadow: rowStyle.boxShadow,
+      rowBottom: rowRect.bottom,
+      navBorderRight: getComputedStyle(nav).borderRightWidth,
+      pinnedBorderRight: getComputedStyle(pinnedGroup).borderRightWidth,
+      barHeight: barRect.height,
+      barScrollbarWidth: getComputedStyle(bar).scrollbarWidth,
+      explorerScrollbarWidth: getComputedStyle(document.querySelector('.explorer-body')!)
+        .scrollbarWidth,
+      readerScrollbarWidth: getComputedStyle(document.querySelector('.reader-scroll')!)
+        .scrollbarWidth,
+      tabs: tabs.map((t, index) => {
+        const s = getComputedStyle(t);
+        const r = t.getBoundingClientRect();
+        const prevR = index > 0 ? tabs[index - 1]!.getBoundingClientRect() : null;
+        return {
+          active: t.classList.contains('active'),
+          boxShadow: s.boxShadow,
+          bottom: r.bottom,
+          borderRadius: s.borderRadius,
+          borderTop: s.borderTopWidth,
+          borderBottom: s.borderBottomWidth,
+          borderLeft: s.borderLeftWidth,
+          borderRight: s.borderRightWidth,
+          height: r.height,
+          gapFromPrev: prevR ? r.left - prevR.right : 0,
+        };
+      }),
+    };
+  });
+
+  expect(metrics.rowBorderBottom).toBe('0px');
+  expect(metrics.rowBoxShadow).not.toBe('none');
+  expect(metrics.navBorderRight).toBe('0px');
+  expect(metrics.pinnedBorderRight).toBe('0px');
+  expect(metrics.barScrollbarWidth).toBe('none');
+  expect(metrics.explorerScrollbarWidth).toBe('thin');
+  expect(metrics.readerScrollbarWidth).toBe('thin');
+  expect(metrics.tabs.length).toBe(3);
+  for (const [index, t] of metrics.tabs.entries()) {
+    expect(t.borderRadius).toBe('0px');
+    expect(t.borderTop).toBe('0px');
+    expect(t.borderBottom).toBe('0px');
+    expect(t.borderRight).toBe('0px');
+    expect(t.borderLeft).toBe(index === 0 ? '0px' : '1px');
+    expect(Math.abs(t.height - metrics.barHeight)).toBeLessThan(0.5);
+    expect(Math.abs(t.bottom - metrics.rowBottom)).toBeLessThan(0.5);
+    if (t.active) {
+      expect(t.boxShadow).toBe('none');
+    } else {
+      expect(t.boxShadow).not.toBe('none');
+    }
+    if (index > 0) expect(Math.abs(t.gapFromPrev)).toBeLessThan(0.5);
+  }
+
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(page.locator('.ProseMirror')).toBeVisible();
+  expect(
+    await page
+      .locator('.rich-editor-wrap > div:not([class])')
+      .evaluate((el) => getComputedStyle(el).scrollbarWidth),
+  ).toBe('thin');
+
+  await page.getByTestId('mode-source').click();
+  await expect(page.locator('.cm-scroller')).toBeVisible();
+  expect(
+    await page.locator('.cm-scroller').evaluate((el) => getComputedStyle(el).scrollbarWidth),
+  ).toBe('thin');
+});

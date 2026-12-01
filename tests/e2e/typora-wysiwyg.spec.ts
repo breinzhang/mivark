@@ -215,7 +215,7 @@ test('reader and rich editor use the same table widths and list markers', async 
   expect(await docState(page)).toBe(markdown);
 });
 
-test('dragging from the right marks the first list item without moving the page', async ({
+test('dragging from the right keeps list markers unselected without moving the page', async ({
   page,
 }) => {
   await page.goto('/');
@@ -256,7 +256,7 @@ test('dragging from the right marks the first list item without moving the page'
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toContain('Second item');
   await page.mouse.up();
   await expect(toolbar).toBeVisible();
-  await expect(items.first().locator('.list-item')).toHaveClass(/mivark-list-marker-selected/);
+  await expect(items.first().locator('.list-item')).not.toHaveClass(/mivark-list-marker-selected/);
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(offset);
   const bold = toolbar.getByRole('button', { name: '加粗' });
   const ink = await bold.evaluate((element) => getComputedStyle(element).color);
@@ -436,6 +436,139 @@ test('dragging along the left gutter selects all WYSIWYG list items', async ({ p
   const checkbox = editor.getByRole('checkbox', { name: 'First', exact: true });
   await checkbox.check();
   await expect.poll(() => docState(page)).toMatch(/^[*+-] \[x\] First$/m);
+});
+
+test('double-clicking and vertically dragging bullet, ordered, and task items never select markers', async ({
+  page,
+}) => {
+  const markdown = [
+    '- Alpha bullet',
+    '- Beta bullet',
+    '- Gamma bullet',
+    '',
+    '1. First ordered',
+    '2. Second ordered',
+    '3. Third ordered',
+    '',
+    '- [ ] Pending task',
+    '- [x] Completed task',
+    '- [ ] Final task',
+    '',
+    'End',
+    '',
+  ].join('\n');
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate((text) => {
+    const { openText } = (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark;
+    openText('list-select.md', text);
+  }, markdown);
+
+  const checkContainer = async (root: import('@playwright/test').Locator, isRich: boolean) => {
+    const lists = root.locator('ul, ol');
+    await expect(lists).toHaveCount(3);
+
+    const markerStyles = await root.evaluate((el) => {
+      const bullet = el.querySelector('ul li:not(.task-list-item)');
+      const ordered = el.querySelector('ol li:not(.task-list-item)');
+      const labelWrapper = el.querySelector('.list-item > .label-wrapper');
+      const checkbox = el.querySelector('input[type="checkbox"]');
+      return {
+        bulletUserSelect: bullet ? getComputedStyle(bullet, '::before').userSelect : null,
+        orderedUserSelect: ordered ? getComputedStyle(ordered, '::before').userSelect : null,
+        labelWrapperUserSelect: labelWrapper ? getComputedStyle(labelWrapper).userSelect : null,
+        labelWrapperSelectionBg: labelWrapper
+          ? getComputedStyle(labelWrapper, '::selection').backgroundColor
+          : null,
+        checkboxUserSelect: checkbox ? getComputedStyle(checkbox).userSelect : null,
+        checkboxSelectionBg: checkbox
+          ? getComputedStyle(checkbox, '::selection').backgroundColor
+          : null,
+      };
+    });
+    expect(markerStyles.bulletUserSelect).toBe('none');
+    expect(markerStyles.orderedUserSelect).toBe('none');
+    expect(markerStyles.checkboxUserSelect).toBe('none');
+    expect(markerStyles.checkboxSelectionBg).toBe('rgba(0, 0, 0, 0)');
+    if (isRich) {
+      expect(markerStyles.labelWrapperUserSelect).toBe('none');
+      expect(markerStyles.labelWrapperSelectionBg).toBe('rgba(0, 0, 0, 0)');
+    }
+
+    const clearRichToolbar = async () => {
+      if (!isRich) return;
+      await root.getByText('End', { exact: true }).click();
+      await expect(page.locator('.milkdown-toolbar')).toBeHidden();
+    };
+
+    const targets = [
+      { item: lists.nth(0).locator('li').first(), word: 'Alpha', x: 8 },
+      { item: lists.nth(1).locator('li').first(), word: 'First', x: 8 },
+      { item: lists.nth(2).locator('li').first(), word: 'Pending', x: 8 },
+    ];
+    for (const { item, word, x } of targets) {
+      await clearRichToolbar();
+      const textNode = isRich ? item.locator('p').first() : item;
+      await textNode.dblclick({ position: { x, y: 8 } });
+      await expect
+        .poll(() => page.evaluate(() => getSelection()?.toString().trim() ?? ''))
+        .toBe(word);
+      expect(
+        await page.evaluate(
+          () => Array.from(document.querySelectorAll('.mivark-list-marker-selected')).length,
+        ),
+      ).toBe(0);
+    }
+
+    const dragExpected = [
+      { list: lists.nth(0), text: 'Alpha bullet Beta bullet Gamma bullet', forbidden: /^[•\d]/ },
+      {
+        list: lists.nth(1),
+        text: 'First ordered Second ordered Third ordered',
+        forbidden: /^\d+\./,
+      },
+      {
+        list: lists.nth(2),
+        text: 'Pending task Completed task Final task',
+        forbidden: /^\[[ x]\]/,
+      },
+    ];
+    for (const { list, text, forbidden } of dragExpected) {
+      await clearRichToolbar();
+      const rows = isRich ? list.locator('p') : list.locator('li');
+      const firstP = (await rows.first().boundingBox())!;
+      const lastP = (await rows.last().boundingBox())!;
+      await page.mouse.move(firstP.x + 2, firstP.y + firstP.height / 2);
+      await page.mouse.down();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+      await page.mouse.move(lastP.x + lastP.width - 2, lastP.y + lastP.height / 2, { steps: 10 });
+      await page.mouse.up();
+      await expect
+        .poll(() =>
+          page.evaluate(() => getSelection()?.toString().trim().replace(/\s+/g, ' ') ?? ''),
+        )
+        .toBe(text);
+      const raw = await page.evaluate(() => getSelection()?.toString() ?? '');
+      expect(raw).not.toMatch(forbidden);
+      expect(
+        await page.evaluate(
+          () => Array.from(document.querySelectorAll('.mivark-list-marker-selected')).length,
+        ),
+      ).toBe(0);
+    }
+  };
+
+  await checkContainer(page.locator('.ProseMirror'), true);
+
+  await page.getByTestId('mode-read').click();
+  await checkContainer(page.locator('.reader'), false);
+
+  await page.getByTestId('mode-wysiwyg').click();
+  const checkbox = page.locator('.ProseMirror').getByRole('checkbox', { name: 'Pending task' });
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
 });
 
 test('bullet, ordered and task markers share the same alignment as the font scales', async ({

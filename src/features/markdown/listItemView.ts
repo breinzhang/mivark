@@ -46,10 +46,9 @@ function rightGutterAnchor(view: EditorView, event: PointerEvent): number | null
   return event.clientX >= caret.right + 8 ? hit.pos : null;
 }
 
-export function listMarkerSelectionPlugin(): Plugin {
+export function listGutterSelectionPlugin(): Plugin {
   return new Plugin({
     view(view) {
-      let selected = new Set<Element>();
       let gutterDrag: { pointer: number; anchor: number; doc: EditorState['doc'] } | null = null;
       // A click in a list paragraph's trailing whitespace can place a caret
       // without starting a native drag. Anchor that gesture at the same caret
@@ -83,33 +82,7 @@ export function listMarkerSelectionPlugin(): Plugin {
       view.dom.addEventListener('pointerdown', startDrag);
       view.dom.addEventListener('pointermove', moveDrag);
       view.dom.addEventListener('lostpointercapture', endDrag);
-      const paint = () => {
-        const { doc, selection } = view.state;
-        const markers = new Set<Element>();
-        if (selection instanceof TextSelection && !selection.empty) {
-          const { from, to } = selection;
-          doc.nodesBetween(from, to, (node, pos) => {
-            if (node.type.name !== 'list_item' || !node.firstChild) return;
-            const firstBlockEnd = pos + 1 + node.firstChild.nodeSize;
-            if (from >= firstBlockEnd || (from > pos + 2 && to < firstBlockEnd)) return;
-            const container = view.nodeDOM(pos);
-            if (container instanceof HTMLElement && container.firstElementChild)
-              markers.add(container.firstElementChild);
-          });
-        }
-        for (const item of selected) {
-          if (!markers.has(item)) item.classList.remove('mivark-list-marker-selected');
-        }
-        for (const item of markers) {
-          if (!selected.has(item)) item.classList.add('mivark-list-marker-selected');
-        }
-        selected = markers;
-      };
       return {
-        update(next, previous) {
-          if (previous.doc !== next.state.doc || !previous.selection.eq(next.state.selection))
-            paint();
-        },
         destroy() {
           view.dom.removeEventListener('pointerdown', startDrag);
           view.dom.removeEventListener('pointermove', moveDrag);
