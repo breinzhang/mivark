@@ -101,7 +101,7 @@ test('settings apply each palette immediately and sync it across windows and rel
   await installMockIpc(secondWindow, { files: {} });
   await secondWindow.goto('/');
   const dialog = await openSettings(page);
-  await expect(dialog.getByRole('radio')).toHaveCount(6);
+  await expect(dialog.getByRole('radio')).toHaveCount(9);
   const variants = [
     ['Mivark 浅色', 'light', 'light', 'rgb(255, 255, 255)'],
     ['Mivark 深色', 'dark', 'dark', 'rgb(30, 30, 32)'],
@@ -109,6 +109,9 @@ test('settings apply each palette immediately and sync it across windows and rel
     ['Catppuccin Frappé', 'catppuccin-frappe', 'dark', 'rgb(48, 52, 70)'],
     ['Catppuccin Macchiato', 'catppuccin-macchiato', 'dark', 'rgb(36, 39, 58)'],
     ['Catppuccin Mocha', 'catppuccin-mocha', 'dark', 'rgb(30, 30, 46)'],
+    ['Solarized Light', 'solarized-light', 'light', 'rgb(253, 246, 227)'],
+    ['Nord', 'nord', 'dark', 'rgb(46, 52, 64)'],
+    ['Dracula', 'dracula', 'dark', 'rgb(40, 42, 54)'],
   ] as const;
   for (const [name, id, scheme, background] of variants) {
     const radio = dialog.getByRole('radio', { name });
@@ -122,13 +125,13 @@ test('settings apply each palette immediately and sync it across windows and rel
       background,
     );
   }
-  await expect(secondWindow.locator('html')).toHaveAttribute('data-theme', 'catppuccin-mocha');
+  await expect(secondWindow.locator('html')).toHaveAttribute('data-theme', 'dracula');
 
-  await dialog.getByRole('radio', { name: 'Catppuccin Mocha' }).press('ArrowLeft');
-  await expect(dialog.getByRole('radio', { name: 'Catppuccin Macchiato' })).toBeChecked();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'catppuccin-macchiato');
+  await dialog.getByRole('radio', { name: 'Dracula' }).press('ArrowLeft');
+  await expect(dialog.getByRole('radio', { name: 'Nord' })).toBeChecked();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
   await page.reload();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'catppuccin-macchiato');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
   await expect(page.getByTestId('theme-toggle')).toHaveAccessibleName('切换为浅色模式');
   await page.getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
@@ -225,6 +228,9 @@ test('open Mermaid diagrams and rich code highlighting refresh to the latest the
   await dialog.getByRole('radio', { name: 'Catppuccin Mocha' }).check();
   await expect(richNode).toHaveCSS('stroke', 'rgb(203, 166, 247)');
   await expect(keyword).toHaveCSS('color', 'rgb(203, 166, 247)');
+  await dialog.getByRole('radio', { name: 'Dracula' }).check();
+  await expect(richNode).toHaveCSS('stroke', 'rgb(189, 147, 249)');
+  await expect(keyword).toHaveCSS('color', 'rgb(255, 121, 198)');
   await dialog.getByRole('radio', { name: 'Mivark 浅色' }).check();
   await expect(richNode).toHaveCSS('stroke', originalStroke);
   await expect(keyword).toHaveCSS('color', originalKeywordColor);
@@ -236,6 +242,6 @@ test('open Mermaid diagrams and rich code highlighting refresh to the latest the
   const readerNode = page.getByTestId('mermaid-diagram').locator('svg .node rect').first();
   await expect(readerNode).toBeVisible();
   dialog = await openSettings(page);
-  await dialog.getByRole('radio', { name: 'Catppuccin Macchiato' }).check();
-  await expect(readerNode).toHaveCSS('stroke', 'rgb(198, 160, 246)');
+  await dialog.getByRole('radio', { name: 'Solarized Light' }).check();
+  await expect(readerNode).toHaveCSS('stroke', 'rgb(27, 99, 161)');
 });

@@ -71,7 +71,7 @@ export const mivarkHighlightStyle = HighlightStyle.define(
 
 export const richCodeHighlighting = [
   // CodeMirror's fallback highlighter is skipped when another is installed.
-  // Keep its original styles alongside classes colored by the Catppuccin CSS.
+  // Keep its original styles alongside classes colored by the additional theme palettes.
   syntaxHighlighting(defaultHighlightStyle),
   syntaxHighlighting(
     HighlightStyle.define(

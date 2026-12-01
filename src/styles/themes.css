@@ -1,6 +1,6 @@
-/* Catppuccin palette: https://github.com/catppuccin/palette */
+/* Theme palette sources and licenses are listed in public/THIRD_PARTY_NOTICES.txt. */
 @layer tokens {
-  :where(html, .theme-swatch)[data-theme^='catppuccin-'] {
+  :where(html[data-theme], .theme-swatch):not([data-theme='light'], [data-theme='dark']) {
     --bg-hover: color-mix(in oklab, var(--fg) 8%, transparent);
     --bg-active: color-mix(in oklab, var(--accent) 14%, transparent);
     --accent-hover: color-mix(in oklab, var(--accent) 82%, var(--fg));
@@ -101,8 +101,67 @@
     --syntax-property: #94e2d5;
   }
 
+  :where(html, .theme-swatch)[data-theme='solarized-light'] {
+    --bg: #fdf6e3;
+    --bg-chrome: #eee8d5;
+    --bg-elevated: var(--bg);
+    --bg-subtle: var(--bg-chrome);
+    --fg: #4d6369;
+    --fg-secondary: #43585e;
+    --fg-muted: #52676d;
+    --border: #d3cbb5;
+    --border-strong: #71817e;
+    /* Deeper accents keep the Solarized hues readable on cream. */
+    --accent: #1b63a1;
+    --danger: #a52824;
+    --warn-fg: #735300;
+    --syntax-string: #526600;
+    --syntax-number: #a33e0a;
+    --syntax-type: #3258a2;
+    --syntax-property: #276f66;
+  }
+
+  :where(html, .theme-swatch)[data-theme='nord'] {
+    --bg: #2e3440;
+    --bg-chrome: #292e39;
+    --bg-elevated: #3b4252;
+    --bg-subtle: var(--bg-elevated);
+    --fg: #eceff4;
+    --fg-secondary: #e5e9f0;
+    --fg-muted: #afb9cc;
+    --border: #4c566a;
+    --border-strong: #929eb2;
+    --accent: #88c0d0;
+    --danger: #ec9fa6;
+    --warn-fg: #ebcb8b;
+    --syntax-string: #a3be8c;
+    --syntax-number: #d2aad0;
+    --syntax-type: #9cb8d5;
+    --syntax-property: #8fbcbb;
+  }
+
+  :where(html, .theme-swatch)[data-theme='dracula'] {
+    --bg: #282a36;
+    --bg-chrome: #21222c;
+    --bg-elevated: #343746;
+    --bg-subtle: #383b4b;
+    --fg: #f8f8f2;
+    --fg-secondary: #e2e0ed;
+    --fg-muted: #b3bad5;
+    --border: #44475a;
+    --border-strong: #868fac;
+    --accent: #bd93f9;
+    --danger: #ff858b;
+    --warn-fg: #f1fa8c;
+    --syntax-keyword: #ff79c6;
+    --syntax-string: #f1fa8c;
+    --syntax-number: #bd93f9;
+    --syntax-type: #8be9fd;
+    --syntax-property: #50fa7b;
+  }
+
   @media (prefers-contrast: more) {
-    html[data-theme^='catppuccin-'] {
+    html:where([data-theme]):not([data-theme='light'], [data-theme='dark']) {
       --fg-muted: var(--fg);
       --border: var(--border-strong);
       --border-strong: var(--fg-secondary);
@@ -112,7 +171,7 @@
 }
 
 /* The rich editor's nested CodeMirror keeps its upstream colors in Mivark themes. */
-html[data-theme^='catppuccin-'] .milkdown-code-block {
+html:where([data-theme]):not([data-theme='light'], [data-theme='dark']) .milkdown-code-block {
   & .mivark-syntax-heading {
     color: var(--syntax-heading);
   }

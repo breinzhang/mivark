@@ -26,7 +26,7 @@
   - Markdown opens in **Reader**. Switch to **Rich (WYSIWYG)**, **Source**, or **Split** to edit the same document.
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, the round-trip guard blocks rich editing so your original bytes are preserved.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
-  - Switch themes live in Settings. Choose Mivark Light or Dark, or Catppuccin Latte, Frappé, Macchiato, or Mocha.
+  - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
   - **Safe saving**: manual save by default (optional auto-save in Settings), disk modification conflict detection before writing, and atomic file replacement.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.

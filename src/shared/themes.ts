@@ -5,6 +5,9 @@ export const themes = [
   { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', scheme: 'dark' },
   { id: 'catppuccin-macchiato', name: 'Catppuccin Macchiato', scheme: 'dark' },
   { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', scheme: 'dark' },
+  { id: 'solarized-light', name: 'Solarized Light', scheme: 'light' },
+  { id: 'nord', name: 'Nord', scheme: 'dark' },
+  { id: 'dracula', name: 'Dracula', scheme: 'dark' },
 ] as const;
 
 type Theme = (typeof themes)[number];
