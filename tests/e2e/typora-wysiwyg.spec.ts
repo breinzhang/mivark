@@ -33,6 +33,7 @@ test.beforeEach(async ({ page }) => {
 
 const openDoc = async (page: import('@playwright/test').Page, name = '/docs/diagrams.md') => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate((p) => {
     void (
       window as unknown as { __mivark: { openPaths: (x: string[]) => void } }
@@ -44,6 +45,7 @@ const openDoc = async (page: import('@playwright/test').Page, name = '/docs/diag
 
 const openEmptyDoc = async (page: import('@playwright/test').Page) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openText: (n: string, t: string) => string } }
@@ -177,6 +179,7 @@ test('reader and rich editor use the same table widths and list markers', async 
     '',
   ].join('\n');
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate((text) => {
     (
       window as unknown as { __mivark: { openText(name: string, text: string): string } }
@@ -927,6 +930,7 @@ test('read mode renders multiple mermaid diagrams independently (H02)', async ({
     '',
   ].join('\n');
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate((t) => {
     void (
       window as unknown as { __mivark: { openText: (n: string, t: string) => string } }
@@ -955,4 +959,343 @@ test('read mode renders multiple mermaid diagrams independently (H02)', async ({
   await expect(page.getByTestId('mermaid-diagram')).toHaveCount(1, { timeout: 25000 });
   await expect(page.getByTestId('mermaid-error')).toHaveCount(1);
   await expect(page.getByTestId('mermaid-loading')).toHaveCount(0);
+});
+
+test('reader lists use explicit counters, keep start offsets, and align markers with text', async ({
+  page,
+}) => {
+  const markdown = [
+    '- Unordered A',
+    '- Unordered B',
+    '  - Nested bullet',
+    '',
+    '12. Ordered twelve',
+    '13. Ordered thirteen',
+    '    1. Nested one',
+    '    2. Nested two',
+    '',
+    'Between lists.',
+    '',
+    '999. Large start',
+    '1000. Thousand',
+    '',
+    '- [ ] Task open',
+    '- [x] Task done',
+    '',
+  ].join('\n');
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate((text) => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('reader-lists.md', text);
+  }, markdown);
+  await page.getByTestId('mode-read').click();
+  const reader = page.locator('.reader');
+  await expect(reader.locator('ul').first()).toBeVisible();
+
+  for (const fontSize of [16, 32]) {
+    await page.evaluate((nextSize) => {
+      (
+        window as unknown as { __mivark: { setPref(prefs: { fontSize: number }): void } }
+      ).__mivark.setPref({ fontSize: nextSize });
+    }, fontSize);
+    const metrics = await reader.evaluate((root) => {
+      const lists = Array.from(root.querySelectorAll('ul, ol'));
+      const listStyles = lists.map((list) => ({
+        listStyleType: getComputedStyle(list).listStyleType,
+        role: list.getAttribute('role'),
+      }));
+      const item = (text: string) =>
+        Array.from(root.querySelectorAll('li')).find((li) => li.textContent?.includes(text))!;
+      const ordered12 = item('Ordered twelve');
+      const ordered999 = item('Large start');
+      const bullet = item('Unordered A');
+      const task = item('Task open');
+      return {
+        listStyles,
+        bulletContent: getComputedStyle(bullet, '::before').content,
+        bulletFontSize: getComputedStyle(bullet, '::before').fontSize,
+        bulletBodyFontSize: getComputedStyle(bullet).fontSize,
+        taskBeforeContent: getComputedStyle(task, '::before').content,
+        ordered12Start: ordered12.closest('ol')?.style.getPropertyValue('--list-start'),
+        ordered999Start: ordered999.closest('ol')?.style.getPropertyValue('--list-start'),
+      };
+    });
+    for (const ls of metrics.listStyles) {
+      expect(ls.listStyleType).toBe('none');
+      expect(ls.role).toBe('list');
+    }
+    expect(metrics.bulletContent).toBe('"•"');
+    expect(metrics.bulletFontSize).toBe(metrics.bulletBodyFontSize);
+    expect(metrics.taskBeforeContent).toBe('none');
+    expect(metrics.ordered12Start).toBe('11');
+    expect(metrics.ordered999Start).toBe('998');
+  }
+});
+
+test('selection toolbar supports underline and blockquote without dividers, keeping math working', async ({
+  page,
+}) => {
+  const initial = 'Alpha word here.\n\nMath $a^2 + b^2$ stays.\n';
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate((text) => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('toolbar.md', text);
+  }, initial);
+  const editor = page.locator('.ProseMirror');
+  await expect(editor).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(800);
+
+  const word = editor.getByText('Alpha word here.', { exact: true });
+  await word.dblclick({ position: { x: 20, y: 10 } });
+  const toolbar = page.locator('.milkdown-toolbar');
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar.locator('.divider')).toHaveCount(0);
+  await expect(toolbar.getByRole('button', { name: '行内公式' })).toHaveCount(0);
+
+  const buttons = toolbar.locator('> button');
+  await expect(buttons).toHaveCount(7);
+  await expect(buttons.nth(3)).toHaveAccessibleName('下划线');
+  await expect(buttons.nth(5)).toHaveAccessibleName('引用');
+
+  await toolbar.getByRole('button', { name: '下划线' }).click();
+  await expect(editor.locator('u')).toHaveText('Alpha');
+  await expect.poll(() => docState(page)).toContain('<u>Alpha</u>');
+
+  await page.getByTestId('mode-read').click();
+  await expect(page.locator('.reader u')).toHaveText('Alpha');
+  await page.getByTestId('mode-source').click();
+  await expect(page.locator('.cm-content')).toContainText('<u>Alpha</u>');
+
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(editor.locator('u')).toHaveText('Alpha');
+  await editor.locator('u').click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor.locator('u')).toHaveCount(0);
+
+  // Collapse the restored undo selection before re-opening the toolbar.
+  await editor
+    .getByText('Alpha word here.', { exact: true })
+    .click({ position: { x: 280, y: 10 } });
+  await expect(toolbar).toBeHidden();
+
+  // Blockquote toggle (wrap, view round-trip, lift, undo) and existing inline math preservation.
+  await editor
+    .getByText('Alpha word here.', { exact: true })
+    .dblclick({ position: { x: 20, y: 10 } });
+  await expect(toolbar).toBeVisible({ timeout: 3000 });
+  await toolbar.getByRole('button', { name: '引用' }).click();
+  await expect(editor.locator('blockquote')).toContainText('Alpha word here.', { timeout: 3000 });
+  await expect.poll(() => docState(page)).toContain('> Alpha word here.');
+  await page.getByTestId('mode-read').click();
+  await expect(page.locator('.reader blockquote')).toContainText('Alpha word here.');
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(editor.locator('blockquote')).toContainText('Alpha word here.');
+  await editor.locator('blockquote').click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor.locator('blockquote')).toHaveCount(0);
+  await expect(toolbar).toBeVisible();
+  await toolbar.getByRole('button', { name: '引用' }).click();
+  await expect(editor.locator('blockquote')).toContainText('Alpha word here.');
+  await toolbar.getByRole('button', { name: '引用' }).click();
+  await expect(editor.locator('blockquote')).toHaveCount(0);
+  await expect(editor.locator('.katex')).toBeVisible();
+  await expect.poll(() => docState(page)).toContain('$a^2 + b^2$');
+
+  // Reopening markdown with safe <u> and untrusted <u onclick> keeps raw HTML inert.
+  await page.evaluate(() => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('underline-safety.md', '<u>Saved</u> and <u onclick="alert(1)">raw</u>\n');
+  });
+  await expect(editor.locator('u')).toHaveText('Saved');
+  await expect(editor.locator('span[data-type="html"]')).toHaveCount(2);
+  await page.getByTestId('mode-read').click();
+  await expect(page.locator('.reader u')).toHaveText('Saved');
+  expect(await page.locator('.reader [onclick]').count()).toBe(0);
+});
+
+test('link hover tooltip matches selection toolbar styling and supports edit and remove', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(() => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('links.md', 'Visit [Example](https://example.com) now.\n');
+  });
+  const editor = page.locator('.ProseMirror');
+  const link = editor.locator('a', { hasText: 'Example' });
+  await expect(link).toBeVisible({ timeout: 15000 });
+  await editor.locator('p').click({ position: { x: 4, y: 10 } });
+  await link.hover();
+
+  const preview = page.locator('.milkdown-link-preview .link-preview');
+  await expect(preview).toBeVisible();
+  const editButton = preview.getByRole('button', { name: '编辑链接' });
+  const removeButton = preview.getByRole('button', { name: '移除链接' });
+  await expect(editButton).toBeVisible();
+  await expect(removeButton).toBeVisible();
+
+  const previewStyle = await preview.evaluate((node) => {
+    const { backgroundColor, borderRadius, boxShadow } = getComputedStyle(node);
+    return { backgroundColor, borderRadius, boxShadow };
+  });
+  const elevated = await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.style.backgroundColor = 'var(--bg-elevated)';
+    document.body.appendChild(probe);
+    const bg = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return bg;
+  });
+  expect(previewStyle.backgroundColor).toBe(elevated);
+  expect(previewStyle.borderRadius).toBe('8px');
+  expect(previewStyle.boxShadow).not.toBe('none');
+
+  const iconColor = await editButton.locator('svg').evaluate((svg) => getComputedStyle(svg).color);
+  const borderColor = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue('--border').trim(),
+  );
+  expect(iconColor).not.toBe(borderColor);
+
+  await editButton.click();
+  const input = page.locator('.milkdown-link-edit .input-area');
+  await expect(input).toBeVisible();
+  await input.fill('https://mivark.example.org');
+  await page.locator('.milkdown-link-edit').getByRole('button', { name: '确认链接' }).click();
+  await expect.poll(() => docState(page)).toContain('https://mivark.example.org');
+
+  await link.hover();
+  await expect(preview).toBeVisible();
+  await removeButton.click();
+  await expect(editor.locator('a')).toHaveCount(0);
+});
+
+test('slash menu supports /h4 and /h5 headings', async ({ page }) => {
+  await openEmptyDoc(page);
+  const editor = page.locator('.ProseMirror');
+  const menu = page.locator('.mivark-slash-menu');
+  await editor.click();
+  await page.keyboard.insertText('/h4');
+  await expect(menu.getByText('标题 4', { exact: true })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Heading four');
+  await expect(editor.getByRole('heading', { level: 4 })).toHaveText('Heading four');
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('/h5');
+  await expect(menu.getByText('标题 5', { exact: true })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Heading five');
+  await expect(editor.getByRole('heading', { level: 5 })).toHaveText('Heading five');
+
+  await expect.poll(() => docState(page)).toContain('#### Heading four');
+  await expect.poll(() => docState(page)).toContain('##### Heading five');
+});
+
+test('empty lines entered in WYSIWYG render blank in Reader while keeping inline and code <br /> intact', async ({
+  page,
+}) => {
+  const doc = [
+    'First paragraph.',
+    '',
+    'Second paragraph.',
+    '',
+    'Inline <br /> stays literal.',
+    '',
+    '```html',
+    '<br />',
+    '```',
+    '',
+  ].join('\n');
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate((text) => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('empty-lines.md', text);
+  }, doc);
+  const editor = page.locator('.ProseMirror');
+  await expect(editor).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(800);
+
+  await editor.getByText('First paragraph.', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.getByText('Second paragraph.', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => docState(page)).toContain('<br />');
+
+  await page.getByTestId('mode-read').click();
+  const reader = page.locator('.reader');
+  await expect(reader).toBeVisible();
+  await expect(reader.locator('.mivark-empty-paragraph').first()).toBeVisible();
+  await expect(reader.locator('pre code')).toContainText('<br />');
+  await expect(reader.getByText('Inline <br /> stays literal.')).toBeVisible();
+  // No standalone <br /> text rendered inside regular paragraphs.
+  const paragraphTexts = await reader.locator('p').allTextContents();
+  expect(paragraphTexts.filter((t) => t.trim() === '<br />')).toEqual([]);
+
+  // Round-trip switching back to WYSIWYG and Reader preserves empty lines.
+  await page.getByTestId('mode-wysiwyg').click();
+  await page.getByTestId('mode-read').click();
+  await expect(reader.locator('.mivark-empty-paragraph').first()).toBeVisible();
+});
+
+test('strikethrough uses muted foreground and decoration color across themes', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(() => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText(
+      'strike.md',
+      'Plain ~~muted strike~~, **~~bold strike~~**, [~~link strike~~](https://example.com).\n',
+    );
+  });
+  const editor = page.locator('.ProseMirror');
+  await expect(editor.locator('del').first()).toBeVisible({ timeout: 15000 });
+
+  for (const theme of [
+    'light',
+    'dark',
+    'catppuccin-latte',
+    'catppuccin-frappe',
+    'catppuccin-macchiato',
+    'catppuccin-mocha',
+    'solarized-light',
+    'nord',
+    'dracula',
+  ]) {
+    await page.evaluate((t) => {
+      (
+        window as unknown as { __mivark: { setPref(prefs: { theme: string }): void } }
+      ).__mivark.setPref({ theme: t });
+    }, theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const colors = await editor.evaluate((root) => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--fg-muted)';
+      root.appendChild(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      const items = Array.from(root.querySelectorAll('del')).map((del) => {
+        const s = getComputedStyle(del);
+        return { color: s.color, decorationColor: s.textDecorationColor };
+      });
+      return { expected, items };
+    });
+    expect(colors.items.length).toBe(3);
+    for (const item of colors.items) {
+      expect(item.color).toBe(colors.expected);
+      expect(item.decorationColor).toBe(colors.expected);
+    }
+  }
 });

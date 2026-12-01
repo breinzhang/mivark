@@ -374,3 +374,66 @@ test('keeps a preview on double click and preserves pinned tabs when closing oth
   await expect(tab('third.md')).toHaveCount(0);
   await expect(tab('second.md')).toBeVisible();
 });
+
+test('pinned tabs stay stationary while wheel scrolling moves only the regular tab strip', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 600 });
+  const names = [
+    'pin-one.md',
+    'pin-two.md',
+    ...Array.from({ length: 8 }, (_, index) => `Overflow regular tab ${index + 1}.md`),
+  ];
+  await installMockIpc(page, {
+    files: Object.fromEntries(
+      names.map((name) => [`/proj/${name}`, { kind: 'markdown', text: '# Tab\n' }]),
+    ),
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(
+    (paths) =>
+      (
+        window as unknown as { __mivark: { openPaths(paths: string[]): Promise<void> } }
+      ).__mivark.openPaths(paths),
+    names.map((name) => `/proj/${name}`),
+  );
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  for (const name of ['pin-one.md', 'pin-two.md']) {
+    await tab(name).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '固定', exact: true }).click();
+  }
+
+  const pinnedGroup = page.getByTestId('tab-pinned-group');
+  const bar = page.getByTestId('tab-bar');
+  await expect(pinnedGroup).toBeVisible();
+  const pinnedBefore = (await pinnedGroup.boundingBox())!;
+  const offset = () => bar.evaluate((el) => el.scrollLeft);
+  await bar.hover();
+  await page.mouse.wheel(0, 1200);
+  await expect.poll(offset).toBeGreaterThan(0);
+
+  // Wheel over pinned group must not scroll either pinned tabs or regular tabs.
+  const initialOffset = await offset();
+  await tab('pin-one.md').hover();
+  await page.mouse.wheel(0, -1200);
+  await page.mouse.wheel(0, 1200);
+  expect(await offset()).toBe(initialOffset);
+  expect((await pinnedGroup.boundingBox())!.x).toBe(pinnedBefore.x);
+
+  // Wheel over regular tabs scrolls only regular tabs; pinned tabs stay in place.
+  await bar.hover();
+  await page.mouse.wheel(0, -1500);
+  await expect.poll(offset).toBe(0);
+  expect((await pinnedGroup.boundingBox())!.x).toBe(pinnedBefore.x);
+  expect((await tab('pin-one.md').boundingBox())!.x).toBeGreaterThanOrEqual(pinnedBefore.x);
+
+  // Left/right navigation arrows still step through tabs and reveal the active regular tab.
+  const previous = page.getByRole('button', { name: '上一个标签页' });
+  const next = page.getByRole('button', { name: '下一个标签页' });
+  await tab(names.at(-1)!).click();
+  await expect.poll(offset).toBeGreaterThan(0);
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(tab(names.at(-2)!)).toHaveAttribute('aria-selected', 'true');
+});

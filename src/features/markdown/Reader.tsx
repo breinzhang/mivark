@@ -15,6 +15,7 @@ import { useAppStore } from '../../documents/store';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
+import { remarkEmptyLinePlaceholder, remarkUnderline } from './markdownPlugins';
 import { installRenderedSearch } from '../search/renderedSearch';
 
 /**
@@ -287,14 +288,25 @@ export default function Reader(props: {
           <table>{children}</table>
         </div>
       ),
-      ol: ({ node, start, children, ...props }) => {
+      ul: ({ className, children }) => (
+        <ul className={className} role="list">
+          {children}
+        </ul>
+      ),
+      ol: ({ node, start, className, children }) => {
         const items = node?.children.filter((child) => child.type === 'element').length ?? 1;
         const markerLength = String((start ?? 1) + items - 1).length + 1;
         return (
           <ol
-            {...props}
+            className={className}
+            role="list"
             start={start}
-            style={{ '--list-marker-chars': markerLength } as CSSProperties}
+            style={
+              {
+                '--list-marker-chars': markerLength,
+                '--list-start': (start ?? 1) - 1,
+              } as CSSProperties
+            }
           >
             {children}
           </ol>
@@ -319,7 +331,7 @@ export default function Reader(props: {
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={[remarkGfm, remarkUnderline, remarkEmptyLinePlaceholder]}
             components={components}
             urlTransform={(value, key, node) =>
               key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)

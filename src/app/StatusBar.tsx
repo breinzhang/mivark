@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
-import { getTheme, themes } from '../shared/themes';
 import { isMac } from '../shared/fileActions';
+import { ThemePicker } from './ThemePicker';
 
 const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', image: '图片', pdf: 'PDF' };
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -74,38 +74,11 @@ export function StatusBar(): React.ReactElement {
           {details}
         </span>
         <Clock />
-        <span className="icon-button status-theme-picker">
-          <svg
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 3a9 9 0 1 0 0 18h1.5a1.8 1.8 0 0 0 1.4-2.9 1.6 1.6 0 0 1 1.3-2.6H19a2 2 0 0 0 2-2v-1.2A9 9 0 0 0 12 3Z" />
-            <path d="M7 12h.01M9 7.7h.01m4.7-.6h.01m3.5 3h.01" strokeWidth="2.3" />
-          </svg>
-          <select
-            name="theme"
-            aria-label="切换主题"
-            title="切换主题"
-            value={theme}
-            onChange={(e) => {
-              const selected = getTheme(e.currentTarget.value);
-              if (selected) updatePrefs({ theme: selected.id });
-            }}
-          >
-            {themes.map(({ id, name }) => (
-              <option value={id} key={id}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </span>
+        <ThemePicker
+          variant="status"
+          value={theme}
+          onChange={(next) => updatePrefs({ theme: next })}
+        />
       </div>
     </footer>
   );

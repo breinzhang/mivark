@@ -17,6 +17,7 @@ const tabTitle = (doc: { file: { displayName: string } | null }) =>
 
 interface TabDrag {
   id: string;
+  pinned: boolean;
   handle: HTMLButtonElement;
   pointerId: number;
   startX: number;
@@ -28,10 +29,10 @@ interface TabDrag {
 
 type DropTarget = { id: string; edge: 'start' | 'end' };
 
-function getDropTarget(bar: HTMLElement, { id, x, y }: TabDrag): DropTarget | null {
-  const bounds = bar.getBoundingClientRect();
+function getDropTarget(list: HTMLElement, { id, x, y }: TabDrag): DropTarget | null {
+  const bounds = list.getBoundingClientRect();
   if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
-  const tabs = [...bar.querySelectorAll<HTMLElement>('[data-tab-id]')];
+  const tabs = [...list.querySelectorAll<HTMLElement>('[data-tab-id]')];
   const from = tabs.findIndex((tab) => tab.dataset.tabId === id);
   const to = tabs.findIndex((tab) => {
     const rect = tab.getBoundingClientRect();
@@ -68,6 +69,7 @@ export function TabBar(): React.ReactElement {
     anchor: HTMLElement;
   } | null>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const drag = useRef<TabDrag | null>(null);
   const suppressClick = useRef(false);
@@ -85,7 +87,8 @@ export function TabBar(): React.ReactElement {
 
   useEffect(() => {
     if (!draggingId) return;
-    const element = bar.current!;
+    const container = list.current!;
+    const regularBar = bar.current;
     let frame: number;
     let lastTime = performance.now();
     const scroll = (time: number) => {
@@ -95,28 +98,40 @@ export function TabBar(): React.ReactElement {
         endDrag();
         return;
       }
-      const bounds = element.getBoundingClientRect();
-      const edge = Math.min(32, bounds.width / 3);
-      if (edge && gesture.y >= bounds.top && gesture.y < bounds.bottom) {
-        const left = Math.max(0, bounds.left + edge - gesture.x);
-        const right = Math.max(0, gesture.x - bounds.right + edge);
-        const speed = Math.max(-1, Math.min(1, (right - left) / edge));
-        const previous = element.scrollLeft;
-        if (speed) element.scrollLeft += speed * Math.min(time - lastTime, 32) * 0.75;
-        if (element.scrollLeft !== previous) showDropTarget(getDropTarget(element, gesture));
+      if (!gesture.pinned && regularBar) {
+        const bounds = regularBar.getBoundingClientRect();
+        const edge = Math.min(32, bounds.width / 3);
+        if (edge && gesture.y >= bounds.top && gesture.y < bounds.bottom) {
+          const left = Math.max(0, bounds.left + edge - gesture.x);
+          const right = Math.max(0, gesture.x - bounds.right + edge);
+          const speed = Math.max(-1, Math.min(1, (right - left) / edge));
+          const previous = regularBar.scrollLeft;
+          if (speed) regularBar.scrollLeft += speed * Math.min(time - lastTime, 32) * 0.75;
+          if (regularBar.scrollLeft !== previous) showDropTarget(getDropTarget(container, gesture));
+        }
       }
       lastTime = time;
       frame = requestAnimationFrame(scroll);
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !drag.current?.started) return;
+      event.preventDefault();
+      endDrag();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
     frame = requestAnimationFrame(scroll);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      cancelAnimationFrame(frame);
+    };
   }, [draggingId]);
 
-  const tabs = [
-    ...docs.filter((doc) => doc.pinned),
+  const pinnedDocs = docs.filter((doc) => doc.pinned);
+  const regularTabs: Array<(typeof docs)[number] | null> = [
     ...(welcomeTabOpen ? [null] : []),
     ...docs.filter((doc) => !doc.pinned),
   ];
+  const tabs = [...pinnedDocs, ...regularTabs];
   const activeIndex = tabs.findIndex((doc) => (doc?.id ?? null) === activeId);
 
   useLayoutEffect(() => {
@@ -131,8 +146,7 @@ export function TabBar(): React.ReactElement {
 
   useEffect(() => {
     const element = bar.current;
-    const surface = strip.current;
-    if (!element || !surface) return;
+    if (!element) return;
     const scrollTabs = (event: WheelEvent) => {
       if (
         event.ctrlKey ||
@@ -150,8 +164,8 @@ export function TabBar(): React.ReactElement {
       element.scrollLeft += event.deltaY * scale;
       event.preventDefault();
     };
-    surface.addEventListener('wheel', scrollTabs, { passive: false });
-    return () => surface.removeEventListener('wheel', scrollTabs);
+    element.addEventListener('wheel', scrollTabs, { passive: false });
+    return () => element.removeEventListener('wheel', scrollTabs);
   }, []);
 
   const closeTabs = (ids: Array<string | null>) => {
@@ -210,12 +224,119 @@ export function TabBar(): React.ReactElement {
     }
   }
 
+  const renderTab = (doc: (typeof docs)[number] | null) => {
+    const id = doc?.id ?? null;
+    const dirty = doc ? isDirty(doc) : false;
+    const title = doc ? tabTitle(doc) : '起始页';
+    const tinted = id === activeId ? ' active' : '';
+    return (
+      <div
+        key={id ?? 'welcome'}
+        className={`tab${tinted}${doc?.preview ? ' preview' : ''}`}
+        data-testid={doc ? 'tab' : undefined}
+        data-tab-id={doc?.id}
+        data-dirty={doc ? String(dirty) : undefined}
+        data-pinned={doc ? String(doc.pinned) : undefined}
+        data-drag-source={id !== null && id === draggingId ? true : undefined}
+        data-drop-edge={id === dropTarget?.id ? dropTarget.edge : undefined}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) activate(id);
+        }}
+        onDoubleClick={(event) => {
+          if (id && !(event.target as Element).closest('.tab-close')) keepPreview(id);
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) closeTabs([id]);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          const anchor = event.currentTarget.querySelector<HTMLButtonElement>('[role="tab"]');
+          if (!anchor) return;
+          anchor.focus({ preventScroll: true });
+          setMenu({ id, x: event.clientX, y: event.clientY, anchor });
+        }}
+      >
+        <button
+          type="button"
+          role="tab"
+          className="tab-select"
+          aria-label={title}
+          aria-selected={id === activeId}
+          title={doc?.file?.path ?? title}
+          onClick={() => activate(id)}
+          onPointerDown={(event) => {
+            if (!id || !event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current)
+              return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = {
+              id,
+              pinned: doc?.pinned ?? false,
+              handle: event.currentTarget,
+              pointerId: event.pointerId,
+              startX: event.clientX,
+              startY: event.clientY,
+              x: event.clientX,
+              y: event.clientY,
+              started: false,
+            };
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+            event.preventDefault();
+            const box = event.currentTarget.getBoundingClientRect();
+            setMenu({ id, x: box.left, y: box.bottom, anchor: event.currentTarget });
+          }}
+        >
+          {doc?.pinned ? (
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m15 3 6 6-3 1-4 4v3l-2 2-7-7 2-2h3l4-4zM5 19l4-4" />
+            </svg>
+          ) : null}
+          <span className="tab-name">{title}</span>
+          {dirty ? <span className="dirty-dot" title="修改未保存" /> : null}
+        </button>
+        <button
+          type="button"
+          className="tab-close"
+          data-testid={doc ? 'tab-close' : undefined}
+          aria-label={doc ? `关闭 ${title}` : '关闭起始页'}
+          onClick={(event) => {
+            event.stopPropagation();
+            closeTabs([id]);
+          }}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="m4 4 8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+    );
+  };
+
   const tabList = (
     <div
-      ref={bar}
-      className="tab-bar"
+      ref={list}
+      className="tab-list"
       role="tablist"
-      data-testid="tab-bar"
       data-dragging={draggingId !== null || undefined}
       onPointerDownCapture={(event) => {
         if (!event.isPrimary) return;
@@ -270,116 +391,22 @@ export function TabBar(): React.ReactElement {
         next?.click();
         next?.focus();
       }}
-      onDoubleClick={(event) => {
-        if (event.target === event.currentTarget) useAppStore.getState().openNewMarkdown();
-      }}
     >
-      {tabs.map((doc) => {
-        const id = doc?.id ?? null;
-        const dirty = doc ? isDirty(doc) : false;
-        const title = doc ? tabTitle(doc) : '起始页';
-        const tinted = id === activeId ? ' active' : '';
-        return (
-          <div
-            key={id ?? 'welcome'}
-            className={`tab${tinted}${doc?.preview ? ' preview' : ''}`}
-            data-testid={doc ? 'tab' : undefined}
-            data-tab-id={doc?.id}
-            data-dirty={doc ? String(dirty) : undefined}
-            data-pinned={doc ? String(doc.pinned) : undefined}
-            data-drag-source={id !== null && id === draggingId ? true : undefined}
-            data-drop-edge={id === dropTarget?.id ? dropTarget.edge : undefined}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) activate(id);
-            }}
-            onDoubleClick={(event) => {
-              if (id && !(event.target as Element).closest('.tab-close')) keepPreview(id);
-            }}
-            onAuxClick={(event) => {
-              if (event.button === 1) closeTabs([id]);
-            }}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              const anchor = event.currentTarget.querySelector<HTMLButtonElement>('[role="tab"]');
-              if (!anchor) return;
-              anchor.focus({ preventScroll: true });
-              setMenu({ id, x: event.clientX, y: event.clientY, anchor });
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              className="tab-select"
-              aria-label={title}
-              aria-selected={id === activeId}
-              title={doc?.file?.path ?? title}
-              onClick={() => activate(id)}
-              onPointerDown={(event) => {
-                if (!id || !event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current)
-                  return;
-                event.currentTarget.setPointerCapture(event.pointerId);
-                drag.current = {
-                  id,
-                  handle: event.currentTarget,
-                  pointerId: event.pointerId,
-                  startX: event.clientX,
-                  startY: event.clientY,
-                  x: event.clientX,
-                  y: event.clientY,
-                  started: false,
-                };
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-                event.preventDefault();
-                const box = event.currentTarget.getBoundingClientRect();
-                setMenu({ id, x: box.left, y: box.bottom, anchor: event.currentTarget });
-              }}
-            >
-              {doc?.pinned ? (
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m15 3 6 6-3 1-4 4v3l-2 2-7-7 2-2h3l4-4zM5 19l4-4" />
-                </svg>
-              ) : null}
-              <span className="tab-name">{title}</span>
-              {dirty ? <span className="dirty-dot" title="修改未保存" /> : null}
-            </button>
-            <button
-              type="button"
-              className="tab-close"
-              data-testid={doc ? 'tab-close' : undefined}
-              aria-label={doc ? `关闭 ${title}` : '关闭起始页'}
-              onClick={(event) => {
-                event.stopPropagation();
-                closeTabs([id]);
-              }}
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="m4 4 8 8M12 4l-8 8" />
-              </svg>
-            </button>
-          </div>
-        );
-      })}
+      {pinnedDocs.length ? (
+        <div className="tab-pinned-group" data-testid="tab-pinned-group">
+          {pinnedDocs.map((doc) => renderTab(doc))}
+        </div>
+      ) : null}
+      <div
+        ref={bar}
+        className="tab-bar"
+        data-testid="tab-bar"
+        onDoubleClick={(event) => {
+          if (event.target === event.currentTarget) useAppStore.getState().openNewMarkdown();
+        }}
+      >
+        {regularTabs.map((doc) => renderTab(doc))}
+      </div>
       {menu && actions.length ? (
         <ContextMenu
           target={menu}

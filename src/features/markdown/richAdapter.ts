@@ -1,8 +1,18 @@
 // RichMarkdownAdapter over Milkdown Crepe (04-INTERFACES §3).
 // Isolates all Milkdown/ProseMirror specifics from app code.
 import { Crepe } from '@milkdown/crepe';
-import { editorViewCtx, prosePluginsCtx } from '@milkdown/kit/core';
-import { syncHeadingIdPlugin } from '@milkdown/kit/preset/commonmark';
+import {
+  commandsCtx,
+  editorViewCtx,
+  prosePluginsCtx,
+  remarkStringifyOptionsCtx,
+} from '@milkdown/kit/core';
+import {
+  blockquoteSchema,
+  isMarkSelectedCommand,
+  syncHeadingIdPlugin,
+} from '@milkdown/kit/preset/commonmark';
+import { lift, wrapIn } from '@milkdown/kit/prose/commands';
 import { uploadConfig } from '@milkdown/kit/plugin/upload';
 import { imageBlockSchema } from '@milkdown/kit/component/image-block';
 import { embedImage } from './embeddedImage';
@@ -13,6 +23,7 @@ import { installRichSearch, richSearchPlugin } from './richSearch';
 import type { RichEditGuardResult } from '../../shared/types';
 import { richCodeHighlighting } from '../../shared/cmTheme';
 import { assessRichEditEligibility } from './guard';
+import { isTauriRuntime, invoke } from '../../shared/ipc';
 import {
   observeRelativeImages,
   resetResolvedImages,
@@ -28,6 +39,13 @@ import { mermaidPreviewCodeBlockView } from './mermaidBlockView';
 import { configureSlashMenu, mivarkSlashMenu, type SlashMenuHandle } from './slashMenu';
 import type { StashableRichEditor } from './richStash';
 import { blockEditPlugin } from './blockEdit';
+import {
+  mivarkUnderline,
+  mivarkUnderlineStringifyHandler,
+  toggleUnderlineCommand,
+  underlineKeymap,
+  underlineSchema,
+} from './underline';
 
 const svgIcon = (paths: string): string =>
   `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
@@ -38,6 +56,10 @@ const PREVIEW_EDIT_ICON = svgIcon(
 const PREVIEW_ONLY_ICON = svgIcon(
   '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12Z"/><circle cx="12" cy="12" r="3"/>',
 );
+const UNDERLINE_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 17c3.31 0 6-2.69 6-6V3h-2.5v8c0 1.93-1.57 3.5-3.5 3.5S8.5 12.93 8.5 11V3H6v8c0 3.31 2.69 6 6 6Zm-7 2v2h14v-2H5Z"/></svg>';
+const QUOTE_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M7.17 17C7.68 17 8.15 16.71 8.37 16.26L9.79 13.42C9.93 13.14 10 12.84 10 12.53V8C10 7.45 9.55 7 9 7H5C4.45 7 4 7.45 4 8V12C4 12.55 4.45 13 5 13H7L5.97 15.06C5.52 15.95 6.17 17 7.17 17ZM17.17 17C17.68 17 18.15 16.71 18.37 16.26L19.79 13.42C19.93 13.14 20 12.84 20 12.53V8C20 7.45 19.55 7 19 7H15C14.45 7 14 7.45 14 8V12C14 12.55 14.45 13 15 13H17L15.97 15.06C15.52 15.95 16.17 17 17.17 17Z"/></svg>';
 
 function selectionGesturePlugin(host: HTMLElement): Plugin {
   return new Plugin({
@@ -57,6 +79,69 @@ function selectionGesturePlugin(host: HTMLElement): Plugin {
           window.removeEventListener('pointercancel', end, true);
           window.removeEventListener('blur', end);
           end();
+        },
+      };
+    },
+  });
+}
+
+const LINK_TOOLTIP_LABELS: Array<[string, string]> = [
+  ['.link-preview > .link-icon', '复制链接'],
+  ['.link-preview > .link-edit-button', '编辑链接'],
+  ['.link-preview > .link-remove-button', '移除链接'],
+  ['.link-edit > .button.confirm', '确认链接'],
+];
+
+function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
+  return new Plugin({
+    view() {
+      const decorate = () => {
+        for (const [selector, label] of LINK_TOOLTIP_LABELS) {
+          for (const el of host.querySelectorAll<HTMLElement>(selector)) {
+            if (el.getAttribute('role') !== 'button') el.setAttribute('role', 'button');
+            if (el.tabIndex !== 0) el.tabIndex = 0;
+            if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
+            if (el.getAttribute('title') !== label) el.setAttribute('title', label);
+          }
+        }
+        for (const link of host.querySelectorAll<HTMLAnchorElement>(
+          '.link-preview > .link-display',
+        )) {
+          if (link.getAttribute('title') !== '打开链接') link.setAttribute('title', '打开链接');
+        }
+      };
+      decorate();
+      const observer = new MutationObserver(decorate);
+      observer.observe(host, { childList: true, subtree: true });
+
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        const btn = target?.closest<HTMLElement>('.link-preview > .button, .link-edit > .button');
+        if (!btn) return;
+        event.preventDefault();
+        event.stopPropagation();
+        btn.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+      };
+
+      const onClick = (event: MouseEvent) => {
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        const anchor = target?.closest<HTMLAnchorElement>('.milkdown-link-preview .link-display');
+        if (!anchor) return;
+        const href = anchor.getAttribute('href') ?? '';
+        if (isTauriRuntime() && /^(https?:|mailto:)/i.test(href)) {
+          event.preventDefault();
+          void invoke('open_external_url', { url: href }).catch(() => undefined);
+        }
+      };
+
+      host.addEventListener('keydown', onKeyDown);
+      host.addEventListener('click', onClick);
+      return {
+        destroy() {
+          observer.disconnect();
+          host.removeEventListener('keydown', onKeyDown);
+          host.removeEventListener('click', onClick);
         },
       };
     },
@@ -181,13 +266,72 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         // (ADR-0002).
       },
       featureConfigs: {
+        [Crepe.Feature.LinkTooltip]: {
+          inputPlaceholder: '粘贴链接…',
+        },
         [Crepe.Feature.Toolbar]: {
           boldLabel: '加粗',
           italicLabel: '斜体',
           codeLabel: '行内代码',
           linkLabel: '链接',
           strikethroughLabel: '删除线',
-          latexLabel: '行内公式',
+          buildToolbar: (builder) => {
+            const formatting = builder.getGroup('formatting').group.items;
+            const fn = builder.getGroup('function').group.items;
+            const byKey = new Map([...formatting, ...fn].map((item) => [item.key, item]));
+            const isInBlockquote = (
+              view: {
+                state: {
+                  selection: { $from: { depth: number; node: (d: number) => { type: unknown } } };
+                };
+              },
+              type: unknown,
+            ) => {
+              const { $from } = view.state.selection;
+              for (let d = $from.depth; d > 0; d--) {
+                if ($from.node(d).type === type) return true;
+              }
+              return false;
+            };
+            builder.clear();
+            const unified = builder.addGroup('formatting', 'Formatting');
+            for (const key of ['bold', 'italic', 'strikethrough']) {
+              const item = byKey.get(key);
+              if (item) unified.addItem(key, item);
+            }
+            unified.addItem('underline', {
+              icon: UNDERLINE_ICON,
+              label: '下划线',
+              keymap: {
+                slice: underlineKeymap.key as never,
+                entry: 'ToggleUnderline',
+              },
+              active: (ctx) =>
+                ctx.get(commandsCtx).call(isMarkSelectedCommand.key, underlineSchema.type(ctx)),
+              onRun: (ctx) => {
+                ctx.get(commandsCtx).call(toggleUnderlineCommand.key);
+              },
+            });
+            const codeItem = byKey.get('code');
+            if (codeItem) unified.addItem('code', codeItem);
+            unified.addItem('blockquote', {
+              icon: QUOTE_ICON,
+              label: '引用',
+              active: (ctx) => isInBlockquote(ctx.get(editorViewCtx), blockquoteSchema.type(ctx)),
+              onRun: (ctx) => {
+                const view = ctx.get(editorViewCtx);
+                const type = blockquoteSchema.type(ctx);
+                if (isInBlockquote(view, type)) {
+                  lift(view.state, view.dispatch);
+                } else {
+                  wrapIn(type)(view.state, view.dispatch);
+                }
+                view.focus();
+              },
+            });
+            const linkItem = byKey.get('link');
+            if (linkItem) unified.addItem('link', linkItem);
+          },
         },
         [Crepe.Feature.ImageBlock]: { onUpload: uploadImage },
         [Crepe.Feature.Placeholder]: {
@@ -222,6 +366,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // Slash command menu (/code → code block, /mermaid → diagram, …).
     // The provider popup lives inside `host` (never view.dom — ProseMirror
     // reconciles its own children strictly).
+    crepe.editor.use(mivarkUnderline);
     crepe.editor.use(mivarkSlashMenu);
     // Must be used AFTER the Crepe constructor registered its features:
     // milkdown resolves node views last-entry-wins, so this replaces crepe's
@@ -239,6 +384,13 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // true until create() + the round-trip check finished, so the initial
     // parse and our own setup transactions never count as user edits.
     crepe.editor.config((ctx) => {
+      ctx.update(remarkStringifyOptionsCtx, (options) => ({
+        ...options,
+        handlers: {
+          ...options.handlers,
+          mivarkUnderline: mivarkUnderlineStringifyHandler as never,
+        },
+      }));
       ctx.update(uploadConfig.key, (config) => ({
         ...config,
         uploader: async (files) => {
@@ -256,6 +408,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         richSearchPlugin(),
         listMarkerSelectionPlugin(),
         selectionGesturePlugin(host),
+        linkTooltipEnhancerPlugin(host),
         blockEditPlugin(
           host,
           () => host.closest('[data-block-edit-buttons="true"]') !== null,

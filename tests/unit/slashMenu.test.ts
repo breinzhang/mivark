@@ -20,10 +20,14 @@ describe('filterSlashItems', () => {
     expect(filterSlashItems(items, '表格').map((i) => i.key)).toEqual(['table']);
   });
 
-  it('matches latin aliases: /code, /mermaid, /h1', () => {
+  it('matches latin aliases: /code, /mermaid, /h1, /h4, /h5', () => {
     expect(filterSlashItems(items, 'code').map((i) => i.key)).toEqual(['code']);
     expect(filterSlashItems(items, 'mer').map((i) => i.key)).toEqual(['mermaid']);
     expect(filterSlashItems(items, 'h1').map((i) => i.key)).toEqual(['h1']);
+    expect(filterSlashItems(items, 'h4').map((i) => i.key)).toEqual(['h4']);
+    expect(filterSlashItems(items, 'h5').map((i) => i.key)).toEqual(['h5']);
+    expect(filterSlashItems(items, '标题 4').map((i) => i.key)).toEqual(['h4']);
+    expect(filterSlashItems(items, '标题 5').map((i) => i.key)).toEqual(['h5']);
     expect(filterSlashItems(items, 'hr').map((i) => i.key)).toEqual(['divider']);
   });
 

@@ -53,6 +53,8 @@ const ICONS = {
   h1: icon('<path d="M4 6v12M12 6v12M4 12h8M17 11l3-2v9"/>'),
   h2: icon('<path d="M4 6v12M12 6v12M4 12h8M16 10a2 2 0 0 1 4 0c0 1.5-4 3-4 5h4"/>'),
   h3: icon('<path d="M4 6v12M12 6v12M4 12h8M16 9a2 2 0 1 1 4 1c0 1.5-4 1.7-4 4h4"/>'),
+  h4: icon('<path d="M4 6v12M12 6v12M4 12h8M19 18V9l-3 6h4"/>'),
+  h5: icon('<path d="M4 6v12M12 6v12M4 12h8M20 9h-4v4h2.5a2 2 0 1 1 0 4H16"/>'),
   quote: icon('<path d="M3 21c3-1 5-4 5-8V5H3v6h5M14 21c3-1 5-4 5-8V5h-5v6h5"/>'),
   code: icon('<polyline points="8 6 3 12 8 18"/><polyline points="16 6 21 12 16 18"/>'),
   mermaid: icon(
@@ -81,11 +83,18 @@ const ICONS = {
 
 /** The default slash menu catalog. */
 export function defaultSlashItems(): SlashMenuItem[] {
-  const heading = (level: 1 | 2 | 3, label: string, kw: string): SlashMenuItem => ({
+  const headingIcons = {
+    1: ICONS.h1,
+    2: ICONS.h2,
+    3: ICONS.h3,
+    4: ICONS.h4,
+    5: ICONS.h5,
+  };
+  const heading = (level: 1 | 2 | 3 | 4 | 5, label: string, kw: string): SlashMenuItem => ({
     key: `h${level}`,
     label,
     keywords: [kw, `h${level}`, `heading${level}`, 'biaoti'],
-    icon: level === 1 ? ICONS.h1 : level === 2 ? ICONS.h2 : ICONS.h3,
+    icon: headingIcons[level],
     onRun: (ctx) => {
       const commands = ctx.get(commandsCtx);
       commands.call(setBlockTypeCommand.key, {
@@ -98,6 +107,8 @@ export function defaultSlashItems(): SlashMenuItem[] {
     heading(1, '标题 1', 'h1'),
     heading(2, '标题 2', 'h2'),
     heading(3, '标题 3', 'h3'),
+    heading(4, '标题 4', 'h4'),
+    heading(5, '标题 5', 'h5'),
     {
       key: 'quote',
       label: '引用块',

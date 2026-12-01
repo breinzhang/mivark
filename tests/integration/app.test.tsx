@@ -299,16 +299,21 @@ describe('App shell integration', () => {
     const user = userEvent.setup();
     setIpcBackend(backendWith({}));
     render(<App />);
-    const picker = screen.getByRole('combobox', { name: '切换主题' });
-    expect(picker).toHaveValue('light');
+    const trigger = screen.getByRole('button', { name: '切换主题' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    await user.selectOptions(picker, 'dracula');
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const dracula = screen.getByRole('radio', { name: 'Dracula' });
+    expect(dracula).toBeInTheDocument();
+    await user.click(dracula);
     expect(document.documentElement.dataset.theme).toBe('dracula');
     expect(document.documentElement.style.colorScheme).toBe('dark');
     expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"dracula"');
 
-    await user.selectOptions(picker, 'light');
+    await user.click(trigger);
+    await user.click(screen.getByRole('radio', { name: 'Mivark 浅色' }));
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"light"');
   });

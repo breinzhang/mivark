@@ -82,6 +82,13 @@ describe('assessRichEditEligibility (round-trip comparison)', () => {
     expect(guard.semanticEquivalent).toBe(true);
   });
 
+  it('underline <u> tags round-trip cleanly when preserved', () => {
+    const text = 'Text with <u>underlined</u> and <u>**bold**</u> words.\n';
+    const guard = assessRichEditEligibility(text, { serializedBody: text });
+    expect(guard.allowed).toBe(true);
+    expect(guard.semanticEquivalent).toBe(true);
+  });
+
   it('detects changed raw html via structural comparison', () => {
     const text = md('raw-html.md');
     const damaged = text.replace('block html', 'block html!');

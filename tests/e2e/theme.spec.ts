@@ -44,8 +44,18 @@ async function chooseTheme(dialog: Locator, name: string) {
   await expect(settingsThemePicker(dialog)).toHaveAttribute('aria-expanded', 'false');
 }
 
-function statusThemePicker(page: Page) {
-  return page.getByRole('combobox', { name: '切换主题' });
+function statusThemeTrigger(page: Page) {
+  return page.getByTestId('status-bar').getByRole('button', { name: '切换主题' });
+}
+
+function statusThemeGroup(page: Page) {
+  return page.getByTestId('status-bar').getByRole('radiogroup', { name: '切换主题' });
+}
+
+async function selectStatusTheme(page: Page, name: string) {
+  await statusThemeTrigger(page).click();
+  await statusThemeGroup(page).getByRole('radio', { name, exact: true }).click();
+  await expect(statusThemeTrigger(page)).toHaveAttribute('aria-expanded', 'false');
 }
 
 function documentText(page: Page) {
@@ -68,37 +78,62 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('status bar applies any theme and preserves the selection across reloads', async ({
+test('status bar applies any theme, opens above bar, stays inside narrow viewport, and persists', async ({
   page,
 }) => {
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light'); // OS is light here
-  const picker = statusThemePicker(page);
-  await expect(picker).toHaveValue('light');
-  await expect(picker.locator('option')).toHaveCount(9);
-  await picker.focus();
-  await expect(picker).toHaveCSS('outline-style', 'none');
-  await expect(page.locator('.status-theme-picker')).toHaveCSS('outline-style', 'none');
+  const trigger = statusThemeTrigger(page);
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
 
-  await picker.selectOption('dark');
+  await trigger.click();
+  const group = statusThemeGroup(page);
+  await expect(group).toBeVisible();
+  await expect(group.locator('input[type="radio"]')).toHaveCount(0);
+  await expect(group.getByRole('radio')).toHaveCount(9);
+  const firstOption = group.getByRole('radio').first();
+  await expect(firstOption).toHaveCSS('border-top-width', '0px');
+  const barBox = (await page.getByTestId('status-bar').boundingBox())!;
+  const groupBox = (await group.boundingBox())!;
+  expect(groupBox.y + groupBox.height).toBeLessThanOrEqual(barBox.y + 1);
+
+  await group.getByRole('radio', { name: 'Mivark 深色', exact: true }).click();
+  await expect(trigger).toBeFocused();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  // Dark really applies: body background flips to the dark variable value.
   const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   expect(bg).toBe('rgb(30, 30, 32)'); // #1e1e20
 
-  await picker.selectOption('nord');
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
-  await page.reload();
-  await expect(picker).toHaveValue('nord');
+  // Clicking swatch or trailing whitespace selects as well.
+  await trigger.click();
+  const nordOption = group.getByRole('radio', { name: 'Nord', exact: true });
+  await nordOption.locator('.theme-swatch').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
 
-  await picker.selectOption('light');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
+  await trigger.click();
+  await expect(group.getByRole('radio', { name: 'Nord', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+
+  // Narrow viewport keeps status theme panel inside viewport bounds above status bar.
+  await page.setViewportSize({ width: 320, height: 480 });
+  await trigger.click();
+  const narrowBox = (await group.boundingBox())!;
+  const narrowBar = (await page.getByTestId('status-bar').boundingBox())!;
+  expect(narrowBox.x).toBeGreaterThanOrEqual(0);
+  expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(320);
+  expect(narrowBox.y + narrowBox.height).toBeLessThanOrEqual(narrowBar.y + 1);
+  await group.getByRole('radio', { name: 'Mivark 浅色', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
 
 test('dark mode restyles source editor (CodeMirror follows CSS variables)', async ({ page }) => {
   await page.goto('/');
-  await statusThemePicker(page).selectOption('dark');
+  await selectStatusTheme(page, 'Mivark 深色');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await openDocument(page, '/docs/readme.md');
   await page.getByTestId('mode-source').click();
@@ -136,14 +171,20 @@ test('settings apply each palette immediately and sync it across windows and rel
     const picker = settingsThemePicker(dialog);
     await picker.click();
     const options = dialog.getByRole('radiogroup', { name: '主题' });
+    await expect(options.locator('input[type="radio"]')).toHaveCount(0);
     const trigger = (await picker.boundingBox())!;
-    for (const option of await options.locator('label').all()) {
+    for (const option of await options.getByRole('radio').all()) {
+      await expect(option).toHaveCSS('border-top-width', '0px');
       const bounds = (await option.boundingBox())!;
-      expect(bounds.x).toBeCloseTo(trigger.x, 0);
-      expect(bounds.width).toBeCloseTo(trigger.width, 0);
+      expect(bounds.x).toBeGreaterThanOrEqual(trigger.x);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(trigger.x + trigger.width + 1);
     }
-    await options.getByText(name, { exact: true }).click();
+    const option = options.getByRole('radio', { name, exact: true });
+    const box = (await option.boundingBox())!;
+    // Click near the trailing whitespace of the row to verify full-row clickability.
+    await page.mouse.click(box.x + box.width - 8, box.y + box.height / 2);
     await expect(picker).toHaveAttribute('aria-expanded', 'false');
+    await expect(picker).toBeFocused();
     await expect(settingsThemePicker(dialog)).toHaveAccessibleName(`主题：${name}`);
     await expect(page.locator('html')).toHaveAttribute('data-theme', id);
     await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
@@ -157,16 +198,25 @@ test('settings apply each palette immediately and sync it across windows and rel
 
   await settingsThemePicker(dialog).press('ArrowDown');
   await dialog.getByRole('radio', { name: 'Dracula' }).press('ArrowLeft');
-  await expect(dialog.getByRole('radio', { name: 'Nord' })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: 'Nord' })).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeVisible();
   await expect(settingsThemePicker(dialog)).toHaveAttribute('aria-expanded', 'false');
+  await expect(settingsThemePicker(dialog)).toBeFocused();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
+  await dialog.getByRole('button', { name: '完成' }).click();
+
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
-  await expect(statusThemePicker(page)).toHaveValue('nord');
-  await statusThemePicker(page).selectOption('light');
+  await statusThemeTrigger(page).click();
+  await expect(statusThemeGroup(page).getByRole('radio', { name: 'Nord' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await statusThemeGroup(page).getByRole('radio', { name: 'Mivark 浅色' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  const reopened = await openSettings(page);
+  await expect(settingsThemePicker(reopened)).toHaveAccessibleName('主题：Mivark 浅色');
 });
 
 test('startup uses the OS scheme for invalid preferences and respects a saved Mivark theme', async ({
@@ -180,7 +230,7 @@ test('startup uses the OS scheme for invalid preferences and respects a saved Mi
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
-  await statusThemePicker(page).selectOption('light');
+  await selectStatusTheme(page, 'Mivark 浅色');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
