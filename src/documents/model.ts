@@ -40,6 +40,8 @@ export interface DocRecord {
   mixedEol: boolean;
   revision: number;
   savedRevision: number;
+  /** Recovery must wait for an explicit save even when auto-save is enabled. */
+  recovered: boolean;
   /** Large text documents can open as a paged preview. */
   paged: boolean;
 
@@ -100,6 +102,7 @@ export function isAutoSaveCandidate(
     !doc.file.path.startsWith('virtual:') &&
     !doc.paged &&
     !doc.externalChanged &&
+    !doc.recovered &&
     isDirty(doc)
   );
 }
@@ -130,6 +133,7 @@ export function newUntitledMarkdown(id: string): DocRecord {
     mixedEol: false,
     revision: 0,
     savedRevision: 0,
+    recovered: false,
     mode: 'wysiwyg',
     richEligibility: { allowed: true, reasons: [] },
     paged: false,

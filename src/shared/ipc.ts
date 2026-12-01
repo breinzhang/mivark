@@ -6,6 +6,8 @@ import { t } from './i18n/locale';
 import type {
   AssetInfo,
   DirListing,
+  DraftContent,
+  DraftEntry,
   Eol,
   FileIdentity,
   OpenResult,
@@ -25,7 +27,17 @@ export type WorkspaceAction =
   | { kind: 'transfer'; path: string; parent: string; cut: boolean }
   | { kind: 'trash'; path: string };
 
-export interface IpcBackend {
+interface DraftIpcBackend {
+  forget_unsaved_tab(args: { id: string }): Promise<void>;
+  draft_claim_session(args: { id: string; version: string | null }): Promise<void>;
+  draft_list(): Promise<DraftEntry[]>;
+  draft_checkpoint(args: { id: string; content: DraftContent }): Promise<number>;
+  draft_recover(args: { id: string; version: string }): Promise<DraftContent>;
+  draft_discard(args: { id: string; version: string | null }): Promise<void>;
+  draft_clear(args: { id: string }): Promise<void>;
+}
+
+export interface IpcBackend extends Partial<DraftIpcBackend> {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
     locale: Locale;
@@ -38,7 +50,7 @@ export interface IpcBackend {
   authorize_paths(args: { paths: string[] }): Promise<string[]>;
   pick_open_files(): Promise<string[]>;
   pick_save_destination(args: { defaultName: string; kind: TextFileKind }): Promise<string | null>;
-  open_document(args: { path: string }): Promise<OpenResult>;
+  open_document(args: { path: string; exactPath?: boolean }): Promise<OpenResult>;
   read_pdf(args: { path: string; fileToken: string }): Promise<ArrayBuffer>;
   reveal_path(args: { path: string }): Promise<void>;
   read_file_page(args: {
@@ -89,7 +101,8 @@ export interface IpcBackend {
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
 }
 
-export type IpcCommand = keyof IpcBackend;
+type Commands = IpcBackend & DraftIpcBackend;
+export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;
 
@@ -106,6 +119,10 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export function draftsSupported(): boolean {
+  return injected ? typeof injected.draft_list === 'function' : isTauriRuntime();
+}
+
 // Dev/E2E seam: Playwright installs window.__MIVARK_MOCK_IPC__ via an init
 // script that runs before this module loads. Never active in Tauri builds.
 if (import.meta.env.DEV && typeof window !== 'undefined' && !isTauriRuntime()) {
@@ -115,12 +132,12 @@ if (import.meta.env.DEV && typeof window !== 'undefined' && !isTauriRuntime()) {
 
 export async function invoke<C extends IpcCommand>(
   cmd: C,
-  ...args: Parameters<IpcBackend[C]> extends [] ? [] : [Parameters<IpcBackend[C]>[0]]
-): Promise<Awaited<ReturnType<IpcBackend[C]>>> {
+  ...args: Parameters<Commands[C]> extends [] ? [] : [Parameters<Commands[C]>[0]]
+): Promise<Awaited<ReturnType<Commands[C]>>> {
   if (injected) {
     const fn = injected[cmd];
     if (!fn) throw new Error(`mock backend missing command: ${cmd}`);
-    return (fn as (a: unknown) => Promise<unknown>)(args[0]) as Awaited<ReturnType<IpcBackend[C]>>;
+    return (fn as (a: unknown) => Promise<unknown>)(args[0]) as Awaited<ReturnType<Commands[C]>>;
   }
   if (isTauriRuntime()) {
     const internals = (
@@ -128,7 +145,7 @@ export async function invoke<C extends IpcCommand>(
         __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> };
       }
     ).__TAURI_INTERNALS__;
-    return internals.invoke(cmd, args[0]) as Awaited<ReturnType<IpcBackend[C]>>;
+    return internals.invoke(cmd, args[0]) as Awaited<ReturnType<Commands[C]>>;
   }
   throw new Error(t('ipcUnavailable'));
 }

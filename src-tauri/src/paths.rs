@@ -43,11 +43,22 @@ impl PathRegistry {
                 dirs.push(canonical.clone());
             }
         }
+        self.remember_file(&canonical);
+        Ok(canonical)
+    }
+
+    pub fn remember_file(&self, path: &Path) {
         self.inner
             .lock()
             .expect("path registry poisoned")
-            .insert(canonical.clone());
-        Ok(canonical)
+            .insert(path.to_path_buf());
+    }
+
+    pub fn has_exact(&self, path: &Path) -> bool {
+        self.inner
+            .lock()
+            .expect("path registry poisoned")
+            .contains(path)
     }
 
     pub fn authorize_all(&self, raws: &[PathBuf]) -> Result<Vec<PathBuf>, FileError> {
@@ -58,12 +69,7 @@ impl PathRegistry {
     /// authorized directory); returns the canonical path.
     pub fn ensure_authorized(&self, raw: &Path) -> Result<PathBuf, FileError> {
         let canonical = canonicalize_lenient(raw)?;
-        if self
-            .inner
-            .lock()
-            .expect("path registry poisoned")
-            .contains(&canonical)
-        {
+        if self.has_exact(&canonical) {
             return Ok(canonical);
         }
         let ok = self

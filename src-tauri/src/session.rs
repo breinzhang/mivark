@@ -15,6 +15,10 @@ const SESSION_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsavedTabSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_version: Option<String>,
     pub kind: String,
     pub path: Option<String>,
     pub display_name: Option<String>,
@@ -89,21 +93,7 @@ fn read_stored_sessions(file: &Path) -> StoredUnsavedSessions {
     })
 }
 
-pub fn save_window_snapshot(
-    file: &Path,
-    label: &str,
-    mut snapshot: UnsavedSessionSnapshot,
-) -> Result<(), FileError> {
-    let mut stored = read_stored_sessions(file);
-    stored.version = SESSION_VERSION;
-    snapshot.version = SESSION_VERSION;
-
-    if snapshot.tabs.is_empty() {
-        stored.windows.remove(label);
-    } else {
-        stored.windows.insert(label.to_string(), snapshot);
-    }
-
+fn write_stored_sessions(file: &Path, stored: &StoredUnsavedSessions) -> Result<(), FileError> {
     if stored.windows.is_empty() {
         match fs::remove_file(file) {
             Ok(()) => return Ok(()),
@@ -120,6 +110,72 @@ pub fn save_window_snapshot(
     files::atomic_write(file, &bytes, files::AtomicWrite::Replace, || Ok(()))?;
     set_private_file_permissions(file);
     Ok(())
+}
+
+pub fn save_window_snapshot(
+    file: &Path,
+    label: &str,
+    mut snapshot: UnsavedSessionSnapshot,
+) -> Result<(), FileError> {
+    let mut stored = read_stored_sessions(file);
+    stored.version = SESSION_VERSION;
+    snapshot.version = SESSION_VERSION;
+
+    let moved: HashSet<_> = snapshot
+        .tabs
+        .iter()
+        .filter_map(|tab| tab.draft_id.as_deref())
+        .collect();
+    for window in stored.windows.values_mut() {
+        window
+            .tabs
+            .retain(|tab| tab.draft_id.as_deref().is_none_or(|id| !moved.contains(id)));
+    }
+    stored.windows.retain(|_, window| !window.tabs.is_empty());
+    if let Some(previous) = stored.windows.remove(label) {
+        // A recycled window label can still hold tabs that were never
+        // opened this run, such as the Hot Exit fallback for a checkpoint.
+        if snapshot.tabs.iter().any(|tab| tab.active) {
+            snapshot
+                .tabs
+                .extend(previous.tabs.into_iter().map(|mut tab| {
+                    tab.active = false;
+                    tab
+                }));
+        } else {
+            snapshot.tabs.extend(previous.tabs);
+        }
+        snapshot.workspace_dir = snapshot.workspace_dir.or(previous.workspace_dir);
+    }
+    if !snapshot.tabs.is_empty() {
+        stored.windows.insert(label.to_string(), snapshot);
+    }
+    write_stored_sessions(file, &stored)
+}
+
+fn forget_stored_tab(file: &Path, id: &str) -> Result<(), FileError> {
+    let mut stored = read_stored_sessions(file);
+    let mut found = false;
+    for window in stored.windows.values_mut() {
+        let original_len = window.tabs.len();
+        window
+            .tabs
+            .retain(|tab| tab.draft_id.as_deref() != Some(id));
+        found |= window.tabs.len() != original_len;
+    }
+    if found {
+        stored.windows.retain(|_, window| !window.tabs.is_empty());
+        write_stored_sessions(file, &stored)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn forget_tab(app: &AppHandle, state: &AppState, id: &str) -> Result<(), FileError> {
+    let _guard = state
+        .unsaved_session_lock
+        .lock()
+        .expect("unsaved session lock poisoned");
+    forget_stored_tab(&session_file_path(app)?, id)
 }
 
 pub fn load_merged_snapshot(file: &Path) -> Result<Option<UnsavedSessionSnapshot>, FileError> {
@@ -144,7 +200,7 @@ pub fn load_merged_snapshot(file: &Path) -> Result<Option<UnsavedSessionSnapshot
     }
 
     let mut workspace_dir: Option<String> = None;
-    let mut seen_paths = HashSet::new();
+    let mut seen_ids = HashSet::new();
     let mut tabs: Vec<UnsavedTabSnapshot> = Vec::new();
     let mut has_active = false;
 
@@ -153,13 +209,17 @@ pub fn load_merged_snapshot(file: &Path) -> Result<Option<UnsavedSessionSnapshot
             workspace_dir = session.workspace_dir.filter(|dir| !dir.trim().is_empty());
         }
         for mut tab in session.tabs {
-            if let Some(path) = tab.path.as_ref() {
-                if path.is_empty() || path.starts_with("virtual:") {
-                    continue;
-                }
-                if !seen_paths.insert(path.clone()) {
-                    continue;
-                }
+            if tab
+                .path
+                .as_ref()
+                .is_some_and(|path| path.is_empty() || path.starts_with("virtual:"))
+            {
+                continue;
+            }
+            if let Some(id) = tab.draft_id.as_ref()
+                && !seen_ids.insert(id.clone())
+            {
+                continue;
             }
             if tab.active {
                 if has_active {
@@ -188,8 +248,16 @@ pub fn save_unsaved_session(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
-    snapshot: UnsavedSessionSnapshot,
+    mut snapshot: UnsavedSessionSnapshot,
 ) -> Result<(), FileError> {
+    // Read checkpoint versions before taking the session lock. A newer
+    // checkpoint can then supersede this explicitly saved snapshot on startup.
+    for tab in &mut snapshot.tabs {
+        tab.checkpoint_version = tab
+            .draft_id
+            .as_deref()
+            .and_then(|id| crate::drafts::session_checkpoint_version(&app, id));
+    }
     let _guard = state
         .unsaved_session_lock
         .lock()
@@ -208,7 +276,34 @@ pub fn load_unsaved_session(
         .lock()
         .expect("unsaved session lock poisoned");
     let file = session_file_path(&app)?;
+    // Give existing 0.1.6 tabs stable IDs before exposing them to the UI.
+    // This preserves each window's record and lets a later save remove it
+    // after the document has moved to the restored main window.
+    let mut stored = read_stored_sessions(&file);
+    let mut upgraded = false;
+    for tab in stored
+        .windows
+        .values_mut()
+        .flat_map(|window| &mut window.tabs)
+    {
+        if tab.draft_id.is_none() {
+            tab.draft_id = Some(format!("{:032x}", rand::random::<u128>()));
+            upgraded = true;
+        }
+    }
+    if upgraded {
+        write_stored_sessions(&file, &stored)?;
+    }
     load_merged_snapshot(&file)
+}
+
+#[tauri::command]
+pub fn forget_unsaved_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), FileError> {
+    forget_tab(&app, &state, &id)
 }
 
 #[cfg(test)]
@@ -224,6 +319,8 @@ mod tests {
 
     fn tab(path: Option<&str>, text: &str, active: bool) -> UnsavedTabSnapshot {
         UnsavedTabSnapshot {
+            draft_id: None,
+            checkpoint_version: None,
             kind: "markdown".to_string(),
             path: path.map(str::to_string),
             display_name: path.map(|p| p.rsplit('/').next().unwrap_or(p).to_string()),
@@ -259,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn merges_multiple_windows_with_main_priority_and_path_dedup() {
+    fn merges_multiple_windows_with_main_priority_and_preserves_independent_tabs() {
         let file = temp_session_file("merge");
         save_window_snapshot(
             &file,
@@ -287,25 +384,29 @@ mod tests {
 
         let loaded = load_merged_snapshot(&file).unwrap().unwrap();
         assert_eq!(loaded.workspace_dir.as_deref(), Some("/work/main"));
-        assert_eq!(loaded.tabs.len(), 2);
+        assert_eq!(loaded.tabs.len(), 3);
         assert_eq!(loaded.tabs[0].path.as_deref(), Some("/work/a.md"));
         assert_eq!(loaded.tabs[0].text, "main copy");
         assert!(loaded.tabs[0].active);
-        assert_eq!(loaded.tabs[1].path.as_deref(), Some("/work/b.md"));
+        assert_eq!(loaded.tabs[1].text, "secondary copy");
         assert!(!loaded.tabs[1].active);
+        assert_eq!(loaded.tabs[2].path.as_deref(), Some("/work/b.md"));
         let _ = fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
     }
 
     #[test]
-    fn clearing_last_window_removes_session_file() {
+    fn closing_reused_window_keeps_unrestored_tab_until_explicitly_removed() {
         let file = temp_session_file("clear");
+        let mut retained = tab(None, "draft", true);
+        let id = format!("{:032x}", 1);
+        retained.draft_id = Some(id.clone());
         save_window_snapshot(
             &file,
             "main",
             UnsavedSessionSnapshot {
                 version: 1,
                 workspace_dir: None,
-                tabs: vec![tab(None, "draft", true)],
+                tabs: vec![retained],
             },
         )
         .unwrap();
@@ -321,6 +422,11 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            load_merged_snapshot(&file).unwrap().unwrap().tabs[0].text,
+            "draft"
+        );
+        forget_stored_tab(&file, &id).unwrap();
         assert!(!file.exists());
         assert_eq!(load_merged_snapshot(&file).unwrap(), None);
         let _ = fs::remove_dir_all(file.parent().unwrap().parent().unwrap());

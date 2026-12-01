@@ -19,6 +19,7 @@ use crate::watch::WatchService;
 pub struct AppState {
     pub paths: PathRegistry,
     pub workspace_files: Mutex<()>,
+    pub drafts: crate::drafts::DraftStore,
     pub assets: AssetRegistry,
     pub watch: std::sync::OnceLock<Arc<WatchService>>,
     /// Launch-time open requests (CLI args, macOS open-file events) buffered
@@ -42,6 +43,7 @@ impl AppState {
         Self {
             paths: PathRegistry::new(),
             workspace_files: Mutex::new(()),
+            drafts: crate::drafts::DraftStore::default(),
             assets: AssetRegistry::new(),
             watch: std::sync::OnceLock::new(),
             pending_open: Mutex::new(HashMap::new()),
@@ -338,8 +340,19 @@ pub async fn pick_save_destination(
 }
 
 #[tauri::command]
-pub fn open_document(path: String, state: State<'_, AppState>) -> Result<OpenResult, FileError> {
+pub fn open_document(
+    path: String,
+    exact_path: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<OpenResult, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    if exact_path == Some(true) && canonical != Path::new(&path) {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            crate::locale::text("draftPathRedirected"),
+            true,
+        ));
+    }
     ensure_regular_file(&canonical)?;
 
     let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
@@ -355,6 +368,9 @@ pub fn open_document(path: String, state: State<'_, AppState>) -> Result<OpenRes
         FileKind::Pdf => open_pdf(&canonical)?,
         _ => read_text_file(&canonical, kind)?,
     };
+    if matches!(kind, FileKind::Markdown | FileKind::Json) {
+        state.paths.remember_file(&canonical);
+    }
 
     if let Some(w) = state.watcher() {
         let _ = w.watch(&canonical);

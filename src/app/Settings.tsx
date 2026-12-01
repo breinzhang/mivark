@@ -2,7 +2,7 @@ import { useLocale, useTranslation } from '../shared/i18n/react';
 import { useEffect, useState } from 'react';
 import { isAutoSaveCandidate } from '../documents/model';
 import { useAppStore } from '../documents/store';
-import { invoke } from '../shared/ipc';
+import { draftsSupported, invoke } from '../shared/ipc';
 import { setLocale } from '../shared/i18n/locale';
 import { locales, type Locale } from '../shared/i18n/messages';
 import { PreferencePicker } from './PreferencePicker';
@@ -91,6 +91,16 @@ export function Settings(): React.ReactElement | null {
             />
             {t('autoSave')}
           </label>
+          {draftsSupported() && (
+            <label className="settings-row settings-checkbox">
+              <input
+                type="checkbox"
+                checked={prefs.keepDrafts}
+                onChange={(event) => update({ keepDrafts: event.target.checked })}
+              />
+              {t('draftKeepAutomatically')}
+            </label>
+          )}
           <label className="settings-row">
             <span>{t('autoSaveDelayMs')}</span>
             <input

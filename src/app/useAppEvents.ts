@@ -2,7 +2,7 @@ import { useLocale } from '../shared/i18n/react';
 import { syncLocale, t } from '../shared/i18n/locale';
 import { useEffect, useRef } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
+import { draftsSupported, hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
 import { isDirty, isTextDocument } from '../documents/model';
 import { PROJECTS_KEY, useAppStore } from '../documents/store';
 import { isFileError, type RecentEntry } from '../shared/types';
@@ -25,7 +25,9 @@ export function useAppEvents(): void {
   const hasSyncedDirty = useRef(false);
   const locale = useLocale();
   useEffect(() => {
-    if (!isTauriRuntime() && !hasInjectedBackend()) return;
+    // The native draft store handles periodic checkpoints. Hot Exit still
+    // writes the session and tab layout on an explicit window close.
+    if (draftsSupported() || (!isTauriRuntime() && !hasInjectedBackend())) return;
     const hasDirty = docs.some(
       (d) => isTextDocument(d) && !d.paged && isDirty(d) && !d.file?.path.startsWith('virtual:'),
     );
@@ -100,7 +102,7 @@ export function useAppEvents(): void {
         if (disposed) return;
         const store = useAppStore.getState();
         if (folder) await store.switchFolder(folder);
-        if (paths.length) {
+        if (paths.length || receivedPaths) {
           if (!folder && label === 'main') {
             await store.restoreUnsavedSession(() => !disposed);
             if (disposed) return;
@@ -109,6 +111,8 @@ export function useAppEvents(): void {
         } else if (!folder && label === 'main' && !receivedPaths) {
           await store.restoreLastSession(() => !disposed && !receivedPaths);
         }
+        if (label === 'main' && !disposed)
+          await store.loadRecovery('when-available', () => !disposed);
       })
       .catch(() => undefined);
     void listen('mivark://menu', (payload) => {

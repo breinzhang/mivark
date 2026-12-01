@@ -487,12 +487,16 @@ pub fn atomic_write(
         return Err(err);
     }
 
-    // Best-effort directory fsync so the rename itself is durable.
+    sync_parent(path);
+    Ok(())
+}
+
+/// Best-effort directory fsync after atomically replacing or deleting an entry.
+pub(crate) fn sync_parent(_path: &Path) {
     #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(dir) {
+    if let Some(dir) = _path.parent().and_then(|dir| fs::File::open(dir).ok()) {
         let _ = dir.sync_all();
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1564,6 +1564,7 @@ describe('prefs', () => {
         fontSize: 16,
         autoSave: false,
         autoSaveDelay: 1500,
+        keepDrafts: true,
         showSelectionToolbar: false,
         showBlockEditButtons: false,
         showLineNumbers: true,

@@ -30,7 +30,7 @@
   - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown files without a disk conflict. Writes check the disk version and replace files atomically. JSON uses manual save.
   - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.
   - Replacement checks the destination again just before the atomic rename. An independent process can still write between the check and rename.
-  - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. Hot Exit restores the draft and checks it against the current disk version when you reopen Mivark.
+  - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. After a normal window close, Hot Exit reopens unsaved tabs and checks their disk versions.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
   - Form mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.
@@ -41,6 +41,8 @@
 - **Desktop Workflow**
   - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
+  - **Crash recovery** keeps local checkpoints of edited Markdown and JSON tabs, including untitled tabs. The status bar shows the latest checkpoint and opens the recovery list. Recover or discard individual drafts after restart. If the source changed or disappeared, use the disk comparison to decide how to proceed. Recovery leaves source files untouched until you explicitly save.
+  - Drafts are stored as plain UTF-8 in the app data directory. The limit is 32 MiB per draft, 32 drafts, and 128 MiB total. If a checkpoint fails, the last successful copy remains available. Turn off automatic checkpoints in Settings. Existing drafts stay available for recovery or removal.
 
 ## Security & Privacy
 
@@ -128,6 +130,10 @@ npm run test:integration
 npm run test:launcher
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+### Native Crash-Recovery Smoke Test (macOS)
+
+From a logged-in desktop session, run `node tests/native/draft-recovery.mjs` after `npm ci`. It builds a debug app with a unique identifier, uses temporary files and an isolated home directory, and sends `SIGKILL` only to the app processes it starts.
 
 ### Web End-to-End Tests (Playwright)
 

@@ -1,9 +1,10 @@
 import { t } from '../shared/i18n/locale';
 import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
-import { invoke, type WorkspaceAction } from '../shared/ipc';
+import { draftsSupported, invoke, type WorkspaceAction } from '../shared/ipc';
 import {
   isFileError,
+  type DraftEntry,
   type JsonMode,
   type GuardReason,
   type MarkdownMode,
@@ -20,6 +21,7 @@ import { assessRichEditEligibility, describeGuardReasons } from '../features/mar
 import { createJsonClient } from '../features/json/jsonClient';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
 import { dropDocumentViewState, flushDoc as flushEditor } from './editorRegistry';
+import { describeDraftError, DraftWriter, newDraftId, type DraftStatus } from './drafts';
 import {
   loadLastOpen,
   loadWorkspaceSession,
@@ -68,6 +70,7 @@ export interface Prefs {
   fontSize: number;
   autoSave: boolean;
   autoSaveDelay: number;
+  keepDrafts: boolean;
   showSelectionToolbar: boolean;
   showBlockEditButtons: boolean;
 }
@@ -81,6 +84,7 @@ const DEFAULT_PREFS: Prefs = {
   fontSize: 16,
   autoSave: false,
   autoSaveDelay: 1500,
+  keepDrafts: true,
   showSelectionToolbar: true,
   showBlockEditButtons: true,
 };
@@ -112,6 +116,7 @@ function loadPrefs(): Prefs {
         ...DEFAULT_PREFS,
         ...stored,
         fontFamily: stored.fontFamily ?? '',
+        keepDrafts: stored.keepDrafts !== false,
         theme: getTheme(stored.theme)?.id ?? preferredTheme,
         showSelectionToolbar:
           typeof stored.showSelectionToolbar === 'boolean'
@@ -158,8 +163,7 @@ function loadRecent(): RecentEntry[] {
   return [];
 }
 
-let idCounter = 0;
-const nextId = () => `doc-${Date.now().toString(36)}-${idCounter++}`;
+const nextId = newDraftId;
 
 // Serialize disk changes per document so saves and reloads use the latest identity.
 const saveQueues = new Map<string, Promise<unknown>>();
@@ -223,12 +227,25 @@ export interface AppStore {
   syncProjects(): void;
   openLaunchPaths(paths: string[]): Promise<void>;
   syncUnsavedSession(): Promise<void>;
-  restoreUnsavedSession(canRestore: () => boolean): Promise<boolean>;
+  restoreUnsavedSession(
+    canRestore: () => boolean,
+    selection?: { id: string; allowOlder?: boolean },
+  ): Promise<boolean>;
   restoreLastSession(canRestore: () => boolean): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
   explorerVisible: boolean;
   settingsOpen: boolean;
+  draftStatus: Record<string, DraftStatus>;
+  recoveryEntries: DraftEntry[];
+  recoveryOpen: boolean;
+  recoveryError: string | null;
+  draftIsCurrent(doc: DocRecord): boolean;
+  retryDraft(id: string): void;
+  loadRecovery(open: 'always' | 'when-available', canOpen?: () => boolean): Promise<void>;
+  closeRecovery(): void;
+  recoverDraft(entry: DraftEntry): Promise<boolean>;
+  discardRecoveredDraft(entry: DraftEntry): Promise<boolean>;
 
   // actions
   openPaths(
@@ -343,6 +360,7 @@ function buildUnsavedSessionSnapshot(
     if (doc.file?.path.startsWith('virtual:')) return [];
     return [
       {
+        draftId: doc.id,
         kind: doc.kind,
         path: doc.file ? doc.file.path : null,
         displayName: doc.file ? doc.file.displayName : null,
@@ -382,6 +400,7 @@ function applyUnsavedOverlay(
     revision: doc.savedRevision + 1,
     preview: false,
     pinned: tab.pinned,
+    recovered: true,
     jsonMode: tab.jsonMode,
   };
   if (next.file && tab.fileToken) {
@@ -409,6 +428,30 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   let restoringWorkspace = false;
   let mutatingPath: string | null = null;
   let resolvingDiskChange = false;
+  let discardingDrafts = false;
+  let recoveryRequest = 0;
+  let closingWindow = false;
+  const sessionTabs = new Set<string>();
+  const draftWriter = new DraftWriter((id, status) =>
+    set((state) => {
+      const draftStatus = { ...state.draftStatus };
+      if (status) draftStatus[id] = status;
+      else delete draftStatus[id];
+      return { draftStatus };
+    }),
+  );
+
+  api.subscribe(({ docs, prefs }, previous) => {
+    const toggled = prefs.keepDrafts !== previous.prefs.keepDrafts;
+    if ((!toggled && docs === previous.docs) || !draftsSupported()) return;
+    if (toggled && !prefs.keepDrafts) draftWriter.pause();
+    const before = new Map(previous.docs.map((doc) => [doc.id, doc]));
+    for (const doc of docs) {
+      const previousDoc =
+        toggled && prefs.keepDrafts && isDirty(doc) ? undefined : before.get(doc.id);
+      draftWriter.track(doc, previousDoc, prefs.keepDrafts);
+    }
+  });
 
   api.subscribe((state, previous) => {
     const { docs, activeId, workspaceDir } = state;
@@ -473,7 +516,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     const epoch = ++workspaceEpoch;
     const remembered = loadWorkspaceSession(path);
     restoringWorkspace = !!remembered?.tabs.length;
-    for (const doc of get().docs) releaseDoc(doc.id);
+    for (const doc of get().docs) {
+      releaseDoc(doc.id);
+      draftWriter.forget(doc.id);
+    }
     set({
       docs: [],
       activeId: null,
@@ -544,6 +590,61 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     return get().docs.find((d) => d.id === id) ?? null;
   };
 
+  const forgetSessionTab = async (id: string): Promise<boolean> => {
+    if (!draftsSupported() || !sessionTabs.has(id)) return true;
+    try {
+      await invoke('forget_unsaved_tab', { id });
+      sessionTabs.delete(id);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const flushSavedDraft = async (id: string, savedRevision: number) => {
+    const result = get().prefs.keepDrafts
+      ? await draftWriter.flush(id)
+      : await draftWriter.clear(id, savedRevision);
+    const dirty = get().docs.some((doc) => doc.id === id && isDirty(doc));
+    const retained = !dirty || (result && get().prefs.keepDrafts);
+    const cleaned = !retained || (await forgetSessionTab(id));
+    if ((!result && !dirty) || !cleaned) get().pushToast(t('draftSavedCleanupFailed'));
+  };
+
+  const clearDraftsBeforeDiscard = async (ids: string[]) => {
+    if (!draftsSupported()) return true;
+    if (discardingDrafts) return false;
+    discardingDrafts = true;
+    try {
+      await Promise.all(ids.map((id) => saveQueues.get(id)?.catch(() => undefined)));
+      const snapshots = ids.map(acquireWritableSnapshot).filter((doc) => doc !== null);
+      const results = await Promise.all(
+        snapshots.map(
+          async (doc) => (await forgetSessionTab(doc.id)) && (await draftWriter.clear(doc.id)),
+        ),
+      );
+      const changed = snapshots.some((before) => {
+        const current = acquireWritableSnapshot(before.id);
+        return (
+          current &&
+          isDirty(current) &&
+          (current.revision !== before.revision || current.generation !== before.generation)
+        );
+      });
+      if (changed || results.includes(false)) {
+        for (const id of ids) {
+          const current = acquireWritableSnapshot(id);
+          if (current && get().prefs.keepDrafts) draftWriter.retry(current);
+        }
+        get().pushToast(t(changed ? 'draftDiscardNewInput' : 'draftCleanupFailed'));
+        return false;
+      }
+      return true;
+    } finally {
+      discardingDrafts = false;
+    }
+  };
+
   const externalChecks = new Map<string, symbol>();
   const savingAs = new Set<string>();
   let resolvingOverwrite = false;
@@ -572,7 +673,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
   const readDisk = async (path: string): Promise<DiskChange> => {
     try {
-      const disk = await invoke('open_document', { path });
+      const disk = await invoke('open_document', { path, exactPath: true });
       if (disk.identity.path !== path) {
         // Do not adopt a different canonical target reached through the old path.
         return { kind: 'unavailable' };
@@ -719,13 +820,17 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         eol: doc.eol,
         hasBom: doc.hasBom,
       });
+      // Capture input still held by an editor before updating the saved base.
+      acquireWritableSnapshot(id);
       set((s) => ({
         docs: updateDoc(s.docs, id, {
           file: identity,
           savedRevision: revisionAtSave,
+          recovered: false,
           externalChanged: null,
         }),
       }));
+      await flushSavedDraft(id, revisionAtSave);
       return true;
     } catch (e) {
       if (isFileError(e)) {
@@ -767,13 +872,14 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       });
       if (result.kind === 'conflict') return result;
       const { identity } = result;
-      // Relative Markdown images must be re-resolved against the new root.
       const movedRoot = doc.kind === 'markdown';
       const bound = !movedRoot || (await rebindDocumentRoot(doc.id, identity.path));
+      acquireWritableSnapshot(doc.id);
       set((s) => ({
         docs: updateDoc(s.docs, doc.id, {
           file: identity,
           savedRevision: doc.revision,
+          recovered: false,
           externalChanged: null,
           ...(movedRoot && {
             assetRootRevision: (s.docs.find((d) => d.id === doc.id)?.assetRootRevision ?? 0) + 1,
@@ -781,6 +887,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }),
       }));
       if (!bound) get().pushToast(t('imageRootFailed'));
+      await flushSavedDraft(doc.id, doc.revision);
       return result;
     } finally {
       savingAs.delete(target);
@@ -892,6 +999,117 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     workspaceDir: null,
     explorerVisible: true,
     settingsOpen: false,
+    draftStatus: {},
+    recoveryEntries: [],
+    recoveryOpen: false,
+    recoveryError: null,
+    draftIsCurrent: (doc) => draftWriter.isCurrent(doc),
+    retryDraft: (id) => {
+      const doc = acquireWritableSnapshot(id);
+      if (doc && isDirty(doc)) {
+        if (get().prefs.keepDrafts) draftWriter.retry(doc);
+      } else void draftWriter.clear(id);
+    },
+    loadRecovery: async (open, canOpen = () => true) => {
+      if (!draftsSupported()) return;
+      const request = ++recoveryRequest;
+      if (open === 'always') set({ recoveryOpen: true, recoveryError: null });
+      try {
+        const entries = await invoke('draft_list');
+        if (request === recoveryRequest && canOpen()) {
+          set({
+            recoveryEntries: entries,
+            ...(open === 'when-available' && entries.length > 0 && { recoveryOpen: true }),
+          });
+        }
+      } catch (error) {
+        if (request === recoveryRequest && canOpen())
+          set({ recoveryOpen: true, recoveryError: describeDraftError(error) });
+      }
+    },
+    closeRecovery: () => {
+      recoveryRequest++;
+      set({ recoveryOpen: false });
+    },
+    recoverDraft: async (entry) => {
+      if (entry.version === null || entry.savedAtMs === null) return false;
+      const openHotExit = async (allowOlder = false) => {
+        if (!(await get().restoreUnsavedSession(() => true, { id: entry.id, allowOlder }))) {
+          return false;
+        }
+        set((state) => ({
+          recoveryEntries: state.recoveryEntries.filter((other) => other.id !== entry.id),
+          recoveryOpen: false,
+        }));
+        if (allowOlder) get().pushToast(t('draftHotExitFallback'));
+        return true;
+      };
+      // A secondary window may have used Hot Exit since this window started.
+      if (await openHotExit()) return true;
+      let content;
+      try {
+        content = await invoke('draft_recover', { id: entry.id, version: entry.version });
+      } catch (error) {
+        if (await openHotExit(true)) return true;
+        set({ recoveryError: describeDraftError(error) });
+        return false;
+      }
+      const { document, text } = content;
+      const { file, kind } = document;
+      const path = file?.path;
+      const change = path ? await readDisk(path) : null;
+      const matchesBase =
+        change?.kind === 'changed' && change.disk.identity.fileToken === file?.fileToken;
+      const doc: DocRecord = {
+        ...newUntitledMarkdown(entry.id),
+        ...document,
+        file: matchesBase ? change.disk.identity : file,
+        canonicalText: text,
+        revision: 1,
+        recovered: true,
+        mode: 'source',
+        externalChanged: matchesBase ? null : change,
+      };
+      const alreadyOpen = path && get().docs.find((open) => open.file?.path === path);
+      if (alreadyOpen && !saveQueues.has(alreadyOpen.id)) {
+        const current = acquireWritableSnapshot(alreadyOpen.id);
+        if (current && !isDirty(current)) get().closeDoc(current.id);
+      }
+      sessionTabs.add(doc.id);
+      draftWriter.adopt(doc, entry.savedAtMs);
+      recoveryRequest++;
+      set((state) => ({
+        docs: [...state.docs, doc],
+        activeId: doc.id,
+        recoveryEntries: state.recoveryEntries.filter((draft) => draft.id !== entry.id),
+        recoveryOpen: false,
+      }));
+      if (path && kind === 'markdown' && change?.kind === 'changed') {
+        void rebindDocumentRoot(doc.id, path).then((bound) => {
+          const current = get().docs.find((open) => open.id === doc.id && open.file === doc.file);
+          if (bound && current)
+            set((state) => ({
+              docs: updateDoc(state.docs, doc.id, {
+                assetRootRevision: current.assetRootRevision + 1,
+              }),
+            }));
+        });
+      }
+      return true;
+    },
+    discardRecoveredDraft: async (entry) => {
+      try {
+        await invoke('draft_discard', { id: entry.id, version: entry.version });
+        set((state) => ({
+          recoveryEntries: state.recoveryEntries.filter((draft) => draft.id !== entry.id),
+          recoveryError: null,
+        }));
+        return true;
+      } catch (error) {
+        set({ recoveryError: describeDraftError(error) });
+        return false;
+      }
+    },
 
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
@@ -1058,13 +1276,16 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       await invoke('save_unsaved_session', { snapshot }).catch(() => undefined);
     },
 
-    restoreUnsavedSession: async (canRestore) => {
+    restoreUnsavedSession: async (canRestore, selection) => {
       if (!canRestore()) return false;
       const raw = await invoke('load_unsaved_session').catch(() => null);
       const snapshot = parseUnsavedSession(raw);
       if (!snapshot || !canRestore()) return false;
+      const checkpoints = draftsSupported() ? await invoke('draft_list').catch(() => []) : [];
+      const checkpointsById = new Map(checkpoints.map((entry) => [entry.id, entry]));
+      if (!canRestore()) return false;
 
-      if (snapshot.workspaceDir && !get().workspaceDir) {
+      if (!selection && snapshot.workspaceDir && !get().workspaceDir) {
         const [authorizedDir] = await invoke('authorize_paths', {
           paths: [snapshot.workspaceDir],
         }).catch(() => []);
@@ -1081,94 +1302,80 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
       let activeRestoredId: string | null = null;
       let firstRestoredId: string | null = null;
+      let deferredForCheckpoint = false;
 
       for (const tab of snapshot.tabs) {
         if (!canRestore()) return false;
 
-        if (tab.path) {
-          const existing = get().docs.find((d) => d.file?.path === tab.path);
-          if (existing) {
-            const change =
-              existing.file?.fileToken !== tab.fileToken ? await readDisk(tab.path) : null;
-            if (!canRestore()) return false;
-            const current = get().docs.find((doc) => doc.id === existing.id);
-            if (
-              !current ||
-              current.file !== existing.file ||
-              current.generation !== existing.generation ||
-              current.revision !== existing.revision
-            )
-              continue;
-            const overlaid = applyUnsavedOverlay(current, tab, change);
-            set((s) => ({
-              docs: updateDoc(s.docs, existing.id, {
-                ...overlaid,
-                generation: existing.generation + 1,
-              }),
-            }));
-            firstRestoredId ??= existing.id;
-            if (tab.active) activeRestoredId = existing.id;
-            continue;
-          }
+        if (selection && tab.draftId !== selection.id) continue;
+        const point = tab.draftId ? checkpointsById.get(tab.draftId) : undefined;
+        if (selection && !point) continue;
+        if (!selection?.allowOlder && point?.version && point.version !== tab.checkpointVersion) {
+          // Leave it in the recovery list and avoid reopening it as a recent file.
+          deferredForCheckpoint = true;
+          continue;
+        }
+        const id = tab.draftId ?? nextId();
+        if (get().docs.some((doc) => doc.id === id)) continue;
 
+        const clean = (path: string) =>
+          get().docs.find((doc) => doc.file?.path === path && !isDirty(doc));
+        let change: DiskChange | null = null;
+        if (tab.path) {
           const [authorized] = await invoke('authorize_paths', { paths: [tab.path] }).catch(
             () => [],
           );
           if (!canRestore()) return false;
-          const open =
-            authorized === tab.path ? await openDocumentOnce(authorized).catch(() => null) : null;
+          if (authorized === tab.path) change = await readDisk(authorized);
           if (!canRestore()) return false;
-
-          if (open?.identity.path === tab.path) {
-            const dup = get().docs.find((d) => d.file?.path === open.identity.path);
-            if (dup) {
-              const overlaid = applyUnsavedOverlay(dup, tab, { kind: 'changed', disk: open });
-              set((s) => ({
-                docs: updateDoc(s.docs, dup.id, {
-                  ...overlaid,
-                  generation: dup.generation + 1,
-                }),
-              }));
-              firstRestoredId ??= dup.id;
-              if (tab.active) activeRestoredId = dup.id;
-              continue;
-            }
-            const id = nextId();
-            const doc = applyUnsavedOverlay(docFromOpenResult(id, open), tab, {
-              kind: 'changed',
-              disk: open,
-            });
-            set((s) => ({ docs: [...s.docs, doc] }));
-            if (doc.kind === 'markdown') {
-              void rebindDocumentRoot(id, open.identity.path).then((bound) => {
-                const current = get().docs.find((entry) => entry.id === id);
-                if (bound && current?.file?.path === open.identity.path) {
-                  set((s) => ({
-                    docs: updateDoc(s.docs, id, {
-                      assetRootRevision: current.assetRootRevision + 1,
-                    }),
-                  }));
-                }
-              });
-            }
-            firstRestoredId ??= id;
-            if (tab.active) activeRestoredId = id;
-            continue;
-          }
         }
 
-        const id = nextId();
-        const fallback = newUntitledMarkdown(id);
-        fallback.kind = tab.kind;
-        const doc = applyUnsavedOverlay(fallback, tab, null);
-        set((s) => ({ docs: [...s.docs, doc] }));
+        if (point) {
+          // The Hot Exit write recorded this checkpoint version. Claim it
+          // without reading a second copy of the text.
+          try {
+            await invoke('draft_claim_session', { id, version: point.version });
+          } catch {
+            continue;
+          }
+          if (!canRestore()) return false;
+        }
+        const opened = change?.kind === 'changed' ? change.disk : null;
+        const base = opened ? docFromOpenResult(id, opened) : newUntitledMarkdown(id);
+        base.kind = tab.kind;
+        const existing = opened && clean(opened.identity.path);
+        const fresh = applyUnsavedOverlay(base, tab, change);
+        sessionTabs.add(id);
+        if (point) draftWriter.adopt(fresh, point.savedAtMs, false);
+        const current = existing ? acquireWritableSnapshot(existing.id) : null;
+        if (current && !isDirty(current)) {
+          releaseDoc(current.id);
+          draftWriter.forget(current.id);
+          set((state) => ({
+            docs: state.docs.map((doc) => (doc.id === current.id ? fresh : doc)),
+            activeId: state.activeId === current.id ? fresh.id : state.activeId,
+          }));
+        } else set((state) => ({ docs: [...state.docs, fresh] }));
+        if (opened && fresh.kind === 'markdown') {
+          void rebindDocumentRoot(id, opened.identity.path).then((bound) => {
+            const current = get().docs.find(
+              (doc) => doc.id === id && doc.file?.path === opened.identity.path,
+            );
+            if (bound && current)
+              set((state) => ({
+                docs: updateDoc(state.docs, id, {
+                  assetRootRevision: current.assetRootRevision + 1,
+                }),
+              }));
+          });
+        }
         firstRestoredId ??= id;
         if (tab.active) activeRestoredId = id;
       }
 
       const targetId = activeRestoredId ?? firstRestoredId;
       if (targetId) get().activate(targetId);
-      return firstRestoredId !== null;
+      return firstRestoredId !== null || (!selection && deferredForCheckpoint);
     },
 
     restoreLastSession: async (canRestore) => {
@@ -1521,8 +1728,26 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             return false;
           }
           if (change.kind === 'changed') {
+            // Replace the reviewed snapshot before awaiting draft cleanup.
             replaceFromDisk(current, docFromOpenResult(id, change.disk));
+            const cleaned = (await forgetSessionTab(id)) && (await draftWriter.flush(id));
+            if (!cleaned) get().pushToast(t('draftCleanupFailed'));
           } else {
+            if (!(await forgetSessionTab(id)) || !(await draftWriter.clear(id))) {
+              showMessage('draftCleanupFailed');
+              return false;
+            }
+            const latest = acquireWritableSnapshot(id);
+            if (
+              get().modal !== modal ||
+              latest?.revision !== current.revision ||
+              latest.generation !== current.generation ||
+              latest.file !== current.file
+            ) {
+              if (latest && get().prefs.keepDrafts) draftWriter.retry(latest);
+              showMessage('draftDiscardNewInput');
+              return false;
+            }
             get().closeDoc(id);
           }
           return true;
@@ -1549,21 +1774,46 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     requestWindowClose: async () => {
-      // Hot Exit: flush every mounted editor, persist any unsaved tabs, and
-      // let the window close without prompting.
-      flushAllEditors();
-      const snapshot = buildUnsavedSessionSnapshot(get());
+      if (closingWindow) return;
+      closingWindow = true;
       try {
-        await invoke('save_unsaved_session', { snapshot });
-      } catch (e) {
-        if (snapshot.tabs.length > 0) {
-          get().pushToast(
-            t('saveFailed', { error: isFileError(e) ? describeFileError(e) : String(e) }),
-          );
+        while (true) {
+          flushAllEditors();
+          if (draftsSupported()) {
+            await Promise.all(get().docs.map((doc) => draftWriter.flush(doc.id)));
+            flushAllEditors();
+          }
+          const state = get();
+          const snapshot = buildUnsavedSessionSnapshot(state);
+          try {
+            await invoke('save_unsaved_session', { snapshot });
+          } catch (error) {
+            if (snapshot.tabs.length > 0) {
+              get().pushToast(
+                t('saveFailed', {
+                  error: isFileError(error) ? describeFileError(error) : String(error),
+                }),
+              );
+              return;
+            }
+          }
+          if (draftsSupported()) {
+            for (const tab of snapshot.tabs) if (tab.draftId) sessionTabs.add(tab.draftId);
+          }
+          flushAllEditors();
+          const current = get();
+          if (
+            state.docs !== current.docs ||
+            state.activeId !== current.activeId ||
+            state.workspaceDir !== current.workspaceDir
+          )
+            continue;
+          await invoke('confirm_close').catch(() => undefined);
           return;
         }
+      } finally {
+        closingWindow = false;
       }
-      await invoke('confirm_close').catch(() => undefined);
     },
 
     requestClose: (id) => get().requestCloseTabs([id]),
@@ -1586,6 +1836,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     closeDoc: (id) => {
       releaseDoc(id);
+      draftWriter.forget(id);
       set((s) => {
         const idx = s.docs.findIndex((d) => d.id === id);
         const docs = s.docs.filter((d) => d.id !== id);
@@ -1635,7 +1886,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }
         if (action === 'save') {
           if (!(await saveBeforeLeaving()) || get().modal !== modal) return;
-        } else if (action !== 'discard') return;
+        } else if (
+          action !== 'discard' ||
+          !(await clearDraftsBeforeDiscard(get().docs.map((doc) => doc.id))) ||
+          get().modal !== modal
+        )
+          return;
         if (modal.targetPath) await enterFolder(modal.targetPath);
         return;
       }
@@ -1646,6 +1902,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           return;
         }
         if (action === 'discard') {
+          if (!(await clearDraftsBeforeDiscard([docId])) || get().modal !== modal) return;
           get().closeDoc(docId);
           get().requestCloseTabs(modal.remainingCloseIds ?? []);
           return;
@@ -1779,32 +2036,36 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     markExternalChange: async (path) => {
-      const doc = get().docs.find((d) => d.file?.path === path);
-      if (!doc) return;
-      const check = Symbol();
-      externalChecks.set(path, check);
-      const current = () => get().docs.find((d) => d.id === doc.id && d.file?.path === path);
-      try {
-        // The save response can arrive after the watcher echo.
-        await saveQueues.get(doc.id)?.catch(() => undefined);
-        const before = current();
-        if (!before || externalChecks.get(path) !== check) return;
-        acquireWritableSnapshot(doc.id);
-        const isLatest = () =>
-          externalChecks.get(path) === check && current()?.file === before.file;
-        const disk = await invoke('stat_document', { path }).catch(() => null);
-        if (!isLatest()) return;
-        if (disk?.path === path && disk.fileToken === before.file?.fileToken) {
-          acquireWritableSnapshot(doc.id);
-          setDiskChange(doc.id, null);
-          return;
-        }
-        await serializeDiskChange(doc.id, async () => {
-          if (isLatest()) await refreshFromDisk(doc.id, path, isLatest);
-        });
-      } finally {
-        if (externalChecks.get(path) === check) externalChecks.delete(path);
-      }
+      // Independently recovered drafts can share a path in this window.
+      const docs = get().docs.filter((doc) => doc.file?.path === path);
+      await Promise.all(
+        docs.map(async ({ id }) => {
+          const check = Symbol();
+          externalChecks.set(id, check);
+          const current = () => get().docs.find((doc) => doc.id === id && doc.file?.path === path);
+          try {
+            // The save response can arrive after the watcher echo.
+            await saveQueues.get(id)?.catch(() => undefined);
+            const before = current();
+            if (!before || externalChecks.get(id) !== check) return;
+            acquireWritableSnapshot(id);
+            const isLatest = () =>
+              externalChecks.get(id) === check && current()?.file === before.file;
+            const disk = await invoke('stat_document', { path }).catch(() => null);
+            if (!isLatest()) return;
+            if (disk?.path === path && disk.fileToken === before.file?.fileToken) {
+              acquireWritableSnapshot(id);
+              setDiskChange(id, null);
+              return;
+            }
+            await serializeDiskChange(id, async () => {
+              if (isLatest()) await refreshFromDisk(id, path, isLatest);
+            });
+          } finally {
+            if (externalChecks.get(id) === check) externalChecks.delete(id);
+          }
+        }),
+      );
     },
 
     pushToast: (text) =>
