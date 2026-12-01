@@ -36,7 +36,11 @@ export interface PageResult {
   eof: boolean;
 }
 
-export type OverwritePolicy = 'failIfExists' | 'overwrite';
+export type OverwritePolicy =
+  { kind: 'failIfExists' } | { kind: 'overwrite'; expectedToken: string };
+
+export type SaveAsResult =
+  { kind: 'saved'; identity: FileIdentity } | { kind: 'conflict'; targetToken: string | null };
 
 export interface AssetInfo {
   assetId: string;

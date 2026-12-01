@@ -113,15 +113,18 @@ function backendWith(
         },
       });
     },
-    save_text_document_as: ({ path, text }) => {
-      files[path] = { kind: 'markdown', text };
+    save_text_document_as: ({ path, kind, text }) => {
+      files[path] = { kind, text };
       return Promise.resolve({
-        path,
-        displayName: path.split('/').pop() ?? path,
-        kind: 'markdown',
-        fileToken: 'tok3-' + path,
-        sizeBytes: text.length,
-        modifiedAtMs: 2,
+        kind: 'saved',
+        identity: {
+          path,
+          displayName: path.split('/').pop() ?? path,
+          kind,
+          fileToken: 'tok3-' + path,
+          sizeBytes: text.length,
+          modifiedAtMs: 2,
+        },
       });
     },
     stat_document: ({ path }) =>

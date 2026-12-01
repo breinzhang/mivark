@@ -1,6 +1,7 @@
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 
@@ -277,12 +278,156 @@ pub fn read_head(path: &Path, n: u64) -> Result<Vec<u8>, FileError> {
     Ok(buf)
 }
 
-/// Atomic replace: write to a unique temp file in the same directory, flush +
-/// fsync, then rename over the target. std::fs::rename is atomic on POSIX and
-/// maps to MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows/NTFS. Original
-/// permissions are carried over; the temp file is removed on any failure so a
-/// failed save never truncates or corrupts the existing file.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+#[cfg(target_os = "macos")]
+pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    // RENAME_EXCL prevents replacing a file created after the name check.
+    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(source: *const u16, destination: *const u16) -> i32;
+    }
+    let source: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
+    let destination: Vec<_> = destination.as_os_str().encode_wide().chain([0]).collect();
+    if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Bind overwrite consent to the destination path and its exact bytes.
+/// Stream the file so even large destinations use bounded memory.
+pub fn overwrite_token(path: &Path) -> Result<Option<String>, FileError> {
+    let missing = |err: &io::Error| err.kind() == io::ErrorKind::NotFound;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Ok(None),
+        Err(err) if missing(&err) => return Ok(None),
+        Err(err) => return Err(io_error(&path.to_string_lossy(), &err)),
+        Ok(_) => {}
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The leaf may change after symlink_metadata.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(err) if missing(&err) => return Ok(None),
+        #[cfg(unix)]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
+        Err(err) => return Err(io_error(&path.to_string_lossy(), &err)),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|err| io_error(&path.to_string_lossy(), &err))?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let mut hasher = Sha256::new();
+    let path_bytes = path.as_os_str().as_encoded_bytes();
+    hasher.update((path_bytes.len() as u64).to_be_bytes());
+    hasher.update(path_bytes);
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| io_error(&path.to_string_lossy(), &err))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    // A rename during the scan can leave the open handle reading an older
+    // file, so check the path again before accepting the observed bytes.
+    let latest = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if missing(&err) => return Ok(None),
+        Err(err) => return Err(io_error(&path.to_string_lossy(), &err)),
+    };
+    Ok(same_overwrite_target(&meta, &latest).then(|| hex::encode(hasher.finalize())))
+}
+
+fn same_overwrite_target(before: &fs::Metadata, latest: &fs::Metadata) -> bool {
+    if !latest.is_file()
+        || before.len() != latest.len()
+        || before.modified().ok() != latest.modified().ok()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        before.dev() == latest.dev()
+            && before.ino() == latest.ino()
+            && before.ctime() == latest.ctime()
+            && before.ctime_nsec() == latest.ctime_nsec()
+    }
+    #[cfg(windows)]
+    {
+        before.created().ok() == latest.created().ok()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AtomicWrite {
+    CreateNew,
+    Replace,
+}
+
+/// Stage and sync bytes in the destination directory before making them
+/// visible atomically. CreateNew cannot replace an existing directory entry.
+/// Replace runs a final version check immediately before rename. The check
+/// and rename are separate system calls, so this is not a cross-process CAS.
+pub fn atomic_write(
+    path: &Path,
+    bytes: &[u8],
+    mode: AtomicWrite,
+    before_commit: impl FnOnce() -> Result<(), FileError>,
+) -> Result<(), FileError> {
     let dir = path.parent().ok_or_else(|| {
         FileError::new(
             FileErrorCode::InvalidPath,
@@ -290,59 +435,62 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
             false,
         )
     })?;
-    let file_name = path.file_name().ok_or_else(|| {
-        FileError::new(
+    if path.file_name().is_none() {
+        return Err(FileError::new(
             FileErrorCode::InvalidPath,
             crate::locale::text("targetNameMissing"),
             false,
-        )
-    })?;
-
-    #[cfg(unix)]
-    let original_permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
-
-    let mut tmp = dir.to_path_buf();
-    let tmp_name = format!(
-        ".{}.mivark-tmp-{}",
-        file_name.to_string_lossy(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    );
-    tmp.push(tmp_name);
-
-    let write_all = |tmp: &PathBuf| -> Result<(), FileError> {
-        let mut f = std::fs::File::create(tmp).map_err(|e| io_error(&tmp.to_string_lossy(), &e))?;
-        f.write_all(bytes)
-            .map_err(|e| io_error(&tmp.to_string_lossy(), &e))?;
-        f.sync_all()
-            .map_err(|e| io_error(&tmp.to_string_lossy(), &e))?;
-        Ok(())
-    };
-
-    let result = write_all(&tmp);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+        ));
     }
+    let temp = dir.join(format!(".mivark-tmp-{:016x}", rand::random::<u64>()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
 
-    #[cfg(unix)]
-    if let Some(permissions) = original_permissions {
-        let _ = std::fs::set_permissions(&tmp, permissions);
-    }
+    let staged = (|| {
+        file.write_all(bytes)
+            .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
+        #[cfg(unix)]
+        if mode == AtomicWrite::Replace
+            && let Ok(meta) = fs::symlink_metadata(path)
+            && meta.is_file()
+        {
+            let _ = file.set_permissions(meta.permissions());
+        }
+        file.sync_all()
+            .map_err(|err| io_error(&temp.to_string_lossy(), &err))
+    })();
+    // Close the handle before moving or deleting the temp file on Windows.
+    drop(file);
 
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io_error(&path.to_string_lossy(), &e));
+    let committed = staged.and_then(|()| before_commit()).and_then(|()| {
+        match mode {
+            AtomicWrite::CreateNew => rename_exclusive(&temp, path),
+            AtomicWrite::Replace => fs::rename(&temp, path),
+        }
+        .map_err(|err| {
+            if mode == AtomicWrite::CreateNew && err.kind() == io::ErrorKind::AlreadyExists {
+                FileError::new(
+                    FileErrorCode::PathExists,
+                    crate::locale::text("overwriteConfirmationRequired"),
+                    true,
+                )
+            } else {
+                io_error(&path.to_string_lossy(), &err)
+            }
+        })
+    });
+    if let Err(err) = committed {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
     }
 
     // Best-effort directory fsync so the rename itself is durable.
     #[cfg(unix)]
-    {
-        if let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
+    if let Ok(dir) = fs::File::open(dir) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }
@@ -350,6 +498,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mivark_files_{name}_{}", std::process::id()));
@@ -429,7 +578,7 @@ mod tests {
         std::fs::write(&target, b"old-bytes").unwrap();
         let before = std::fs::read(&target).unwrap();
 
-        atomic_write(&target, b"new-bytes!").unwrap();
+        atomic_write(&target, b"new-bytes!", AtomicWrite::Replace, || Ok(())).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new-bytes!");
         // No temp residue left behind.
         let residue: Vec<_> = std::fs::read_dir(&dir)
@@ -442,32 +591,60 @@ mod tests {
     }
 
     #[test]
-    fn atomic_write_failure_keeps_original() {
-        let dir = tmpdir("atomic_fail");
+    fn atomic_create_keeps_a_target_created_after_the_temp_is_synced() {
+        let dir = tmpdir("atomic_create_race");
+        let target = dir.join("新文件.md");
+        let error = atomic_write(&target, b"local draft", AtomicWrite::CreateNew, || {
+            assert!(!target.exists());
+            let staged = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+            assert_eq!(fs::read(staged).unwrap(), b"local draft");
+            fs::write(&target, b"external writer").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, FileErrorCode::PathExists);
+        assert_eq!(fs::read(&target).unwrap(), b"external writer");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_replace_cleans_up_if_the_rename_fails() {
+        let dir = tmpdir("atomic_replace_rename_failure");
+        let target = dir.join("target.md");
+        fs::create_dir(&target).unwrap();
+        assert!(atomic_write(&target, b"draft", AtomicWrite::Replace, || Ok(())).is_err());
+        assert!(target.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_writes_fail_in_read_only_directory_without_touching_the_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("atomic_read_only");
         let target = dir.join("note.md");
-        std::fs::write(&target, b"precious").unwrap();
-        // A directory cannot replace a file via rename; forces an error path.
-        let blocker = dir.join("blocker");
-        std::fs::create_dir(&blocker).unwrap();
-        // Target itself stays a file; simulate failure by making the temp
-        // creation fail: use a read-only parent on unix.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perm = std::fs::metadata(&dir).unwrap().permissions();
-            perm.set_mode(0o500);
-            std::fs::set_permissions(&dir, perm.clone()).unwrap();
-            let err = atomic_write(&target, b"nope");
-            perm.set_mode(0o700);
-            std::fs::set_permissions(&dir, perm).unwrap();
-            assert!(err.is_err(), "write into read-only dir must fail");
-            assert_eq!(
-                std::fs::read(&target).unwrap(),
-                b"precious",
-                "original must survive"
-            );
-        }
-        let _ = blocker; // silence unused on non-unix
+        let new_path = dir.join("new.md");
+        fs::write(&target, b"precious").unwrap();
+        let original_permissions = fs::metadata(&dir).unwrap().permissions();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let replace_error = atomic_write(&target, b"draft", AtomicWrite::Replace, || Ok(()));
+        let create_error = atomic_write(&new_path, b"draft", AtomicWrite::CreateNew, || Ok(()));
+        fs::set_permissions(&dir, original_permissions).unwrap();
+
+        assert_eq!(
+            replace_error.unwrap_err().code,
+            FileErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            create_error.unwrap_err().code,
+            FileErrorCode::PermissionDenied
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
+        assert!(!new_path.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -510,7 +687,7 @@ mod tests {
             ("over", vec![b'x'; (CONTENT_HASH_LIMIT + 1) as usize]),
         ] {
             let f = dir.join(format!("{name}.md"));
-            atomic_write(&f, &payload).unwrap();
+            atomic_write(&f, &payload, AtomicWrite::Replace, || Ok(())).unwrap();
             let written = token_for_written(&f, &payload).unwrap();
             let reread = current_token(&f).unwrap();
             assert_eq!(

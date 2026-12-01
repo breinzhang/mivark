@@ -117,7 +117,7 @@ pub fn save_window_snapshot(
     }
     let bytes = serde_json::to_vec_pretty(&stored)
         .map_err(|e| FileError::new(crate::error::FileErrorCode::Unknown, e.to_string(), false))?;
-    files::atomic_write(file, &bytes)?;
+    files::atomic_write(file, &bytes, files::AtomicWrite::Replace, || Ok(()))?;
     set_private_file_permissions(file);
     Ok(())
 }
@@ -150,9 +150,7 @@ pub fn load_merged_snapshot(file: &Path) -> Result<Option<UnsavedSessionSnapshot
 
     for (_label, session) in ordered {
         if workspace_dir.is_none() {
-            workspace_dir = session
-                .workspace_dir
-                .filter(|dir| !dir.trim().is_empty());
+            workspace_dir = session.workspace_dir.filter(|dir| !dir.trim().is_empty());
         }
         for mut tab in session.tabs {
             if let Some(path) = tab.path.as_ref() {
@@ -218,10 +216,8 @@ mod tests {
     use super::*;
 
     fn temp_session_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "mivark_session_{name}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("mivark_session_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir.join("session").join(SESSION_FILE_NAME)
     }

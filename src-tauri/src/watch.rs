@@ -101,7 +101,8 @@ mod tests {
         .unwrap();
         watcher.watch(&file).unwrap();
         let observations = [b"second".as_slice(), b"third".as_slice()].map(|bytes| {
-            crate::files::atomic_write(&file, bytes).unwrap();
+            crate::files::atomic_write(&file, bytes, crate::files::AtomicWrite::Replace, || Ok(()))
+                .unwrap();
             std::iter::from_fn(|| receive.recv_timeout(Duration::from_secs(5)).ok())
                 .any(|observed| observed == bytes)
         });

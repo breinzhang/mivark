@@ -73,13 +73,19 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
       return Promise.resolve({ identity: ident(path, f.bytes) });
     },
     save_text_document_as: ({ path, text, eol, hasBom, overwritePolicy }) => {
-      if (files.has(path) && overwritePolicy === 'failIfExists') {
-        throw { code: 'PATH_EXISTS', message: 'exists', recoverable: true } satisfies FileError;
+      const existing = files.get(path);
+      const targetToken = existing ? tokenOf(existing) : null;
+      if (
+        overwritePolicy.kind === 'failIfExists'
+          ? existing
+          : overwritePolicy.expectedToken !== targetToken
+      ) {
+        return Promise.resolve({ kind: 'conflict', targetToken });
       }
       const saved = text.replace(/\n/g, eol === 'crlf' ? '\r\n' : '\n');
       const f: MockFile = { bytes: (hasBom ? '\uFEFF' : '') + saved, eol, hasBom };
       files.set(path, f);
-      return Promise.resolve(ident(path, f.bytes));
+      return Promise.resolve({ kind: 'saved', identity: ident(path, f.bytes) });
     },
     stat_document: ({ path }) => {
       const f = files.get(path);
@@ -680,6 +686,91 @@ describe('document store save/conflict flows', () => {
     expect(useAppStore.getState().modal).toBeNull();
   });
 
+  it('blocks Save As to another tab both initially and after the dialog opens', async () => {
+    const source = '/dir/source.md';
+    const target = '/dir/target.md';
+    const files = new Map<string, MockFile>([
+      [source, { bytes: '# original\n', eol: 'lf', hasBom: false }],
+      [target, { bytes: '# target\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    const write = vi.spyOn(backend, 'save_text_document_as');
+    setIpcBackend(backend);
+    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
+    const st = () => useAppStore.getState();
+    await st().openPaths([source, target]);
+    const [sourceDoc, targetDoc] = st().docs;
+    st().applyEdit(sourceDoc!.id, '# source draft\n');
+    st().applyEdit(targetDoc!.id, '# target draft\n');
+
+    expect(await st().saveAs(sourceDoc!.id, target)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(st().docs.map((doc) => doc.canonicalText)).toEqual([
+      '# source draft\n',
+      '# target draft\n',
+    ]);
+    expect(st().toasts.at(-1)?.text).toContain('另一个标签页');
+
+    st().closeDoc(targetDoc!.id);
+    expect(await st().saveAs(sourceDoc!.id, target)).toBe(false);
+    expect(st().modal?.kind).toBe('overwrite');
+    await st().openPaths([target]);
+    await st().resolveModal('overwrite');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(files.get(target)?.bytes).toBe('# target\n');
+    expect(st().docs.map((doc) => doc.file?.path)).toEqual([source, target]);
+    expect(st().docs[0]?.canonicalText).toBe('# source draft\n');
+    expect(isDirty(st().docs[0]!)).toBe(true);
+  });
+
+  it('keeps the source and its unsaved text when Save As fails with a permission error', async () => {
+    const source = '/dir/source.md';
+    const files = new Map<string, MockFile>([
+      [source, { bytes: '# original\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    backend.save_text_document_as = () =>
+      Promise.reject({ code: 'PERMISSION_DENIED', message: 'denied', recoverable: false });
+    setIpcBackend(backend);
+    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
+    const st = () => useAppStore.getState();
+    await st().openPaths([source]);
+    const id = st().activeId!;
+    st().applyEdit(id, '# source draft\n');
+    expect(await st().saveAs(id, '/readonly/copy.md')).toBe(false);
+    const current = st().docs[0]!;
+    expect(current.canonicalText).toBe('# source draft\n');
+    expect(current.file?.path).toBe(source);
+    expect(isDirty(current)).toBe(true);
+    expect(files.get(source)?.bytes).toBe('# original\n');
+    expect(st().toasts.at(-1)?.text).toContain('权限');
+  });
+
+  it('resumes the pending close only after an untitled draft is saved to the confirmed target', async () => {
+    const target = '/dir/untitled.md';
+    const files = new Map<string, MockFile>([
+      [target, { bytes: '# existing\n', eol: 'lf', hasBom: false }],
+    ]);
+    setIpcBackend(makeBackend(files));
+    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
+    const st = () => useAppStore.getState();
+    st().openNewMarkdown();
+    const id = st().activeId!;
+    st().applyEdit(id, '# untitled draft\n');
+    st().requestClose(id);
+    await st().resolveModal('save');
+    expect(st().modal?.kind).toBe('overwrite');
+    await st().resolveModal('cancel');
+    expect(st().modal?.kind).toBe('confirm-close');
+    expect(isDirty(st().docs[0]!)).toBe(true);
+
+    await st().resolveModal('save');
+    await st().resolveModal('overwrite');
+    expect(st().modal).toBeNull();
+    expect(st().docs).toHaveLength(0);
+    expect(files.get(target)?.bytes).toBe('# untitled draft\n');
+  });
+
   it('preview tab with unflushed edits is pinned, never silently deleted (R05)', async () => {
     const files = new Map<string, MockFile>([
       ['/dir/a.md', { bytes: '# a\n', eol: 'lf', hasBom: false }],
@@ -820,6 +911,39 @@ describe('document store save/conflict flows', () => {
     expect(await backend.load_unsaved_session()).toBeNull();
   });
 
+  it('Hot Exit restores the source draft without carrying over pending overwrite consent', async () => {
+    const source = '/dir/source.md';
+    const target = '/dir/target.md';
+    const files = new Map<string, MockFile>([
+      [source, { bytes: '# original\n', eol: 'lf', hasBom: false }],
+      [target, { bytes: '# target\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    const confirmClose = vi.spyOn(backend, 'confirm_close');
+    setIpcBackend(backend);
+    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [], workspaceDir: null });
+    const st = () => useAppStore.getState();
+    await st().openPaths([source]);
+    const id = st().activeId!;
+    st().applyEdit(id, '# source draft\n');
+    expect(await st().saveAs(id, target)).toBe(false);
+    expect(st().modal?.targetPath).toBe(target);
+
+    await st().requestWindowClose();
+    expect(confirmClose).toHaveBeenCalledOnce();
+    const snapshot = await backend.load_unsaved_session();
+    expect(snapshot?.tabs).toHaveLength(1);
+    expect(files.get(target)?.bytes).toBe('# target\n');
+
+    files.get(source)!.bytes = '# changed on disk\n';
+    useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
+    await st().restoreLastSession(() => true);
+    expect(st().docs[0]?.file?.path).toBe(source);
+    expect(st().docs[0]?.canonicalText).toBe('# source draft\n');
+    expect(st().docs[0]?.externalChanged?.kind).toBe('changed');
+    expect(st().modal).toBeNull();
+  });
+
   it('window close stays open with toast if saving unsaved session fails', async () => {
     let confirmations = 0;
     const files = new Map<string, MockFile>([
@@ -948,7 +1072,7 @@ describe('document store save/conflict flows', () => {
     };
     backend.save_text_document_as = () => {
       writeSpy();
-      return Promise.resolve(ident('/dir/copy.md', 'x'));
+      return Promise.resolve({ kind: 'saved', identity: ident('/dir/copy.md', 'x') });
     };
     const st = () => useAppStore.getState();
     const id = st().docs[0]?.id ?? '';
@@ -958,7 +1082,14 @@ describe('document store save/conflict flows', () => {
     expect(await st().saveAs(id)).toBe(false);
     // Overwrite entry is guarded too (unreachable in practice since the
     // dialog never opens, but the branch must not write).
-    useAppStore.setState({ modal: { kind: 'overwrite', docId: id, targetPath: '/dir/big.md' } });
+    useAppStore.setState({
+      modal: {
+        kind: 'overwrite',
+        docId: id,
+        targetPath: '/dir/copy.md',
+        targetToken: 'test-token',
+      },
+    });
     await st().resolveModal('overwrite');
     expect(writeSpy).not.toHaveBeenCalled();
     expect(st().toasts.some((t) => t.text.includes('只读'))).toBe(true);

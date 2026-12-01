@@ -58,12 +58,28 @@ pub struct SaveResult {
     pub identity: FileIdentity,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum OverwritePolicy {
-    /// Fail when destination exists (caller then confirms and retries).
     FailIfExists,
-    Overwrite,
+    Overwrite { expected_token: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SaveAsResult {
+    Saved { identity: FileIdentity },
+    // A missing token means there is no regular file at the selected path
+    // that may be offered for replacement.
+    Conflict { target_token: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize)]

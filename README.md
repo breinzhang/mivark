@@ -28,6 +28,8 @@
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
   - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
   - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown files without a disk conflict. Writes check the disk version and replace files atomically. JSON uses manual save.
+  - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.
+  - Replacement checks the destination again just before the atomic rename. An independent process can still write between the check and rename.
   - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. Hot Exit restores the draft and checks it against the current disk version when you reopen Mivark.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.

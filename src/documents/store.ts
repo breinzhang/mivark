@@ -46,8 +46,9 @@ export interface ModalState {
   kind:
     'about' | 'conflict' | 'confirm-close' | 'overwrite' | 'confirm-folder' | 'open-folder-window';
   docId: string;
-  /** SaveAs destination awaiting overwrite confirmation (R01). */
   targetPath?: string;
+  /** Version observed at targetPath. Null when the target cannot be overwritten. */
+  targetToken?: string | null;
   remainingCloseIds?: string[];
   returnTo?: ModalState;
   message?: MessageKey;
@@ -544,6 +545,14 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   };
 
   const externalChecks = new Map<string, symbol>();
+  const savingAs = new Set<string>();
+  let resolvingOverwrite = false;
+
+  const targetIsBeingSaved = (path: string, restored = false) => {
+    if (!savingAs.has(path)) return false;
+    if (!restored) get().pushToast(t('saveAsTargetOpeningBlocked'));
+    return true;
+  };
 
   const setDiskChange = (id: string, change: DiskChange | null) => {
     const previous = get().docs.find((doc) => doc.id === id)?.externalChanged;
@@ -738,28 +747,44 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     target: string,
     overwritePolicy: OverwritePolicy,
   ) => {
-    const identity = await invoke('save_text_document_as', {
-      path: target,
-      kind: doc.kind,
-      text: doc.canonicalText,
-      eol: doc.eol,
-      hasBom: doc.hasBom,
-      overwritePolicy,
-    });
-    // Relative Markdown images must be re-resolved against the new root.
-    const movedRoot = doc.kind === 'markdown';
-    const bound = !movedRoot || (await rebindDocumentRoot(doc.id, identity.path));
-    set((s) => ({
-      docs: updateDoc(s.docs, doc.id, {
-        file: identity,
-        savedRevision: doc.revision,
-        externalChanged: null,
-        ...(movedRoot && {
-          assetRootRevision: (s.docs.find((d) => d.id === doc.id)?.assetRootRevision ?? 0) + 1,
+    if (get().docs.some((other) => other.id !== doc.id && other.file?.path === target)) {
+      get().pushToast(t('saveAsTargetAlreadyOpen'));
+      return null;
+    }
+    if (savingAs.has(target) || (mutatingPath && pathsWithin(target, mutatingPath))) {
+      get().pushToast(t('saveAsTargetBusy'));
+      return null;
+    }
+    savingAs.add(target);
+    try {
+      const result = await invoke('save_text_document_as', {
+        path: target,
+        kind: doc.kind,
+        text: doc.canonicalText,
+        eol: doc.eol,
+        hasBom: doc.hasBom,
+        overwritePolicy,
+      });
+      if (result.kind === 'conflict') return result;
+      const { identity } = result;
+      // Relative Markdown images must be re-resolved against the new root.
+      const movedRoot = doc.kind === 'markdown';
+      const bound = !movedRoot || (await rebindDocumentRoot(doc.id, identity.path));
+      set((s) => ({
+        docs: updateDoc(s.docs, doc.id, {
+          file: identity,
+          savedRevision: doc.revision,
+          externalChanged: null,
+          ...(movedRoot && {
+            assetRootRevision: (s.docs.find((d) => d.id === doc.id)?.assetRootRevision ?? 0) + 1,
+          }),
         }),
-      }),
-    }));
-    if (!bound) get().pushToast(t('imageRootFailed'));
+      }));
+      if (!bound) get().pushToast(t('imageRootFailed'));
+      return result;
+    } finally {
+      savingAs.delete(target);
+    }
   };
 
   const performSaveAs = async (id: string, destination?: string): Promise<boolean> => {
@@ -774,6 +799,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       get().pushToast(t('pagedSaveAsDenied'));
       return false;
     }
+    const originModal = get().modal;
     let target = destination ?? null;
     try {
       if (!target) {
@@ -791,7 +817,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       // would write the pre-dialog snapshot. Kind/paged are re-validated too:
       // a reload during the dialog may have swapped the record.
       doc = acquireWritableSnapshot(id);
-      if (!doc || !isTextDocument(doc)) return false;
+      if (!doc || !isTextDocument(doc) || get().modal !== originModal) return false;
       if (doc.paged) {
         get().pushToast(t('pagedSaveAsDenied'));
         return false;
@@ -805,26 +831,32 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }
         return performSave(id);
       }
-      await writeCopy(doc, target, 'failIfExists');
-      return true;
-    } catch (e) {
-      if (isFileError(e)) {
-        if (e.code === 'PATH_EXISTS' && target) {
-          if (get().modal?.kind === 'conflict') {
-            set((state) => ({
-              modal: state.modal && { ...state.modal, message: 'diskConflictCopyExists' },
-            }));
-            return false;
-          }
-          // Remember WHICH destination the user chose (R01): the confirm
-          // dialog must overwrite the picked target, not the original file.
-          set({ modal: { kind: 'overwrite', docId: id, targetPath: target } });
-          return false;
+      const result = await writeCopy(doc, target, { kind: 'failIfExists' });
+      if (result?.kind === 'saved') return true;
+      if (result?.kind === 'conflict' && get().modal === originModal) {
+        if (originModal?.kind === 'conflict') {
+          set({ modal: { ...originModal, message: 'diskConflictCopyExists' } });
+        } else {
+          const pending =
+            originModal?.kind === 'confirm-close' || originModal?.kind === 'confirm-folder'
+              ? originModal
+              : undefined;
+          set({
+            modal: {
+              kind: 'overwrite',
+              docId: id,
+              targetPath: target,
+              targetToken: result.targetToken,
+              returnTo: pending,
+            },
+          });
         }
-        get().pushToast(describeFileError(e));
-        return false;
       }
-      get().pushToast(t('saveAsFailed', { error: String(e) }));
+      return false;
+    } catch (e) {
+      get().pushToast(
+        isFileError(e) ? describeFileError(e) : t('saveAsFailed', { error: String(e) }),
+      );
       return false;
     }
   };
@@ -876,6 +908,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (epoch !== workspaceEpoch || opts?.canOpen?.() === false) return;
         const kind = fileKindForPath(path);
         if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
+        if (targetIsBeingSaved(path, !!restored)) continue;
         if (!kind) {
           get().pushToast(t('unsupportedPath', { path }));
           continue;
@@ -889,6 +922,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           const open = await openDocumentOnce(path);
           if (epoch !== workspaceEpoch || opts?.canOpen?.() === false) return;
           if (mutatingPath && pathsWithin(open.identity.path, mutatingPath)) continue;
+          if (targetIsBeingSaved(open.identity.path, !!restored)) continue;
           // Re-check duplicates AFTER the await (G02): an equivalent path
           // (different string, same file → same canonical identity) may have
           // created a tab while this request was in flight — the pre-await
@@ -1634,44 +1668,60 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }
       }
       if (kind === 'overwrite') {
-        // Overwrite the destination the user actually picked in the save
-        // dialog (R01) — falling back to the current file only when the
-        // modal carries no target (should not happen).
-        const target =
-          modal.targetPath ?? get().docs.find((d) => d.id === docId)?.file?.path ?? null;
-        if (action === 'overwrite' && target) {
-          await serializeDiskChange(docId, async () => {
-            // Snapshot AFTER the modal await (F03): late editor input must be
-            // part of the overwritten file, not left behind in the buffer.
+        const { targetPath, targetToken } = modal;
+        const pending = modal.returnTo ?? null;
+        if (resolvingOverwrite) return;
+        if (action === 'cancel') {
+          set({ modal: pending });
+          return;
+        }
+        if (action !== 'overwrite' || !targetPath || !targetToken) return;
+
+        resolvingOverwrite = true;
+        try {
+          const saved = await serializeDiskChange(docId, async () => {
+            if (get().modal !== modal) return false;
+            // Flush any input that arrived while the confirmation was open.
             const doc = acquireWritableSnapshot(docId);
-            if (!doc || !isTextDocument(doc)) {
-              set({ modal: null });
-              return;
-            }
-            // Defensive (RR03): paged docs can no longer reach the overwrite
-            // dialog, but the write entry stays guarded anyway.
-            if (doc.paged) {
-              get().pushToast(t('pagedOverwriteDenied'));
-              set({ modal: null });
-              return;
-            }
-            if (target === doc.file?.path) {
-              set({ modal: null });
-              await performSave(docId);
-              return;
+            if (!doc || !isTextDocument(doc) || doc.paged || doc.file?.path === targetPath) {
+              if (doc?.paged) get().pushToast(t('pagedOverwriteDenied'));
+              set({ modal: pending });
+              return false;
             }
             try {
-              await writeCopy(doc, target, 'overwrite');
-              set({ modal: null });
-            } catch (e) {
+              const result = await writeCopy(doc, targetPath, {
+                kind: 'overwrite',
+                expectedToken: targetToken,
+              });
+              if (get().modal !== modal) return false;
+              if (result?.kind === 'conflict') {
+                set({
+                  modal: {
+                    ...modal,
+                    targetToken: result.targetToken,
+                    message: result.targetToken ? 'saveAsTargetChanged' : undefined,
+                  },
+                });
+                return false;
+              }
+              set({ modal: pending });
+              return result?.kind === 'saved';
+            } catch (error) {
               get().pushToast(
-                isFileError(e) ? describeFileError(e) : t('saveFailed', { error: String(e) }),
+                isFileError(error)
+                  ? describeFileError(error)
+                  : t('saveFailed', { error: String(error) }),
               );
-              set({ modal: null });
+              if (get().modal === modal) set({ modal: pending });
+              return false;
             }
           });
-        } else {
-          set({ modal: null });
+          const current = acquireWritableSnapshot(docId);
+          if (saved && pending && get().modal === pending && current && !isDirty(current)) {
+            await get().resolveModal('save');
+          }
+        } finally {
+          resolvingOverwrite = false;
         }
         return;
       }

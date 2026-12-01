@@ -12,6 +12,7 @@ import type {
   OverwritePolicy,
   PageResult,
   RecentEntry,
+  SaveAsResult,
   TextFileKind,
   UnsavedSessionSnapshot,
 } from './types';
@@ -61,7 +62,7 @@ export interface IpcBackend {
     eol: Eol;
     hasBom: boolean;
     overwritePolicy: OverwritePolicy;
-  }): Promise<FileIdentity>;
+  }): Promise<SaveAsResult>;
   stat_document(args: { path: string; watch?: boolean }): Promise<FileIdentity>;
   /**
    * Resolve a relative link against the document's directory ON THE RUST

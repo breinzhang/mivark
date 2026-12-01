@@ -127,6 +127,60 @@ test('save conflict compares both versions and saves the draft as a copy', async
   expect(disk.copy).toContain('Local edit.');
 });
 
+test('Save As shows the selected target and requires fresh consent after it changes', async ({
+  page,
+}) => {
+  const target = '/tmp/saved/readme.md';
+  await page.addInitScript(() => localStorage.setItem('mivark.locale', 'en'));
+  await page.goto('/');
+  await page.evaluate(() => {
+    void (
+      window as unknown as { __mivark: { openPaths: (paths: string[]) => void } }
+    ).__mivark.openPaths(['/docs/readme.md']);
+  });
+  await page.getByTestId('mode-source').click();
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.type('\nDraft for the copy.');
+  await page.evaluate((path) => {
+    const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+      __MIVARK_MOCK_FILES__: Record<string, { kind: string; text: string }>;
+    };
+    files[path] = { kind: 'markdown', text: '# First target version\n' };
+  }, target);
+  await page.evaluate(() => {
+    void (
+      window as unknown as { __mivark: { runMenuAction: (action: string) => void } }
+    ).__mivark.runMenuAction('save-as');
+  });
+
+  const dialog = page.getByRole('dialog', { name: 'File Already Exists' });
+  await expect(dialog).toContainText(target);
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  const diskText = (path: string) =>
+    page.evaluate(
+      (file) =>
+        (window as unknown as { __MIVARK_MOCK_FILES__: Record<string, { text: string }> })
+          .__MIVARK_MOCK_FILES__[file]?.text,
+      path,
+    );
+  const original = await diskText('/docs/readme.md');
+  await externalWrite(page, target, '# Changed after confirmation was shown\n');
+  await dialog.getByRole('button', { name: 'Replace' }).click();
+  await expect(dialog.getByRole('status')).toContainText(
+    'The destination has changed. Confirm again to replace it.',
+  );
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
+  expect(await diskText(target)).toBe('# Changed after confirmation was shown\n');
+
+  await dialog.getByRole('button', { name: 'Replace' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  expect(await diskText(target)).toContain('Draft for the copy.');
+  expect(await diskText('/docs/readme.md')).toBe(original);
+});
+
 test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => {

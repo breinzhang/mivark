@@ -8,10 +8,11 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::assets::AssetRegistry;
 use crate::error::{FileError, FileErrorCode, io_error};
-use crate::files::{self, PAGE_MAX_BYTES};
-use crate::paths::{PathRegistry, ensure_regular_file};
+use crate::files::{self, AtomicWrite, PAGE_MAX_BYTES};
+use crate::paths::{PathRegistry, canonicalize_lenient, ensure_regular_file};
 use crate::types::{
-    AssetInfo, Eol, FileIdentity, FileKind, OpenResult, OverwritePolicy, PageResult, SaveResult,
+    AssetInfo, Eol, FileIdentity, FileKind, OpenResult, OverwritePolicy, PageResult, SaveAsResult,
+    SaveResult,
 };
 use crate::watch::WatchService;
 
@@ -438,6 +439,34 @@ fn validate_text_save(path: &Path, kind: FileKind) -> Result<(), FileError> {
     }
 }
 
+fn external_modification() -> FileError {
+    FileError::new(
+        FileErrorCode::ExternalModification,
+        crate::locale::text("fileChangedOnDisk"),
+        true,
+    )
+}
+
+// The editor uses the canonical path returned by open or the save picker.
+// Refuse a name that now resolves to a different path, even if its bytes
+// happen to match the reviewed version.
+fn verify_save_path(path: &Path) -> Result<(), FileError> {
+    match canonicalize_lenient(path) {
+        Ok(canonical) if canonical == path => Ok(()),
+        Ok(_) => Err(external_modification()),
+        Err(err) if err.code == FileErrorCode::NotFound => Err(external_modification()),
+        Err(err) => Err(err),
+    }
+}
+
+fn verify_document_version(path: &Path, expected_token: &str) -> Result<(), FileError> {
+    verify_save_path(path)?;
+    if files::current_token(path)? != expected_token {
+        return Err(external_modification());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn save_text_document(
     path: String,
@@ -453,66 +482,132 @@ pub fn save_text_document(
         .lock()
         .expect("workspace files poisoned");
     let requested = Path::new(&path);
+    verify_save_path(requested)?;
     let canonical = state.paths.ensure_authorized(requested)?;
+    if canonical != requested {
+        return Err(external_modification());
+    }
     validate_text_save(&canonical, kind)?;
 
-    // Editor saves use the canonical path returned by open or Save As.
-    // A path retargeted since review must not update a different file, even
-    // when the new target initially has identical bytes.
-    if canonical != requested || files::current_token(&canonical)? != expected_token {
-        return Err(FileError::new(
-            FileErrorCode::ExternalModification,
-            crate::locale::text("fileChangedOnDisk"),
-            true,
-        ));
-    }
-
+    let verify = || verify_document_version(&canonical, &expected_token);
+    verify()?;
     let bytes = files::encode_text(&text, eol, has_bom);
-    files::atomic_write(&canonical, &bytes)?;
+    let mode = if expected_token == files::MISSING_FILE_TOKEN {
+        AtomicWrite::CreateNew
+    } else {
+        AtomicWrite::Replace
+    };
+    files::atomic_write(&canonical, &bytes, mode, verify).map_err(|err| {
+        if err.code == FileErrorCode::PathExists {
+            external_modification()
+        } else {
+            err
+        }
+    })?;
     let token = files::token_for_written(&canonical, &bytes)?;
     let identity = files::file_identity(&canonical, kind, token)?;
     Ok(SaveResult { identity })
 }
 
+fn save_as_conflict(path: &Path) -> Result<SaveAsResult, FileError> {
+    let target_token = match verify_save_path(path) {
+        Ok(()) => files::overwrite_token(path)?,
+        Err(err) if err.code == FileErrorCode::ExternalModification => None,
+        Err(err) => return Err(err),
+    };
+    Ok(SaveAsResult::Conflict { target_token })
+}
+
+fn verify_overwrite_version(path: &Path, expected_token: &str) -> Result<(), FileError> {
+    verify_save_path(path)?;
+    if files::overwrite_token(path)?.as_deref() != Some(expected_token) {
+        return Err(external_modification());
+    }
+    Ok(())
+}
+
+fn save_as_bytes(
+    registry: &PathRegistry,
+    path: &Path,
+    kind: FileKind,
+    overwrite_policy: OverwritePolicy,
+    bytes: &[u8],
+) -> Result<SaveAsResult, FileError> {
+    // Authorize before inspecting the destination's contents. A stale or
+    // retargeted name cannot be offered as an overwrite of another path.
+    let canonical = registry.ensure_authorized(path)?;
+    if canonical != path {
+        return Ok(SaveAsResult::Conflict { target_token: None });
+    }
+    validate_text_save(path, kind)?;
+
+    let written = match overwrite_policy {
+        OverwritePolicy::FailIfExists => {
+            // Existing destinations can be reviewed before staging the draft.
+            // The exclusive rename also handles files that appear later.
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => return save_as_conflict(path),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(io_error(&path.to_string_lossy(), &err)),
+            }
+            files::atomic_write(path, bytes, AtomicWrite::CreateNew, || {
+                verify_save_path(path)
+            })
+        }
+        OverwritePolicy::Overwrite { expected_token } => {
+            files::atomic_write(path, bytes, AtomicWrite::Replace, || {
+                verify_overwrite_version(path, &expected_token)
+            })
+        }
+    };
+    match written {
+        Ok(()) => {
+            let token = files::token_for_written(path, bytes)?;
+            let identity = files::file_identity(path, kind, token)?;
+            Ok(SaveAsResult::Saved { identity })
+        }
+        Err(err)
+            if matches!(
+                err.code,
+                FileErrorCode::PathExists | FileErrorCode::ExternalModification
+            ) =>
+        {
+            save_as_conflict(path)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 #[tauri::command]
-pub fn save_text_document_as(
+pub async fn save_text_document_as(
     path: String,
     kind: FileKind,
     text: String,
     eol: Eol,
     has_bom: bool,
     overwrite_policy: OverwritePolicy,
-    state: State<'_, AppState>,
-) -> Result<FileIdentity, FileError> {
-    let _lock = state
-        .workspace_files
-        .lock()
-        .expect("workspace files poisoned");
-    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
-    validate_text_save(&canonical, kind)?;
-
-    match std::fs::metadata(&canonical) {
-        Ok(_) if overwrite_policy == OverwritePolicy::FailIfExists => {
-            return Err(FileError::new(
-                FileErrorCode::PathExists,
-                crate::locale::text("overwriteConfirmationRequired"),
-                true,
-            ));
+    app: AppHandle,
+) -> Result<SaveAsResult, FileError> {
+    // Large existing destinations are hashed in full on a blocking worker.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _lock = state
+            .workspace_files
+            .lock()
+            .expect("workspace files poisoned");
+        let path = Path::new(&path);
+        let bytes = files::encode_text(&text, eol, has_bom);
+        let result = save_as_bytes(&state.paths, path, kind, overwrite_policy, &bytes)?;
+        if matches!(&result, SaveAsResult::Saved { .. })
+            && let Some(watcher) = state.watcher()
+        {
+            // A watch failure must not turn a committed save into an error.
+            let _ = watcher.watch(path);
         }
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(io_error(&canonical.to_string_lossy(), &e));
-        }
-        _ => {}
-    }
-
-    let bytes = files::encode_text(&text, eol, has_bom);
-    files::atomic_write(&canonical, &bytes)?;
-    let token = files::token_for_written(&canonical, &bytes)?;
-    if let Some(w) = state.watcher() {
-        // A watch failure must not turn a completed atomic save into an error.
-        let _ = w.watch(&canonical);
-    }
-    files::file_identity(&canonical, kind, token)
+        Ok(result)
+    })
+    .await
+    .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
 }
 
 #[tauri::command]
@@ -888,11 +983,173 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_as_accepts_the_frontend_overwrite_policy() {
+    fn save_as_accepts_only_a_version_bound_overwrite_policy() {
         assert_eq!(
-            serde_json::from_str::<OverwritePolicy>(r#""failIfExists""#).unwrap(),
+            serde_json::from_str::<OverwritePolicy>(r#"{"kind":"failIfExists"}"#).unwrap(),
             OverwritePolicy::FailIfExists
         );
+        assert_eq!(
+            serde_json::from_str::<OverwritePolicy>(
+                r#"{"kind":"overwrite","expectedToken":"reviewed"}"#
+            )
+            .unwrap(),
+            OverwritePolicy::Overwrite {
+                expected_token: "reviewed".into()
+            }
+        );
+        assert!(serde_json::from_str::<OverwritePolicy>(r#"{"kind":"overwrite"}"#).is_err());
+        assert_eq!(
+            serde_json::to_value(SaveAsResult::Conflict { target_token: None }).unwrap(),
+            serde_json::json!({ "kind": "conflict", "targetToken": null })
+        );
+    }
+
+    #[test]
+    fn save_as_creates_and_replaces_real_bytes_only_for_the_reviewed_version() {
+        let dir = std::env::temp_dir().join(format!("mivark-save-as-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let paths = PathRegistry::new();
+        let target = paths.authorize(&dir.join("副本.json")).unwrap();
+        let draft = files::encode_text("{\n  \"a\": 1\n}\n", Eol::Crlf, true);
+        let save = |policy| save_as_bytes(&paths, &target, FileKind::Json, policy, &draft).unwrap();
+
+        let SaveAsResult::Saved { identity } = save(OverwritePolicy::FailIfExists) else {
+            panic!("new target should be created");
+        };
+        assert_eq!(identity.file_token, files::sha256_hex(&draft));
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"\xef\xbb\xbf{\r\n  \"a\": 1\r\n}\r\n"
+        );
+
+        // Same-size rewrites of a destination larger than the normal token's
+        // content-hash threshold still invalidate consent.
+        let mut external = vec![b'a'; files::JSON_INLINE_MAX as usize + 1];
+        std::fs::write(&target, &external).unwrap();
+        let SaveAsResult::Conflict {
+            target_token: Some(confirmed),
+        } = save(OverwritePolicy::FailIfExists)
+        else {
+            panic!("existing file requires consent");
+        };
+        external[0] = b'b';
+        std::fs::write(&target, &external).unwrap();
+        let SaveAsResult::Conflict {
+            target_token: Some(fresh),
+        } = save(OverwritePolicy::Overwrite {
+            expected_token: confirmed.clone(),
+        })
+        else {
+            panic!("stale overwrite consent must conflict");
+        };
+        assert_ne!(fresh, confirmed);
+        assert_eq!(
+            Some(&fresh),
+            files::overwrite_token(&target).unwrap().as_ref()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), external);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        let request = OverwritePolicy::Overwrite {
+            expected_token: fresh,
+        };
+        assert!(matches!(save(request.clone()), SaveAsResult::Saved { .. }));
+        assert_eq!(std::fs::read(&target).unwrap(), draft);
+        std::fs::remove_file(&target).unwrap();
+        assert!(matches!(
+            save(request),
+            SaveAsResult::Conflict { target_token: None }
+        ));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn overwrite_consent_cannot_be_reused_for_another_path_with_the_same_bytes() {
+        let dir =
+            std::env::temp_dir().join(format!("mivark-save-as-path-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let paths = PathRegistry::new();
+        let root = paths.authorize(&dir).unwrap();
+        let target = root.join("target.md");
+        let other = root.join("other.md");
+        std::fs::write(&target, b"same content").unwrap();
+        std::fs::write(&other, b"same content").unwrap();
+        let expected_token = files::overwrite_token(&target).unwrap().unwrap();
+
+        let result = save_as_bytes(
+            &paths,
+            &other,
+            FileKind::Markdown,
+            OverwritePolicy::Overwrite {
+                expected_token: expected_token.clone(),
+            },
+            b"draft",
+        )
+        .unwrap();
+        let SaveAsResult::Conflict {
+            target_token: Some(fresh),
+        } = result
+        else {
+            panic!("the same bytes at another path need their own consent");
+        };
+        assert_ne!(fresh, expected_token);
+        assert_eq!(std::fs::read(&other).unwrap(), b"same content");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ordinary_save_rechecks_the_disk_version_after_staging() {
+        let dir = std::env::temp_dir().join(format!("mivark-save-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.canonicalize().unwrap().join("note.md");
+        std::fs::write(&path, b"reviewed").unwrap();
+        let expected = files::current_token(&path).unwrap();
+        verify_document_version(&path, &expected).unwrap();
+        let error = files::atomic_write(&path, b"draft", AtomicWrite::Replace, || {
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            std::fs::write(&path, b"changed during staging").unwrap();
+            verify_document_version(&path, &expected)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, FileErrorCode::ExternalModification);
+        assert_eq!(std::fs::read(&path).unwrap(), b"changed during staging");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_consent_does_not_follow_a_retargeted_path_with_identical_content() {
+        let dir =
+            std::env::temp_dir().join(format!("mivark-save-as-link-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let paths = PathRegistry::new();
+        let root = paths.authorize(&dir).unwrap();
+        let target = root.join("target.md");
+        let other = root.join("other.md");
+        std::fs::write(&target, b"same content").unwrap();
+        std::fs::write(&other, b"same content").unwrap();
+        let expected_token = files::overwrite_token(&target).unwrap().unwrap();
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&other, &target).unwrap();
+        let result = save_as_bytes(
+            &paths,
+            &target,
+            FileKind::Markdown,
+            OverwritePolicy::Overwrite { expected_token },
+            b"draft",
+        )
+        .unwrap();
+        assert!(matches!(
+            result,
+            SaveAsResult::Conflict { target_token: None }
+        ));
+        assert!(target.is_symlink());
+        assert_eq!(std::fs::read(&other).unwrap(), b"same content");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

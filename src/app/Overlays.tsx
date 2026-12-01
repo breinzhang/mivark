@@ -1,8 +1,8 @@
-import { describeGuardBanner } from '../documents/model';
-import { useTranslation } from '../shared/i18n/react';
-import { useEffect } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { version } from '../../package.json';
+import { describeGuardBanner } from '../documents/model';
 import { useAppStore } from '../documents/store';
+import { useTranslation } from '../shared/i18n/react';
 import { DiskConflict } from './DiskConflict';
 
 export function Modals(): React.ReactElement | null {
@@ -10,6 +10,10 @@ export function Modals(): React.ReactElement | null {
   const modal = useAppStore((s) => s.modal);
   const docs = useAppStore((s) => s.docs);
   const resolve = useAppStore((s) => s.resolveModal);
+  const overwriteTitleId = useId();
+  const overwritePathId = useId();
+  const overwriteMessageId = useId();
+  const [overwriting, setOverwriting] = useState(false);
 
   useEffect(() => {
     if (!modal || modal.kind === 'conflict') return;
@@ -24,6 +28,16 @@ export function Modals(): React.ReactElement | null {
   const doc = docs.find((d) => d.id === modal.docId);
   if (modal.kind === 'conflict') return <DiskConflict key={modal.docId} modal={modal} doc={doc} />;
   const title = doc?.file?.displayName ?? t('untitled');
+  const overwrite = modal.kind === 'overwrite';
+  const confirmOverwrite = async () => {
+    if (overwriting || useAppStore.getState().modal !== modal) return;
+    setOverwriting(true);
+    try {
+      await resolve('overwrite');
+    } finally {
+      setOverwriting(false);
+    }
+  };
 
   return (
     <div
@@ -31,8 +45,10 @@ export function Modals(): React.ReactElement | null {
       data-testid={`modal-${modal.kind}`}
       role="dialog"
       aria-modal="true"
+      aria-labelledby={overwrite ? overwriteTitleId : undefined}
+      aria-describedby={overwrite ? overwritePathId + ' ' + overwriteMessageId : undefined}
     >
-      <div className="modal">
+      <div className="modal" key={overwrite ? modal.targetToken : undefined}>
         {modal.kind === 'about' ? (
           <>
             <h2>{t('about')}</h2>
@@ -120,22 +136,40 @@ export function Modals(): React.ReactElement | null {
             </div>
           </>
         ) : null}
-        {modal.kind === 'overwrite' ? (
+        {overwrite ? (
           <>
-            <h2>{t('targetExists')}</h2>
-            <p>{t('confirmOverwrite', { title })}</p>
+            <h2 id={overwriteTitleId}>
+              {t(modal.targetToken ? 'targetExists' : 'saveAsTargetUnavailable')}
+            </h2>
+            <p className="modal-path" id={overwritePathId}>
+              {modal.targetPath}
+            </p>
+            <p id={overwriteMessageId} role="status">
+              {t(
+                overwriting
+                  ? 'saveAsChecking'
+                  : (modal.message ??
+                      (modal.targetToken ? 'confirmOverwrite' : 'saveAsChooseAnotherTarget')),
+              )}
+            </p>
             <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-danger"
-                data-testid="modal-overwrite"
-                onClick={() => void resolve('overwrite')}
-              >
-                {t('overwrite')}
-              </button>
+              {modal.targetToken ? (
+                <button
+                  type="button"
+                  className="btn-danger"
+                  data-testid="modal-overwrite"
+                  disabled={overwriting}
+                  onClick={(event) => {
+                    if (event.detail <= 1) void confirmOverwrite();
+                  }}
+                >
+                  {t('overwrite')}
+                </button>
+              ) : null}
               <button
                 type="button"
                 data-testid="modal-cancel"
+                aria-disabled={overwriting}
                 onClick={() => void resolve('cancel')}
                 autoFocus
               >

@@ -191,13 +191,19 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         path: string;
         kind: 'markdown' | 'json';
         text: string;
-        overwritePolicy: string;
+        overwritePolicy: { kind: 'failIfExists' } | { kind: 'overwrite'; expectedToken: string };
       }) => {
-        if (files[path] && overwritePolicy === 'failIfExists') {
-          return Promise.reject(err('PATH_EXISTS', 'exists', true));
+        const existing = files[path];
+        const targetToken = existing ? sha(existing.text) : null;
+        if (
+          overwritePolicy.kind === 'failIfExists'
+            ? existing
+            : overwritePolicy.expectedToken !== targetToken
+        ) {
+          return Promise.resolve({ kind: 'conflict', targetToken });
         }
         files[path] = { kind, text };
-        return Promise.resolve(ident(path));
+        return Promise.resolve({ kind: 'saved', identity: ident(path) });
       },
       stat_document: ({ path }: { path: string }) => {
         const f = files[path];

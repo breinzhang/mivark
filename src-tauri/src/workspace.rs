@@ -7,6 +7,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
 use crate::error::{FileError, FileErrorCode, io_error};
+use crate::files::rename_exclusive;
 use crate::paths::PathRegistry;
 
 #[derive(Deserialize)]
@@ -143,58 +144,6 @@ fn copy_into(source: &Path, destination: &Path) -> io::Result<()> {
             io::ErrorKind::Unsupported,
             crate::locale::text("notRegularFile"),
         ))
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let destination = CString::new(destination.as_os_str().as_bytes())?;
-    // RENAME_EXCL prevents replacing a file created after the name check.
-    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let destination = CString::new(destination.as_os_str().as_bytes())?;
-    if unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    } == 0
-    {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(windows)]
-fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileW(source: *const u16, destination: *const u16) -> i32;
-    }
-    let source: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
-    let destination: Vec<_> = destination.as_os_str().encode_wide().chain([0]).collect();
-    if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
     }
 }
 
