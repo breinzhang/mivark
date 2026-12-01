@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
+import { getTheme } from '../shared/themes';
 
 const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', image: '图片', pdf: 'PDF' };
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -26,7 +27,8 @@ export function StatusBar(): React.ReactElement {
   const theme = useAppStore((s) => s.prefs.theme);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const sidebarLabel = hasWorkspace && explorerVisible ? '隐藏侧边栏' : '显示侧边栏';
-  const themeLabel = theme === 'dark' ? '切换为浅色模式' : '切换为深色模式';
+  const dark = getTheme(theme)?.scheme === 'dark';
+  const themeLabel = dark ? '切换为浅色模式' : '切换为深色模式';
   const details = doc
     ? [
         KIND_LABEL[doc.kind],
@@ -78,7 +80,7 @@ export function StatusBar(): React.ReactElement {
           data-testid="theme-toggle"
           aria-label={themeLabel}
           title={themeLabel}
-          onClick={() => updatePrefs({ theme: theme === 'dark' ? 'light' : 'dark' })}
+          onClick={() => updatePrefs({ theme: dark ? 'light' : 'dark' })}
         >
           <svg
             viewBox="0 0 24 24"
@@ -91,7 +93,7 @@ export function StatusBar(): React.ReactElement {
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            {theme === 'dark' ? (
+            {dark ? (
               <path d="M20.8 15.7A9 9 0 0 1 8.3 3.2 9 9 0 1 0 20.8 15.7Z" />
             ) : (
               <>

@@ -9,6 +9,8 @@
 // itself is lazily imported so documents without diagrams never pay the
 // bundle cost.
 import DOMPurify from 'dompurify';
+import type { MermaidConfig } from 'mermaid';
+import { getTheme, themes, type ThemeId } from '../../shared/themes';
 
 export function isMermaidLanguage(language: string): boolean {
   return language.trim().toLowerCase() === 'mermaid';
@@ -47,37 +49,59 @@ export function sanitizeMermaidSvg(svg: string): string {
 }
 
 let mermaidPromise: Promise<typeof import('mermaid')> | null = null;
+let configuredTheme: ThemeId | undefined;
 
-function currentTheme(): 'default' | 'dark' {
-  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default';
-}
+function configureMermaid(mermaid: (typeof import('mermaid'))['default']): void {
+  const root = document.documentElement;
+  const { id, scheme } = getTheme(root.dataset.theme) ?? themes[0];
+  if (configuredTheme === id) return;
 
-async function loadMermaid(): Promise<typeof import('mermaid')> {
-  if (!mermaidPromise) {
-    mermaidPromise = import('mermaid').then((mod) => {
-      mod.default.initialize({
-        startOnLoad: false,
-        securityLevel: 'strict',
-        suppressErrorRendering: true,
-        theme: currentTheme(),
-        // Pure SVG <text> labels: survives the strictest SVG sanitization and
-        // needs no foreignObject HTML islands.
-        flowchart: { htmlLabels: false },
-        class: { htmlLabels: false },
-        er: { useMaxWidth: true },
-        sequence: { useMaxWidth: true },
-      });
-      return mod;
-    });
+  let appearance: Pick<MermaidConfig, 'theme' | 'themeVariables'>;
+  if (id === 'light' || id === 'dark') {
+    appearance = { theme: id === 'dark' ? 'dark' : 'default' };
+  } else {
+    const styles = getComputedStyle(root);
+    const color = (token: string) => styles.getPropertyValue(token).trim();
+    const foreground = color('--fg');
+    appearance = {
+      theme: 'base',
+      themeVariables: {
+        darkMode: scheme === 'dark',
+        background: color('--bg'),
+        textColor: foreground,
+        lineColor: color('--fg-secondary'),
+        primaryColor: color('--bg-elevated'),
+        primaryTextColor: foreground,
+        primaryBorderColor: color('--accent'),
+        secondaryColor: color('--bg-chrome'),
+        secondaryTextColor: foreground,
+        tertiaryColor: color('--bg-subtle'),
+        tertiaryTextColor: foreground,
+      },
+    };
   }
-  return mermaidPromise;
+
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    suppressErrorRendering: true,
+    ...appearance,
+    // Pure SVG <text> labels survive the SVG sanitization pass.
+    flowchart: { htmlLabels: false },
+    class: { htmlLabels: false },
+    er: { useMaxWidth: true },
+    sequence: { useMaxWidth: true },
+  });
+  configuredTheme = id;
 }
 
 /** Render ids must be unique per call; a monotonic counter does it. */
 let idCounter = 0;
 
 async function renderUnchecked(code: string): Promise<string> {
-  const mod = await loadMermaid();
+  const { default: mermaid } = await (mermaidPromise ??= import('mermaid'));
+  // Mermaid uses global configuration. Only reconfigure inside the render queue.
+  configureMermaid(mermaid);
   idCounter += 1;
   // Mermaid needs a mounted element for text measurement. Own the staging
   // node so a failed render can never leave its temporary SVG in the window.
@@ -86,7 +110,7 @@ async function renderUnchecked(code: string): Promise<string> {
   staging.setAttribute('aria-hidden', 'true');
   document.body.append(staging);
   try {
-    const { svg } = await mod.default.render(`mivark-mermaid-${idCounter}`, code, staging);
+    const { svg } = await mermaid.render(`mivark-mermaid-${idCounter}`, code, staging);
     return svg;
   } finally {
     staging.remove();
@@ -112,13 +136,14 @@ function enqueueRender<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Render `code` to an SVG string (Reader path). Per-caller freshness is the
- * caller's concern (MermaidDiagram's effect `cancelled` flag) — one diagram
- * rendering must never invalidate another (H02). Rejects with the mermaid
- * parse error for invalid diagram syntax.
+ * Render `code` to an SVG string (Reader path). Skip work superseded by the
+ * same caller while it was queued; other diagrams still receive their results.
  */
-export async function renderMermaidSvg(code: string): Promise<string> {
-  return enqueueRender(() => renderUnchecked(code));
+export async function renderMermaidSvg(code: string, signal?: AbortSignal): Promise<string> {
+  return enqueueRender(() => {
+    if (signal?.aborted) throw signal.reason;
+    return renderUnchecked(code);
+  });
 }
 
 /** Short, sanitized-safe HTML for an invalid diagram. */
@@ -152,6 +177,7 @@ export interface MermaidPreviewBlockToken {
   alive: boolean;
   delay: number;
   timer: ReturnType<typeof setTimeout> | null;
+  themeListener?: () => void;
 }
 
 export function createMermaidPreviewBlockToken(delay = 250): MermaidPreviewBlockToken {

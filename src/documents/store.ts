@@ -10,6 +10,7 @@ import {
   type TextFileKind,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
+import { getTheme, type ThemeId } from '../shared/themes';
 import { assessRichEditEligibility } from '../features/markdown/guard';
 import { createJsonClient } from '../features/json/jsonClient';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
@@ -45,7 +46,7 @@ export interface Toast {
 }
 
 export interface Prefs {
-  theme: 'light' | 'dark';
+  theme: ThemeId;
   maxReadingWidth: number;
   showLineNumbers: boolean;
   recentFilesEnabled: boolean;
@@ -93,7 +94,7 @@ function loadPrefs(): Prefs {
         ...DEFAULT_PREFS,
         ...stored,
         fontFamily: stored.fontFamily ?? '',
-        theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : preferredTheme,
+        theme: getTheme(stored.theme)?.id ?? preferredTheme,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.
         maxReadingWidth: stored.fontSize === undefined ? 0 : (stored.maxReadingWidth ?? 0),
