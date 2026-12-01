@@ -201,7 +201,10 @@ export interface AppStore {
   settingsOpen: boolean;
 
   // actions
-  openPaths(paths: string[], opts?: { preview?: boolean }): Promise<void>;
+  openPaths(
+    paths: string[],
+    opts?: { preview?: boolean; editNewMarkdown?: boolean },
+  ): Promise<void>;
   openFromExplorer(path: string, pin: boolean): Promise<void>;
   openFolder(): Promise<void>;
   switchFolder(path: string): void;
@@ -232,6 +235,7 @@ export interface AppStore {
   requestCloseTabs(ids: string[]): void;
   keepPreview(id: string): void;
   togglePinned(id: string): void;
+  moveTab(id: string, targetId: string): void;
   closeDoc(id: string): void;
   resolveModal(
     action: 'save' | 'discard' | 'cancel' | 'overwrite' | 'newWindow' | 'currentWindow',
@@ -542,6 +546,12 @@ export const useAppStore = create<AppStore>((set, get) => {
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
       const preview = opts?.preview ?? false;
+      const activateExisting = (doc: DocRecord) => {
+        // An explicit open upgrades the preview even if it races the first read.
+        if (!preview && doc.preview) get().keepPreview(doc.id);
+        if (opts?.editNewMarkdown && doc.mode === 'read') get().setMode(doc.id, 'wysiwyg');
+        set({ activeId: doc.id });
+      };
       for (const path of paths) {
         const kind = fileKindForPath(path);
         if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
@@ -551,14 +561,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         }
         const existing = get().docs.find((d) => d.file?.path === path);
         if (existing) {
-          // Same path: focus the existing tab, never clobber a dirty buffer (02-02).
-          // A non-preview open (double-click, menu/OS open) also PINS an
-          // existing preview tab (H04): pin intent upgrades monotonically and
-          // is never downgraded by a later preview request.
-          if (!preview && existing.preview) {
-            set((s) => ({ docs: updateDoc(s.docs, existing.id, { preview: false }) }));
-          }
-          set({ activeId: existing.id });
+          activateExisting(existing);
           continue;
         }
         try {
@@ -572,13 +575,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           // no second root bind / asset registration for the same file.
           const dup = get().docs.find((d) => d.file?.path === open.identity.path);
           if (dup) {
-            // Merged-open pin intent (H04): a double-click racing the first
-            // read shares ONE tab via G02 — the pin request must pin that
-            // tab, not be silently dropped by the dedup.
-            if (!preview && dup.preview) {
-              set((s) => ({ docs: updateDoc(s.docs, dup.id, { preview: false }) }));
-            }
-            set({ activeId: dup.id });
+            activateExisting(dup);
             continue;
           }
           // VSCode semantics: a preview tab replaces the previous preview tab.
@@ -600,6 +597,15 @@ export const useAppStore = create<AppStore>((set, get) => {
           const id = nextId();
           const doc = docFromOpenResult(id, open);
           doc.preview = preview;
+          if (
+            opts?.editNewMarkdown &&
+            doc.kind === 'markdown' &&
+            !doc.paged &&
+            !doc.mixedEol &&
+            doc.richEligibility.allowed
+          ) {
+            doc.mode = 'wysiwyg';
+          }
           set((s) => ({ docs: [...s.docs, doc], activeId: id }));
           if (kind === 'image') {
             try {
@@ -773,6 +779,19 @@ export const useAppStore = create<AppStore>((set, get) => {
         const firstRegular = others.findIndex((entry) => !entry.pinned);
         const position = firstRegular < 0 ? others.length : firstRegular;
         return { docs: [...others.slice(0, position), updated, ...others.slice(position)] };
+      }),
+
+    moveTab: (id, targetId) =>
+      set((state) => {
+        const from = state.docs.findIndex((doc) => doc.id === id);
+        const to = state.docs.findIndex((doc) => doc.id === targetId);
+        const source = state.docs[from];
+        const target = state.docs[to];
+        if (!source || !target || from === to || source.pinned !== target.pinned) return state;
+        const docs = [...state.docs];
+        docs.splice(from, 1);
+        docs.splice(to, 0, source);
+        return { docs };
       }),
 
     closeWelcome: () =>

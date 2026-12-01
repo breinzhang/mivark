@@ -752,6 +752,46 @@
     font-style: italic;
   }
 
+  .tab[data-tab-id] .tab-select {
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: none;
+    cursor: grab;
+  }
+
+  .tab-bar[data-dragging] :is(.tab, .tab-select, .tab-close) {
+    cursor: grabbing;
+  }
+
+  .tab[data-drag-source] {
+    opacity: 0.55;
+  }
+
+  .tab[data-drop-edge]::after {
+    content: '';
+    position: absolute;
+    inset-block: 3px;
+    inline-size: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+
+  .tab[data-drop-edge='start']::after {
+    inset-inline-start: 0;
+  }
+
+  .tab[data-drop-edge='end']::after {
+    inset-inline-end: 0;
+  }
+
+  @media (forced-colors: active) {
+    .tab[data-drop-edge]::after {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
   .tab-select {
     display: inline-flex;
     align-items: center;
@@ -2715,8 +2755,28 @@ html[data-theme='light']
   color: var(--fg-secondary);
 }
 
+.mivark-rich-editor .milkdown .milkdown-list-item-block > .list-item > .label-wrapper {
+  flex: none;
+  inline-size: max-content;
+  min-inline-size: 1.5em;
+  /* Match the first paragraph's line and vertical padding in Crepe. */
+  block-size: calc(1.5em + 8px);
+  line-height: 1.5;
+}
+
+.mivark-rich-editor .milkdown .milkdown-list-item-block .label-wrapper .label {
+  inline-size: auto;
+  block-size: auto;
+  margin-inline-start: auto;
+  padding: 0;
+  white-space: nowrap;
+}
+
 .mivark-rich-editor .milkdown .milkdown-list-item-block input[type='checkbox'] {
   accent-color: var(--accent);
+  inline-size: clamp(12px, 1em, 24px);
+  block-size: clamp(12px, 1em, 24px);
+  margin: 0;
 }
 
 .mivark-rich-editor .milkdown .milkdown-code-block {

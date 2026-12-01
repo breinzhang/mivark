@@ -335,6 +335,9 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
 export default function Explorer({ root }: { root: string }): React.ReactElement {
   const visible = useAppStore((s) => s.explorerVisible);
   const workspaceAction = useAppStore((s) => s.workspaceAction);
+  const openPaths = useAppStore((s) => s.openPaths);
+  const addProject = useAppStore((s) => s.addProject);
+  const isProject = useAppStore((s) => s.projects.includes(root));
   const pushToast = useAppStore((s) => s.pushToast);
   const [width, setWidth] = useState(240);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([root]));
@@ -368,13 +371,16 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       else next.delete(path);
       return next;
     });
-  const perform = async (action: WorkspaceAction, onSuccess?: (path: string | null) => void) => {
+  const perform = async (
+    action: WorkspaceAction,
+    onSuccess?: (path: string | null) => void | Promise<void>,
+  ) => {
     if (pending) return;
     setPending(true);
     try {
       const path = await workspaceAction(root, action);
       setVersion((revision) => revision + 1);
-      onSuccess?.(path);
+      await onSuccess?.(path);
     } catch (error) {
       showError(error);
     } finally {
@@ -425,7 +431,10 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     const isRoot = entry.path === root;
     const directory = entry.isDir ? entry.path : parent;
     const create = (isDirectory: boolean) =>
-      void perform({ kind: 'create', parent: directory, directory: isDirectory }, (path) => {
+      void perform({ kind: 'create', parent: directory, directory: isDirectory }, async (path) => {
+        if (!path || useAppStore.getState().workspaceDir !== root) return;
+        if (!isDirectory) await openPaths([path], { editNewMarkdown: true });
+        if (useAppStore.getState().workspaceDir !== root) return;
         expand(directory, true);
         setSelected(path);
         if (isDirectory) setNewFolder(path);
@@ -447,6 +456,12 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         { label: '新建文件', run: () => create(false) },
         { label: '新建文件夹', run: () => create(true) },
       );
+    if (isRoot)
+      items.push({
+        label: isProject ? '已添加到项目' : '添加到项目',
+        disabled: isProject,
+        run: () => addProject(root),
+      });
     if (!isRoot)
       items.push(
         { label: '重命名', run: () => setEditing(entry.path) },

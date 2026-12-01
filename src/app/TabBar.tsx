@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty } from '../documents/model';
 import {
@@ -15,6 +15,40 @@ import { ContextMenu, type MenuItem } from './ContextMenu';
 const tabTitle = (doc: { file: { displayName: string } | null }) =>
   doc.file?.displayName ?? '未命名';
 
+interface TabDrag {
+  id: string;
+  handle: HTMLButtonElement;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  started: boolean;
+}
+
+type DropTarget = { id: string; edge: 'start' | 'end' };
+
+function getDropTarget(bar: HTMLElement, { id, x, y }: TabDrag): DropTarget | null {
+  const bounds = bar.getBoundingClientRect();
+  if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
+  const tabs = [...bar.querySelectorAll<HTMLElement>('[data-tab-id]')];
+  const from = tabs.findIndex((tab) => tab.dataset.tabId === id);
+  const to = tabs.findIndex((tab) => {
+    const rect = tab.getBoundingClientRect();
+    return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+  });
+  const source = tabs[from];
+  const target = tabs[to];
+  if (
+    !source ||
+    !target?.dataset.tabId ||
+    from === to ||
+    source.dataset.pinned !== target.dataset.pinned
+  )
+    return null;
+  return { id: target.dataset.tabId, edge: to < from ? 'start' : 'end' };
+}
+
 export function TabBar(): React.ReactElement {
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
@@ -24,6 +58,7 @@ export function TabBar(): React.ReactElement {
   const activate = useAppStore((s) => s.activate);
   const keepPreview = useAppStore((s) => s.keepPreview);
   const togglePinned = useAppStore((s) => s.togglePinned);
+  const moveTab = useAppStore((s) => s.moveTab);
   const requestCloseTabs = useAppStore((s) => s.requestCloseTabs);
   const pushToast = useAppStore((s) => s.pushToast);
   const [menu, setMenu] = useState<{
@@ -32,6 +67,50 @@ export function TabBar(): React.ReactElement {
     y: number;
     anchor: HTMLElement;
   } | null>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const drag = useRef<TabDrag | null>(null);
+  const suppressClick = useRef(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const showDropTarget = (target: DropTarget | null) =>
+    setDropTarget((previous) =>
+      previous?.id === target?.id && previous?.edge === target?.edge ? previous : target,
+    );
+  const endDrag = () => {
+    drag.current = null;
+    setDraggingId(null);
+    setDropTarget(null);
+  };
+
+  useEffect(() => {
+    if (!draggingId) return;
+    const element = bar.current!;
+    let frame: number;
+    let lastTime = performance.now();
+    const scroll = (time: number) => {
+      const gesture = drag.current;
+      if (!gesture) return;
+      if (!gesture.handle.isConnected) {
+        endDrag();
+        return;
+      }
+      const bounds = element.getBoundingClientRect();
+      const edge = Math.min(32, bounds.width / 3);
+      if (edge && gesture.y >= bounds.top && gesture.y < bounds.bottom) {
+        const left = Math.max(0, bounds.left + edge - gesture.x);
+        const right = Math.max(0, gesture.x - bounds.right + edge);
+        const speed = Math.max(-1, Math.min(1, (right - left) / edge));
+        const previous = element.scrollLeft;
+        if (speed) element.scrollLeft += speed * Math.min(time - lastTime, 32) * 0.75;
+        if (element.scrollLeft !== previous) showDropTarget(getDropTarget(element, gesture));
+      }
+      lastTime = time;
+      frame = requestAnimationFrame(scroll);
+    };
+    frame = requestAnimationFrame(scroll);
+    return () => cancelAnimationFrame(frame);
+  }, [draggingId]);
+
   const tabs = [
     ...docs.filter((doc) => doc.pinned),
     ...(welcomeTabOpen ? [null] : []),
@@ -48,11 +127,23 @@ export function TabBar(): React.ReactElement {
   const target = menuIndex >= 0 ? tabs[menuIndex] : undefined;
   if (menu && menuIndex >= 0) {
     const others = tabs.filter((doc) => (doc?.id ?? null) !== menu.id && !doc?.pinned);
-    if (target)
-      actions.push({
-        label: target.pinned ? '取消固定' : '固定',
-        run: () => togglePinned(target.id),
-      });
+    if (target) {
+      const left = tabs[menuIndex - 1];
+      const right = tabs[menuIndex + 1];
+      actions.push(
+        { label: target.pinned ? '取消固定' : '固定', run: () => togglePinned(target.id) },
+        {
+          label: '向左移动',
+          disabled: left?.pinned !== target.pinned,
+          run: () => left && moveTab(target.id, left.id),
+        },
+        {
+          label: '向右移动',
+          disabled: right?.pinned !== target.pinned,
+          run: () => right && moveTab(target.id, right.id),
+        },
+      );
+    }
     actions.push(
       { label: '关闭当前页', run: () => closeTabs([menu.id]) },
       {
@@ -83,10 +174,52 @@ export function TabBar(): React.ReactElement {
 
   return (
     <div
+      ref={bar}
       className="tab-bar"
       role="tablist"
       data-testid="tab-bar"
+      data-dragging={draggingId !== null || undefined}
+      onPointerDownCapture={(event) => {
+        if (!event.isPrimary) return;
+        suppressClick.current = false;
+        if (drag.current && !drag.current.handle.isConnected) endDrag();
+      }}
+      onPointerMove={(event) => {
+        const gesture = drag.current;
+        if (!gesture || gesture.pointerId !== event.pointerId) return;
+        gesture.x = event.clientX;
+        gesture.y = event.clientY;
+        if (!gesture.started) {
+          if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < 5) return;
+          gesture.started = true;
+          suppressClick.current = true;
+          setDraggingId(gesture.id);
+        }
+        showDropTarget(getDropTarget(event.currentTarget, gesture));
+      }}
+      onPointerUp={(event) => {
+        const gesture = drag.current;
+        if (!gesture || gesture.pointerId !== event.pointerId) return;
+        const target = gesture.started
+          ? getDropTarget(event.currentTarget, { ...gesture, x: event.clientX, y: event.clientY })
+          : null;
+        endDrag();
+        if (target) moveTab(gesture.id, target.id);
+      }}
+      onLostPointerCapture={(event) => {
+        if (drag.current?.pointerId === event.pointerId) endDrag();
+      }}
+      onClickCapture={(event) => {
+        if (!suppressClick.current || event.detail === 0) return;
+        suppressClick.current = false;
+        event.stopPropagation();
+      }}
       onKeyDown={(event) => {
+        if (event.key === 'Escape' && drag.current?.started) {
+          event.preventDefault();
+          endDrag();
+          return;
+        }
         const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
         if (!delta) return;
         const buttons = Array.from(
@@ -113,8 +246,11 @@ export function TabBar(): React.ReactElement {
             key={id ?? 'welcome'}
             className={`tab${tinted}${doc?.preview ? ' preview' : ''}`}
             data-testid={doc ? 'tab' : undefined}
+            data-tab-id={doc?.id}
             data-dirty={doc ? String(dirty) : undefined}
             data-pinned={doc ? String(doc.pinned) : undefined}
+            data-drag-source={id !== null && id === draggingId ? true : undefined}
+            data-drop-edge={id === dropTarget?.id ? dropTarget.edge : undefined}
             onClick={(event) => {
               if (event.target === event.currentTarget) activate(id);
             }}
@@ -140,6 +276,21 @@ export function TabBar(): React.ReactElement {
               aria-selected={id === activeId}
               title={doc?.file?.path ?? title}
               onClick={() => activate(id)}
+              onPointerDown={(event) => {
+                if (!id || !event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current)
+                  return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                drag.current = {
+                  id,
+                  handle: event.currentTarget,
+                  pointerId: event.pointerId,
+                  startX: event.clientX,
+                  startY: event.clientY,
+                  x: event.clientX,
+                  y: event.clientY,
+                  started: false,
+                };
+              }}
               onKeyDown={(event) => {
                 if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
                 event.preventDefault();

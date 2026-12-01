@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import type { WorkspaceAction } from '../../../src/shared/ipc';
 
 export interface MockFile {
   kind: 'markdown' | 'json' | 'image' | 'pdf';
@@ -102,6 +103,22 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
       confirm_close: () => Promise.resolve(),
       pick_folder: () => Promise.resolve('/proj'),
       list_directory: ({ path }: { path: string }) => Promise.resolve(listDir(path)),
+      workspace_file_action: ({ action }: { action: WorkspaceAction }) => {
+        if (action.kind === 'create' && !action.directory) {
+          let path = `${action.parent}/未命名.md`;
+          for (let number = 2; files[path]; number++) path = `${action.parent}/未命名 ${number}.md`;
+          files[path] = { kind: 'markdown', text: '' };
+          return Promise.resolve(path);
+        }
+        if (action.kind === 'rename' && files[action.path]) {
+          const path = `${action.path.slice(0, action.path.lastIndexOf('/'))}/${action.name}`;
+          if (files[path]) return Promise.reject(err('PATH_EXISTS', path));
+          files[path] = files[action.path]!;
+          delete files[action.path];
+          return Promise.resolve(path);
+        }
+        return Promise.reject(err('UNKNOWN', 'unsupported workspace action in e2e'));
+      },
       pick_open_files: () => Promise.resolve(Object.keys(files)),
       pick_save_destination: ({ defaultName }: { defaultName: string }) =>
         Promise.resolve(`/tmp/saved/${defaultName}`),

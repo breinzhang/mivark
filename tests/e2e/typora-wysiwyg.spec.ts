@@ -57,6 +57,50 @@ const docState = (page: import('@playwright/test').Page) =>
       ).__mivark.docState()!.canonicalText,
   );
 
+test('task and ordered list markers stay aligned as the editor font scales', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    const { openText } = (
+      window as unknown as {
+        __mivark: { openText(name: string, text: string): string };
+      }
+    ).__mivark;
+    openText('lists.md', '- [ ] One task\n\n123. An ordered item\n');
+  });
+  const task = page.locator('.ProseMirror .list-item').filter({ hasText: 'One task' });
+  const number = page.locator('.ProseMirror .list-item .label').filter({ hasText: /^123\.$/ });
+  const paragraph = task.locator('p');
+  const checkbox = task.getByRole('checkbox');
+  await expect(checkbox).toBeVisible();
+
+  for (const fontSize of [10, 40]) {
+    await page.evaluate((size) => {
+      (
+        window as unknown as { __mivark: { setPref(prefs: { fontSize: number }): void } }
+      ).__mivark.setPref({ fontSize: size });
+    }, fontSize);
+    await expect(paragraph).toHaveCSS('font-size', `${fontSize}px`);
+    const firstLineCenter = await paragraph.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return (
+        element.getBoundingClientRect().top +
+        parseFloat(style.paddingTop) +
+        parseFloat(style.lineHeight) / 2
+      );
+    });
+    const box = (await checkbox.boundingBox())!;
+    expect(Math.abs(box.y + box.height / 2 - firstLineCenter)).toBeLessThan(1);
+    await expect(number).toBeVisible();
+    expect(
+      await number.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getClientRects().length;
+      }),
+    ).toBe(1);
+  }
+});
+
 // ---------- goal: mode switch buttons are icons with tooltips ----------
 
 test('mode switch uses icon buttons with hover tooltips', async ({ page }) => {

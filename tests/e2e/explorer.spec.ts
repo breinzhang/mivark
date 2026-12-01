@@ -17,6 +17,42 @@ test.describe('workspace explorer', () => {
     });
   });
 
+  test('a newly created Markdown file opens in WYSIWYG and can still be renamed', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    await page.getByRole('treeitem', { name: 'notes', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '新建文件', exact: true }).click();
+    const editor = page.locator('.ProseMirror[contenteditable="true"]');
+    await expect(editor).toBeVisible();
+    await expect(page.getByRole('tab', { name: '未命名.md' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    const name = page.getByRole('textbox', { name: '项目名称' });
+    await expect(name).toBeFocused();
+    await name.fill('draft.md');
+    await name.press('Enter');
+    await expect(page.getByRole('tab', { name: 'draft.md' })).toBeVisible();
+    await editor.locator('p').click();
+    await page.keyboard.type('New Markdown');
+    await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
+  });
+
+  test('the root context menu saves the current folder to Projects', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const root = page.getByRole('treeitem', { name: 'proj', exact: true });
+    await root.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '添加到项目', exact: true }).click();
+    await root.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: '已添加到项目' })).toBeDisabled();
+    await page.reload();
+    const projects = page.getByRole('region', { name: '项目', exact: true });
+    await expect(projects.getByRole('button', { name: '移除项目 proj' })).toBeVisible();
+  });
+
   test('open folder → tree lists files; single click previews; double click pins', async ({
     page,
   }) => {
@@ -138,6 +174,57 @@ test.describe('workspace explorer', () => {
     await expect(page.getByTestId('explorer')).toHaveCount(0);
     await expect(page.getByRole('button', { name: '显示侧边栏' })).toBeDisabled();
   });
+});
+
+test('only reorders tabs within their own pinned group', async ({ page }) => {
+  const names = ['first.md', 'second.md', 'third.md', 'fourth.md'];
+  await installMockIpc(page, {
+    files: Object.fromEntries(
+      names.map((name) => [`/proj/${name}`, { kind: 'markdown', text: name }]),
+    ),
+  });
+  await page.goto('/');
+  await page.evaluate(
+    (paths) => {
+      void (
+        window as unknown as { __mivark: { openPaths(paths: string[]): Promise<void> } }
+      ).__mivark.openPaths(paths);
+    },
+    names.map((name) => `/proj/${name}`),
+  );
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  for (const name of names.slice(0, 2)) {
+    await tab(name).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '固定', exact: true }).click();
+  }
+  const drag = async (from: string, to: string, cancel = false) => {
+    const source = (await tab(from).boundingBox())!;
+    const target = (await tab(to).boundingBox())!;
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
+    if (cancel) await page.keyboard.press('Escape');
+    await page.mouse.up();
+  };
+  const tabs = page.getByRole('tab');
+
+  await drag('first.md', 'second.md');
+  await expect(tabs).toHaveText(['second.md', 'first.md', '起始页', 'third.md', 'fourth.md']);
+  await drag('fourth.md', 'third.md');
+  const reordered = ['second.md', 'first.md', '起始页', 'fourth.md', 'third.md'];
+  await expect(tabs).toHaveText(reordered);
+  await drag('third.md', 'second.md');
+  await drag('first.md', 'fourth.md');
+  await drag('third.md', 'fourth.md', true);
+  await expect(tabs).toHaveText(reordered);
+  await expect(tab('fourth.md')).toHaveAttribute('aria-selected', 'true');
+
+  await tab('third.md').press('Shift+F10');
+  await expect(page.getByRole('menuitem', { name: '向右移动' })).toBeDisabled();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(tabs).toHaveText(['second.md', 'first.md', '起始页', 'third.md', 'fourth.md']);
+  await expect(tab('third.md')).toBeFocused();
 });
 
 test('keeps a preview on double click and preserves pinned tabs when closing others', async ({
