@@ -33,6 +33,7 @@ import {
 } from '@milkdown/kit/component/code-block';
 import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import { $view } from '@milkdown/kit/utils';
+import { THEME_CHANGE_EVENT } from '../../shared/themes';
 import {
   createMermaidPreviewBlockToken,
   invalidateMermaidPreview,
@@ -41,6 +42,12 @@ import {
   type CodeBlockPreviewApplier,
   type MermaidPreviewBlockToken,
 } from './mermaid';
+
+function unwatchTheme(token: MermaidPreviewBlockToken): void {
+  if (!token.themeListener) return;
+  document.removeEventListener(THEME_CHANGE_EVENT, token.themeListener);
+  token.themeListener = undefined;
+}
 
 /**
  * Mirrors @milkdown/components' LanguageLoader, which the package does not
@@ -88,13 +95,15 @@ export function bindPreviewToken(
   return {
     ...base,
     renderPreview: (language, content, applyPreview) => {
+      unwatchTheme(token);
       if (isMermaidLanguage(language)) {
-        // The component re-invokes renderPreview whenever this block's
-        // text/language changed. mermaidRenderPreview bumps the token
-        // generation per call, so only the LATEST request of THIS block may
-        // apply — twin blocks with identical content never stand in for
-        // each other.
-        return mermaidRenderPreview(language, content, applyPreview, token);
+        // Use the same generation gate for content edits and theme changes.
+        const refresh = () => mermaidRenderPreview(language, content, applyPreview, token);
+        if (token.alive && content.trim()) {
+          token.themeListener = refresh;
+          document.addEventListener(THEME_CHANGE_EVENT, refresh);
+        }
+        return refresh();
       }
       invalidateMermaidPreview(token);
       const request = token.generation;
@@ -127,6 +136,7 @@ export class MermaidPreviewCodeBlock extends CodeMirrorBlock {
     // revive a preview (H03 deletion case; the token never becomes alive
     // again — a re-created block gets a NEW token).
     this.previewToken.alive = false;
+    unwatchTheme(this.previewToken);
     invalidateMermaidPreview(this.previewToken);
     super.destroy();
   }

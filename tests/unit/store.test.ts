@@ -1187,6 +1187,55 @@ describe('manual B04 watcher echoes', () => {
   });
 });
 
+describe('remembered project sessions', () => {
+  it('restores the last project with its pinned tab after discarding unsaved changes', async () => {
+    localStorage.clear();
+    const state = () => useAppStore.getState();
+    const root = '/project-a';
+    const pinnedPath = `${root}/pinned.md`;
+    const missingPath = `${root}/missing.md`;
+    const files = new Map([
+      [pinnedPath, { bytes: '# Saved', eol: 'lf' as const, hasBom: false }],
+      [missingPath, { bytes: '# Old', eol: 'lf' as const, hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    backend.path_is_directory = ({ path }) => Promise.resolve(path === root);
+    backend.authorize_paths = vi.fn(({ paths }) => Promise.resolve(paths));
+    setIpcBackend(backend);
+    useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
+
+    await state().switchFolder(root);
+    await state().openPaths([pinnedPath, missingPath]);
+    const pinnedId = state().docs[0]!.id;
+    state().togglePinned(pinnedId);
+    state().applyEdit(pinnedId, '# Unsaved');
+    state().openNewMarkdown();
+    await state().requestWindowClose();
+    await state().resolveModal('discard');
+    expect(state().docs).toHaveLength(0);
+
+    files.delete(missingPath);
+    useAppStore.setState({ workspaceDir: null });
+    await state().restoreLastSession(() => true);
+    expect(state().workspaceDir).toBe(root);
+    expect(state().docs).toMatchObject([
+      { file: { path: pinnedPath }, pinned: true, canonicalText: '# Saved' },
+    ]);
+    expect(state().activeId).toBe(state().docs[0]?.id);
+    expect(backend.authorize_paths).toHaveBeenCalledWith({ paths: [pinnedPath] });
+
+    await state().switchFolder('/project-b');
+    expect(state().docs).toHaveLength(0);
+    await state().switchFolder(root);
+    expect(state().docs).toMatchObject([{ file: { path: pinnedPath }, pinned: true }]);
+
+    state().closeDoc(state().activeId!);
+    await state().switchFolder('/project-b');
+    await state().switchFolder(root);
+    expect(state().docs).toHaveLength(0);
+  });
+});
+
 describe('manual workspace and watcher safety', () => {
   beforeEach(() => {
     useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
@@ -1203,7 +1252,7 @@ describe('manual workspace and watcher safety', () => {
       });
     setIpcBackend(backend);
     const pending = useAppStore.getState().openPaths(['/dir/a.md']);
-    useAppStore.getState().switchFolder('/new');
+    await useAppStore.getState().switchFolder('/new');
     release(result);
     await pending;
     expect(useAppStore.getState().docs).toHaveLength(0);
@@ -1256,7 +1305,7 @@ describe('manual workspace and watcher safety', () => {
     const id = useAppStore.getState().activeId!;
     useAppStore.getState().applyEdit(id, '# draft');
     files.get('/dir/a.md')!.bytes = '# external';
-    useAppStore.getState().switchFolder('/next');
+    await useAppStore.getState().switchFolder('/next');
     await useAppStore.getState().resolveModal('save');
     expect(useAppStore.getState().workspaceDir).toBe('/next');
     expect(useAppStore.getState().docs).toHaveLength(0);

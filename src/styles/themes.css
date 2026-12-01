@@ -1,0 +1,175 @@
+/* Catppuccin palette: https://github.com/catppuccin/palette */
+@layer tokens {
+  :where(html, .theme-swatch)[data-theme^='catppuccin-'] {
+    --bg-hover: color-mix(in oklab, var(--fg) 8%, transparent);
+    --bg-active: color-mix(in oklab, var(--accent) 14%, transparent);
+    --accent-hover: color-mix(in oklab, var(--accent) 82%, var(--fg));
+    --accent-contrast: var(--bg);
+    --accent-soft: color-mix(in oklab, var(--accent) 12%, var(--bg));
+    --accent-border: color-mix(in oklab, var(--accent) 36%, var(--border));
+    --focus-ring: var(--accent);
+    --danger-soft: color-mix(in oklab, var(--danger) 12%, transparent);
+    --warn-bg: color-mix(in oklab, var(--warn-fg) 10%, var(--bg));
+    --warn-border: color-mix(in oklab, var(--warn-fg) 55%, var(--bg));
+    --markdown-table-line: var(--border);
+    --rich-table-line: var(--border-strong);
+    --scrollbar-thumb: var(--border-strong);
+    --cm-active-line: var(--bg-hover);
+    --cm-selection: color-mix(in oklab, var(--accent) 24%, transparent);
+    --cm-search-match: color-mix(in oklab, var(--warn-fg) 20%, transparent);
+    --cm-search-match-selected: color-mix(in oklab, var(--warn-fg) 36%, transparent);
+    --syntax-heading: var(--fg);
+    --syntax-keyword: var(--accent);
+  }
+
+  :where(html, .theme-swatch)[data-theme='catppuccin-latte'] {
+    --bg: #eff1f5;
+    --bg-chrome: #e6e9ef;
+    --bg-elevated: #eff1f5;
+    --bg-subtle: #dce0e8;
+    --fg: #4c4f69;
+    --fg-secondary: #5c5f77;
+    --fg-muted: #5c5f77;
+    --border: #ccd0da;
+    --border-strong: #7c7f93;
+    /* Deeper versions of Latte's accents for contrast on its light surfaces. */
+    --accent: #7831cf;
+    --danger: #a50d30;
+    --warn-fg: #875400;
+    --syntax-string: #267123;
+    --syntax-number: #9e4122;
+    --syntax-type: #1554bf;
+    --syntax-property: #14666c;
+  }
+
+  :where(html, .theme-swatch)[data-theme='catppuccin-frappe'] {
+    --bg: #303446;
+    --bg-chrome: #292c3c;
+    /* Darken the surface slightly to keep Mauve and Subtext 0 readable. */
+    --bg-elevated: #3b3f52;
+    --bg-subtle: var(--bg-elevated);
+    --fg: #c6d0f5;
+    --fg-secondary: #b5bfe2;
+    --fg-muted: #a5adce;
+    --border: #626880;
+    --border-strong: #949cbb;
+    --accent: #ca9ee6;
+    --accent-soft: color-mix(in oklab, var(--accent) 8%, var(--bg));
+    --danger: #f0aaad;
+    --warn-fg: #e5c890;
+    --syntax-string: #a6d189;
+    --syntax-number: #ef9f76;
+    --syntax-type: #8caaee;
+    --syntax-property: #81c8be;
+  }
+
+  :where(html, .theme-swatch)[data-theme='catppuccin-macchiato'] {
+    --bg: #24273a;
+    --bg-chrome: #1e2030;
+    --bg-elevated: #363a4f;
+    --bg-subtle: #363a4f;
+    --fg: #cad3f5;
+    --fg-secondary: #b8c0e0;
+    --fg-muted: #a5adcb;
+    --border: #5b6078;
+    --border-strong: #939ab7;
+    --accent: #c6a0f6;
+    --danger: #ee99a0;
+    --warn-fg: #eed49f;
+    --syntax-string: #a6da95;
+    --syntax-number: #f5a97f;
+    --syntax-type: #8aadf4;
+    --syntax-property: #8bd5ca;
+  }
+
+  :where(html, .theme-swatch)[data-theme='catppuccin-mocha'] {
+    --bg: #1e1e2e;
+    --bg-chrome: #181825;
+    --bg-elevated: #313244;
+    --bg-subtle: #313244;
+    --fg: #cdd6f4;
+    --fg-secondary: #bac2de;
+    --fg-muted: #a6adc8;
+    --border: #585b70;
+    --border-strong: #9399b2;
+    --accent: #cba6f7;
+    --danger: #f38ba8;
+    --warn-fg: #f9e2af;
+    --syntax-string: #a6e3a1;
+    --syntax-number: #fab387;
+    --syntax-type: #89b4fa;
+    --syntax-property: #94e2d5;
+  }
+
+  @media (prefers-contrast: more) {
+    html[data-theme^='catppuccin-'] {
+      --fg-muted: var(--fg);
+      --border: var(--border-strong);
+      --border-strong: var(--fg-secondary);
+      --scrollbar-track: var(--bg-chrome);
+    }
+  }
+}
+
+/* The rich editor's nested CodeMirror keeps its upstream colors in Mivark themes. */
+html[data-theme^='catppuccin-'] .milkdown-code-block {
+  & .mivark-syntax-heading {
+    color: var(--syntax-heading);
+  }
+
+  & .mivark-syntax-keyword {
+    color: var(--syntax-keyword);
+  }
+
+  & .mivark-syntax-string {
+    color: var(--syntax-string);
+  }
+
+  & .mivark-syntax-number {
+    color: var(--syntax-number);
+  }
+
+  & .mivark-syntax-type {
+    color: var(--syntax-type);
+  }
+
+  & .mivark-syntax-property {
+    color: var(--syntax-property);
+  }
+
+  & .mivark-fg-muted,
+  & .cm-gutters {
+    color: var(--fg-muted);
+  }
+
+  & .mivark-accent {
+    color: var(--accent);
+  }
+
+  & .mivark-danger {
+    color: var(--danger);
+  }
+
+  & .cm-activeLine,
+  & .cm-activeLineGutter {
+    background: var(--cm-active-line);
+  }
+
+  & .cm-selectionBackground,
+  & .cm-focused .cm-selectionBackground {
+    background: var(--cm-selection);
+  }
+
+  & .cm-cursor,
+  & .cm-dropCursor {
+    border-color: var(--fg);
+  }
+
+  & .cm-searchMatch {
+    background: var(--cm-search-match);
+  }
+
+  & .cm-searchMatch-selected {
+    background: var(--cm-search-match-selected);
+  }
+}

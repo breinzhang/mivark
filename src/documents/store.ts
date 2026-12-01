@@ -10,10 +10,18 @@ import {
   type TextFileKind,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
+import { getTheme, type ThemeId } from '../shared/themes';
 import { assessRichEditEligibility } from '../features/markdown/guard';
 import { createJsonClient } from '../features/json/jsonClient';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
 import { dropEditorState, flushDoc as flushEditor } from './editorRegistry';
+import {
+  loadLastOpen,
+  loadWorkspaceSession,
+  saveLastOpen,
+  saveWorkspaceSession,
+  type RememberedTab,
+} from './session';
 import {
   docFromOpenResult,
   fileKindForPath,
@@ -45,7 +53,7 @@ export interface Toast {
 }
 
 export interface Prefs {
-  theme: 'light' | 'dark';
+  theme: ThemeId;
   maxReadingWidth: number;
   showLineNumbers: boolean;
   recentFilesEnabled: boolean;
@@ -93,7 +101,7 @@ function loadPrefs(): Prefs {
         ...DEFAULT_PREFS,
         ...stored,
         fontFamily: stored.fontFamily ?? '',
-        theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : preferredTheme,
+        theme: getTheme(stored.theme)?.id ?? preferredTheme,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.
         maxReadingWidth: stored.fontSize === undefined ? 0 : (stored.maxReadingWidth ?? 0),
@@ -195,6 +203,7 @@ export interface AppStore {
   removeProject(path: string): void;
   syncProjects(): void;
   openLaunchPaths(paths: string[]): Promise<void>;
+  restoreLastSession(canRestore: () => boolean): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
   explorerVisible: boolean;
@@ -203,11 +212,16 @@ export interface AppStore {
   // actions
   openPaths(
     paths: string[],
-    opts?: { preview?: boolean; editNewMarkdown?: boolean },
+    opts?: {
+      preview?: boolean;
+      editNewMarkdown?: boolean;
+      restoredTab?: RememberedTab;
+      canOpen?: () => boolean;
+    },
   ): Promise<void>;
   openFromExplorer(path: string, pin: boolean): Promise<void>;
   openFolder(): Promise<void>;
-  switchFolder(path: string): void;
+  switchFolder(path: string): Promise<void>;
   dropPaths(paths: string[]): Promise<void>;
   closeFolder(): void;
   setExplorerVisible(visible: boolean): void;
@@ -251,6 +265,7 @@ export interface AppStore {
       | 'close-tab'
       | 'open-folder'
       | 'close-folder'
+      | 'toggle-sidebar'
       | 'save-all'
       | 'new-window'
       | 'open-welcome',
@@ -271,9 +286,65 @@ function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): Do
   return docs.map((d) => (d.id === id ? { ...d, ...patch } : d));
 }
 
-export const useAppStore = create<AppStore>((set, get) => {
+function diskPath(doc?: DocRecord): string | null {
+  const path = doc?.file?.path;
+  return path && !path.startsWith('virtual:') ? path : null;
+}
+
+function rememberWorkspace(state: AppStore): void {
+  const { workspaceDir } = state;
+  if (!workspaceDir) return;
+  const tabs = state.docs.flatMap((doc): RememberedTab[] => {
+    const path = diskPath(doc);
+    return path ? [{ path, pinned: doc.pinned, preview: doc.preview }] : [];
+  });
+  // The welcome page and untitled tabs have no disk path. Keep the last file
+  // selected in this workspace if it is still open.
+  const activePath =
+    diskPath(state.docs.find((doc) => doc.id === state.activeId)) ??
+    loadWorkspaceSession(workspaceDir)?.activePath;
+  saveWorkspaceSession(workspaceDir, {
+    tabs,
+    activePath: tabs.find((tab) => tab.path === activePath)?.path ?? null,
+  });
+}
+
+export const useAppStore = create<AppStore>((set, get, api) => {
   let workspaceEpoch = 0;
+  let restoringWorkspace = false;
+  let discardingWindow = false;
   let mutatingPath: string | null = null;
+
+  api.subscribe((state, previous) => {
+    if (discardingWindow) return;
+    const { docs, activeId, workspaceDir } = state;
+    if (
+      docs === previous.docs &&
+      activeId === previous.activeId &&
+      workspaceDir === previous.workspaceDir
+    )
+      return;
+    const activePath = diskPath(docs.find((doc) => doc.id === activeId));
+    const previousPath = diskPath(previous.docs.find((doc) => doc.id === previous.activeId));
+    if (workspaceDir !== previous.workspaceDir || activePath !== previousPath) {
+      if (workspaceDir) saveLastOpen({ path: workspaceDir, directory: true });
+      else if (activePath) saveLastOpen({ path: activePath, directory: false });
+    }
+    if (!workspaceDir || restoringWorkspace || workspaceDir !== previous.workspaceDir) return;
+    if (
+      activePath !== previousPath ||
+      docs.length !== previous.docs.length ||
+      docs.some((doc, index) => {
+        const prior = previous.docs[index];
+        return (
+          diskPath(doc) !== diskPath(prior) ||
+          doc.pinned !== prior?.pinned ||
+          doc.preview !== prior?.preview
+        );
+      })
+    )
+      rememberWorkspace(state);
+  });
 
   const pathsWithin = (path: string, parent: string) =>
     path === parent || path.startsWith(parent + '/') || path.startsWith(parent + '\\');
@@ -296,6 +367,54 @@ export const useAppStore = create<AppStore>((set, get) => {
       { path, directory },
       ...history.filter((entry) => entry.directory !== directory || remaining-- > 0),
     ]);
+  };
+
+  const releaseDoc = (id: string) => {
+    void invoke('release_document_assets', { documentId: id }).catch(() => undefined);
+    dropEditorState(id);
+    dropStashedRichEditor(id);
+  };
+
+  const enterFolder = async (path: string) => {
+    const epoch = ++workspaceEpoch;
+    const remembered = loadWorkspaceSession(path);
+    restoringWorkspace = !!remembered?.tabs.length;
+    for (const doc of get().docs) releaseDoc(doc.id);
+    set({
+      docs: [],
+      activeId: null,
+      workspaceDir: path,
+      explorerVisible: true,
+      welcomeTabOpen: false,
+      modal: null,
+    });
+    recordRecent(path, true);
+    if (!remembered?.tabs.length) return;
+
+    // Re-authorize each previously opened file through the normal IPC path.
+    // A stale path must not prevent the rest of the project from reopening.
+    try {
+      let activePath: string | null = null;
+      for (const tab of remembered.tabs) {
+        const [authorized] = await invoke('authorize_paths', { paths: [tab.path] }).catch(() => []);
+        if (epoch !== workspaceEpoch) return;
+        if (!authorized) continue;
+        if (tab.path === remembered.activePath) activePath = authorized;
+        await get().openPaths([authorized], { restoredTab: tab });
+        if (epoch !== workspaceEpoch) return;
+      }
+      if (get().activeId === null) {
+        const docs = get().docs;
+        get().activate(
+          docs.find((doc) => doc.file?.path === activePath)?.id ?? docs[0]?.id ?? null,
+        );
+      }
+    } finally {
+      if (epoch === workspaceEpoch) {
+        restoringWorkspace = false;
+        rememberWorkspace(get());
+      }
+    }
   };
 
   const storeProjects = (paths: string[]) => {
@@ -545,14 +664,17 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
-      const preview = opts?.preview ?? false;
+      const restored = opts?.restoredTab;
+      const preview = restored?.preview ?? opts?.preview ?? false;
       const activateExisting = (doc: DocRecord) => {
+        if (restored) return;
         // An explicit open upgrades the preview even if it races the first read.
         if (!preview && doc.preview) get().keepPreview(doc.id);
         if (opts?.editNewMarkdown && doc.mode === 'read') get().setMode(doc.id, 'wysiwyg');
         set({ activeId: doc.id });
       };
       for (const path of paths) {
+        if (epoch !== workspaceEpoch || opts?.canOpen?.() === false) return;
         const kind = fileKindForPath(path);
         if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
         if (!kind) {
@@ -566,7 +688,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         }
         try {
           const open = await openDocumentOnce(path);
-          if (epoch !== workspaceEpoch) return;
+          if (epoch !== workspaceEpoch || opts?.canOpen?.() === false) return;
           if (mutatingPath && pathsWithin(open.identity.path, mutatingPath)) continue;
           // Re-check duplicates AFTER the await (G02): an equivalent path
           // (different string, same file → same canonical identity) may have
@@ -582,6 +704,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           // Flush first and judge dirty AFTER, so the last debounce input is
           // never silently dropped (R05); an edited preview gets pinned
           // instead of deleted.
+          if (preview && restored && get().docs.some((doc) => doc.preview)) continue;
           if (preview) {
             for (const cand of get().docs.filter((d) => d.preview)) {
               const flushed = flushEditor(cand.id);
@@ -597,6 +720,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           const id = nextId();
           const doc = docFromOpenResult(id, open);
           doc.preview = preview;
+          doc.pinned = restored?.pinned ?? false;
           if (
             opts?.editNewMarkdown &&
             doc.kind === 'markdown' &&
@@ -606,7 +730,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           ) {
             doc.mode = 'wysiwyg';
           }
-          set((s) => ({ docs: [...s.docs, doc], activeId: id }));
+          set((s) => ({ docs: [...s.docs, doc], activeId: restored ? s.activeId : id }));
           if (kind === 'image') {
             try {
               await invoke('bind_document_root', { documentId: id, path });
@@ -635,8 +759,9 @@ export const useAppStore = create<AppStore>((set, get) => {
               }
             });
           }
-          recordRecent(open.identity.path, false);
+          if (!restored) recordRecent(open.identity.path, false);
         } catch (e) {
+          if (restored || epoch !== workspaceEpoch || opts?.canOpen?.() === false) continue;
           get().pushToast(
             `打开「${path.split(/[\\/]/).pop() ?? path}」失败：${isFileError(e) ? describeFileError(e) : String(e)}`,
           );
@@ -689,7 +814,21 @@ export const useAppStore = create<AppStore>((set, get) => {
     openFolder: async () => {
       const dir = await invoke('pick_folder');
       if (!dir) return; // cancelled
-      get().switchFolder(dir);
+      await get().switchFolder(dir);
+    },
+
+    restoreLastSession: async (canRestore) => {
+      const entry = loadLastOpen() ?? (get().prefs.recentFilesEnabled ? loadRecent()[0] : null);
+      const canOpen = () => canRestore() && !get().workspaceDir && get().docs.length === 0;
+      if (!entry || !canOpen()) return;
+      const [path] = await invoke('authorize_paths', { paths: [entry.path] }).catch(() => []);
+      if (!path || !canOpen()) return;
+      if (entry.directory) {
+        if ((await invoke('path_is_directory', { path }).catch(() => false)) && canOpen())
+          await get().switchFolder(path);
+      } else {
+        await get().openPaths([path], { canOpen });
+      }
     },
 
     openLaunchPaths: async (paths) => {
@@ -699,7 +838,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           if (!(await invoke('path_is_directory', { path }))) {
             files.push(path);
           } else if (path === get().workspaceDir || (!get().workspaceDir && !get().docs.length)) {
-            get().switchFolder(path);
+            await get().switchFolder(path);
           } else {
             await invoke('open_folder_window', { path });
           }
@@ -718,14 +857,15 @@ export const useAppStore = create<AppStore>((set, get) => {
             set({ modal: { kind: 'open-folder-window', docId: '', targetPath: path } });
             return;
           }
-          get().switchFolder(path);
+          await get().switchFolder(path);
         } else await get().openPaths([path]);
       }
     },
 
-    switchFolder: (path) => {
+    switchFolder: async (path) => {
       if (path === get().workspaceDir) {
         set({ explorerVisible: true });
+        saveLastOpen({ path, directory: true });
         recordRecent(path, true);
         return;
       }
@@ -734,13 +874,15 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ modal: { kind: 'confirm-folder', docId: get().activeId ?? '', targetPath: path } });
         return;
       }
-      workspaceEpoch++;
-      for (const d of [...get().docs]) get().closeDoc(d.id);
-      set({ workspaceDir: path, explorerVisible: true, welcomeTabOpen: false });
-      recordRecent(path, true);
+      await enterFolder(path);
     },
 
-    closeFolder: () => set({ workspaceDir: null }),
+    closeFolder: () => {
+      if (!get().workspaceDir) return;
+      workspaceEpoch++;
+      restoringWorkspace = false;
+      set({ workspaceDir: null });
+    },
     setExplorerVisible: (explorerVisible) => set({ explorerVisible }),
 
     saveAll: async () => {
@@ -996,9 +1138,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     closeDoc: (id) => {
-      void invoke('release_document_assets', { documentId: id }).catch(() => undefined);
-      dropEditorState(id); // cached undo history dies with the document (R13)
-      dropStashedRichEditor(id); // stashed WYSIWYG editor too (R13)
+      releaseDoc(id);
       set((s) => {
         const idx = s.docs.findIndex((d) => d.id === id);
         const docs = s.docs.filter((d) => d.id !== id);
@@ -1021,7 +1161,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (kind === 'open-folder-window') {
         if (action === 'currentWindow' && modal.targetPath) {
           set({ modal: null });
-          get().switchFolder(modal.targetPath);
+          await get().switchFolder(modal.targetPath);
           return;
         }
         if (action === 'newWindow' && modal.targetPath) {
@@ -1045,15 +1185,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           flushAllEditors();
           if (get().docs.some(isDirty)) return;
         } else if (action !== 'discard') return;
-        workspaceEpoch++;
-        for (const d of [...get().docs]) get().closeDoc(d.id);
-        set({
-          workspaceDir: modal.targetPath ?? null,
-          explorerVisible: true,
-          welcomeTabOpen: false,
-          modal: null,
-        });
-        if (modal.targetPath) recordRecent(modal.targetPath, true);
+        if (modal.targetPath) await enterFolder(modal.targetPath);
         return;
       }
       if (kind === 'confirm-close') {
@@ -1122,7 +1254,14 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ modal: null });
         if (action === 'cancel') return;
         if (action === 'discard') {
-          for (const d of [...get().docs]) get().closeDoc(d.id);
+          workspaceEpoch++;
+          restoringWorkspace = false;
+          discardingWindow = true;
+          try {
+            for (const d of [...get().docs]) get().closeDoc(d.id);
+          } finally {
+            discardingWindow = false;
+          }
           await invoke('confirm_close').catch(() => undefined);
           return;
         }
@@ -1167,6 +1306,10 @@ export const useAppStore = create<AppStore>((set, get) => {
           break;
         case 'close-folder':
           store.closeFolder();
+          break;
+        case 'toggle-sidebar':
+          if (store.workspaceDir && !store.settingsOpen && !store.modal)
+            store.setExplorerVisible(!store.explorerVisible);
           break;
         case 'new':
           store.openNewMarkdown();
@@ -1269,7 +1412,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         return;
       }
       if (!(await invoke('path_is_directory', { path }))) throw new Error('不是文件夹');
-      get().switchFolder(path);
+      await get().switchFolder(path);
     },
 
     workspaceAction: async (root, action) => {

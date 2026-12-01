@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { useAppEvents } from '../../src/app/useAppEvents';
 import { setIpcBackend } from '../../src/shared/ipc';
 import { PROJECTS_KEY, useAppStore } from '../../src/documents/store';
+import { saveLastOpen } from '../../src/documents/session';
 
 afterEach(async () => {
   cleanup();
@@ -69,6 +70,63 @@ it('registers document and native-drop listeners only for this webview window', 
     );
   }
 });
+
+it.each([
+  { label: 'main', pending: [], target: '/previous.md' },
+  { label: 'main', pending: ['/requested.md'], target: '/requested.md' },
+  { label: 'main-1', pending: [], target: undefined },
+])(
+  'honors the startup target for $label with pending paths $pending',
+  async ({ label, pending, target }) => {
+    const initial = useAppStore.getState();
+    const lastOpen = localStorage.getItem('mivark.lastOpen');
+    const openPaths = vi.fn<(paths: string[]) => Promise<void>>(() => Promise.resolve());
+    const invoke = vi.fn((command: string, args?: { paths?: string[] }) => {
+      switch (command) {
+        case 'take_pending_folder':
+          return Promise.resolve(null);
+        case 'take_pending_open_paths':
+          return Promise.resolve(pending);
+        case 'authorize_paths':
+          return Promise.resolve(args?.paths ?? []);
+        case 'path_is_directory':
+          return Promise.resolve(false);
+        default:
+          return Promise.resolve(1);
+      }
+    });
+    setIpcBackend(null);
+    Reflect.set(window, '__TAURI_INTERNALS__', {
+      invoke,
+      transformCallback: () => 1,
+      metadata: { currentWindow: { label } },
+    });
+    Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
+      unregisterListener: () => undefined,
+    });
+    useAppStore.setState({ workspaceDir: null, docs: [], activeId: null, openPaths });
+    saveLastOpen({ path: '/previous.md', directory: false });
+    const view = renderHook(() => useAppEvents());
+    try {
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('take_pending_open_paths', undefined),
+      );
+      if (target) {
+        await waitFor(() => expect(openPaths).toHaveBeenCalledTimes(1));
+        expect(openPaths.mock.calls[0]?.[0]).toEqual([target]);
+      } else {
+        expect(openPaths).not.toHaveBeenCalled();
+      }
+      if (pending.length)
+        expect(invoke).not.toHaveBeenCalledWith('authorize_paths', expect.anything());
+    } finally {
+      view.unmount();
+      useAppStore.setState(initial);
+      if (lastOpen === null) localStorage.removeItem('mivark.lastOpen');
+      else localStorage.setItem('mivark.lastOpen', lastOpen);
+    }
+  },
+);
 
 it('syncs saved projects and opens menu selections independently of recent history', async () => {
   const initial = useAppStore.getState();

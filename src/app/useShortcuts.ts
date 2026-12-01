@@ -47,7 +47,11 @@ export function useShortcuts(): void {
         foldChordAt = 0;
         return;
       }
-      if (key === ',') {
+      if (key === 'e' && e.shiftKey) {
+        if (!store.workspaceDir || store.settingsOpen || store.modal || e.isComposing) return;
+        e.preventDefault();
+        if (!e.repeat) fireOnce('toggle-sidebar', () => void store.runMenuAction('toggle-sidebar'));
+      } else if (key === ',') {
         e.preventDefault();
         useAppStore.setState({ settingsOpen: true });
       } else if (['=', '+', '-', '0'].includes(key)) {

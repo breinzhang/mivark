@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { isDirty, isTextDocument } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
+import { themes } from '../shared/themes';
 
 export function Settings(): React.ReactElement | null {
   const open = useAppStore((s) => s.settingsOpen);
@@ -36,17 +37,28 @@ export function Settings(): React.ReactElement | null {
     >
       <section className="modal settings">
         <h2 id="settings-title">设置</h2>
+        <fieldset className="theme-picker">
+          <legend>主题</legend>
+          <div className="theme-options">
+            {themes.map(({ id, name }) => (
+              <label className="theme-option" key={id}>
+                <input
+                  type="radio"
+                  name="theme"
+                  value={id}
+                  checked={prefs.theme === id}
+                  onChange={() => update({ theme: id })}
+                />
+                <span className="theme-swatch" data-theme={id} aria-hidden="true">
+                  <span />
+                  <span />
+                </span>
+                <span>{name}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <div className="settings-group">
-          <label className="settings-row">
-            主题
-            <select
-              value={prefs.theme}
-              onChange={(e) => update({ theme: e.target.value as typeof prefs.theme })}
-            >
-              <option value="light">浅色</option>
-              <option value="dark">深色</option>
-            </select>
-          </label>
           <label className="settings-row">
             字体
             <select

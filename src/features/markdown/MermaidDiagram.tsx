@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { THEME_CHANGE_EVENT } from '../../shared/themes';
 import { renderMermaidSvg, sanitizeMermaidSvg } from './mermaid';
 
 /**
@@ -8,9 +9,8 @@ import { renderMermaidSvg, sanitizeMermaidSvg } from './mermaid';
  * foreignObject label islands survive. Invalid diagram syntax keeps the
  * source readable next to the error instead of disappearing.
  *
- * Freshness is per-component: the effect's `cancelled` flag drops results of
- * old props/unmounted instances, and one diagram rendering never invalidates
- * another (H02 — every render delivers its own result).
+ * Each component cancels its own superseded requests. Other diagrams still
+ * receive their results from the shared queue (H02).
  */
 export function MermaidDiagram(props: { code: string }): React.ReactElement | null {
   const { code } = props;
@@ -21,17 +21,24 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement | nu
 
   useEffect(() => {
     if (!code.trim()) return;
-    let cancelled = false;
-    void renderMermaidSvg(code)
-      .then((svg) => {
-        if (!cancelled) setState({ svg, error: null });
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setState({ svg: null, error: e instanceof Error ? e.message : String(e) });
-      });
+    let pending: AbortController | undefined;
+    const refresh = () => {
+      pending?.abort();
+      const { signal } = (pending = new AbortController());
+      void renderMermaidSvg(code, signal)
+        .then((svg) => {
+          if (!signal.aborted) setState({ svg, error: null });
+        })
+        .catch((e: unknown) => {
+          if (signal.aborted) return;
+          setState({ svg: null, error: e instanceof Error ? e.message : String(e) });
+        });
+    };
+    document.addEventListener(THEME_CHANGE_EVENT, refresh);
+    refresh();
     return () => {
-      cancelled = true;
+      document.removeEventListener(THEME_CHANGE_EVENT, refresh);
+      pending?.abort();
     };
   }, [code]);
 

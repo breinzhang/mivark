@@ -39,12 +39,6 @@ export function useAppEvents(): void {
     let disposed = false;
     const unlisten: UnlistenFn[] = [stopStorage];
 
-    void invoke('take_pending_folder')
-      .then((path) => {
-        if (path) useAppStore.getState().switchFolder(path);
-      })
-      .catch(() => undefined);
-
     const listen = (event: string, handler: (payload: unknown) => void) => {
       return import('@tauri-apps/api/event')
         .then(({ listen }) =>
@@ -69,18 +63,26 @@ export function useAppEvents(): void {
 
     // Rust marks the window ready during the drain. Register FIRST so events
     // delivered after that point cannot fall between buffering and listening.
-    let opening = Promise.resolve();
-    const open = (paths: string[]) => {
-      opening = opening.then(() => useAppStore.getState().openLaunchPaths(paths));
-      return opening;
-    };
-    void listen('mivark://open-paths', (payload) => {
-      if (Array.isArray(payload)) void open(payload as string[]);
+    const label = getCurrentWindow().label;
+    let receivedPaths = false;
+    let opening = listen('mivark://open-paths', (payload) => {
+      if (disposed || !Array.isArray(payload) || !payload.length) return;
+      receivedPaths = true;
+      opening = opening
+        .then(() => useAppStore.getState().openLaunchPaths(payload as string[]))
+        .catch(() => undefined);
     })
       .then(async () => {
         if (disposed) return;
+        const folder = await invoke('take_pending_folder').catch(() => null);
+        if (disposed) return;
         const paths = await invoke('take_pending_open_paths');
-        if (!disposed && paths.length) await open(paths);
+        if (disposed) return;
+        const store = useAppStore.getState();
+        if (folder) await store.switchFolder(folder);
+        if (paths.length) await store.openLaunchPaths(paths);
+        else if (!folder && label === 'main' && !receivedPaths)
+          await store.restoreLastSession(() => !disposed && !receivedPaths);
       })
       .catch(() => undefined);
     void listen('mivark://menu', (payload) => {

@@ -120,6 +120,42 @@ test.describe('workspace explorer', () => {
     });
   });
 
+  test('reopening a project restores open tabs, their order, and the active file', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const openFolder = () => page.getByRole('button', { name: /打开文件夹/ }).click();
+    const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+    await openFolder();
+    await page.getByRole('treeitem', { name: 'readme.md' }).dblclick();
+    await tab('readme.md').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '固定', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'notes', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'todo.md' }).dblclick();
+    await page.getByRole('treeitem', { name: 'data.json' }).click();
+    await tab('todo.md').click();
+
+    // Opening the start page to select a project leaves the last file selected
+    // for the next visit to that project.
+    await page.evaluate(() =>
+      (
+        window as unknown as { __mivark: { runMenuAction(action: string): Promise<void> } }
+      ).__mivark.runMenuAction('open-welcome'),
+    );
+    await page.reload();
+    await openFolder();
+
+    await expect(page.getByRole('tab')).toHaveText(['readme.md', 'todo.md', 'data.json']);
+    await expect(page.getByTestId('tab').filter({ has: tab('readme.md') })).toHaveAttribute(
+      'data-pinned',
+      'true',
+    );
+    await expect(tab('todo.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('tab').filter({ has: tab('data.json') })).toHaveClass(
+      /\bpreview\b/,
+    );
+  });
+
   test('toggle the explorer, save all dirty tabs, and close the folder', async ({ page }) => {
     await page.goto('/');
     await page.evaluate(() => {
@@ -158,10 +194,13 @@ test.describe('workspace explorer', () => {
 
     await page.getByRole('treeitem', { name: 'notes' }).click();
     await expect(page.getByRole('treeitem', { name: 'todo.md' })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+Shift+E', { delay: 40 });
+    await expect(page.getByTestId('explorer')).toBeHidden();
+    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await expect(page.getByRole('treeitem', { name: 'todo.md' })).toBeVisible();
     await page.getByRole('button', { name: '隐藏侧边栏' }).click();
     await expect(page.getByTestId('explorer')).toBeHidden();
     await page.getByRole('button', { name: '显示侧边栏' }).click();
-    await expect(page.getByRole('treeitem', { name: 'todo.md' })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'readme.md' })).toBeVisible();
 
     await page.evaluate(() => {

@@ -165,6 +165,9 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let theme_light = MenuItemBuilder::with_id("mivark-theme-light", "浅色模式").build(app)?;
     let theme_dark = MenuItemBuilder::with_id("mivark-theme-dark", "深色模式").build(app)?;
     let welcome = MenuItemBuilder::with_id("mivark-open-welcome", "打开起始页").build(app)?;
+    let sidebar = MenuItemBuilder::with_id("mivark-toggle-sidebar", "显示或隐藏侧边栏")
+        .accelerator("Shift+CmdOrCtrl+E")
+        .build(app)?;
 
     let recent_files = SubmenuBuilder::with_id(app, RECENT_FILES, "最近打开的文件")
         .item(&empty_menu_item(app, "无记录")?)
@@ -206,6 +209,7 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let view = SubmenuBuilder::new(app, "显示")
         .item(&welcome)
+        .item(&sidebar)
         .separator()
         .fullscreen_with_text("切换全屏")
         .minimize_with_text("最小化")
@@ -243,6 +247,7 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "mivark-theme-light" => Some("theme-light"),
             "mivark-theme-dark" => Some("theme-dark"),
             "mivark-open-welcome" => Some("open-welcome"),
+            "mivark-toggle-sidebar" => Some("toggle-sidebar"),
             "mivark-about" => Some("about"),
             "mivark-settings" => Some("settings"),
             "mivark-quit" => Some("quit"),
