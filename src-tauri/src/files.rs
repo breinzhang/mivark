@@ -94,12 +94,21 @@ pub fn file_identity(
     })
 }
 
-/// Token of the current on-disk content, or MISSING_FILE_TOKEN. Files up to
-/// `CONTENT_HASH_LIMIT` are hashed byte-exactly; larger ones get a lightweight
-/// size+mtime identity so paged reads / watcher events / stat checks never
-/// re-read a whole huge file just for the version guard (R08).
-pub const CONTENT_HASH_LIMIT: u64 = 8 * 1024 * 1024;
+const CONTENT_HASH_LIMIT: u64 = 8 * 1024 * 1024;
 
+fn content_hash_limit(path: &Path) -> u64 {
+    // Conflict review must bind every editable JSON snapshot to its bytes.
+    // JSON has a higher inline limit than the default for other file types.
+    if kind_for_extension(path) == Some(FileKind::Json) {
+        JSON_INLINE_MAX
+    } else {
+        CONTENT_HASH_LIMIT
+    }
+}
+
+/// Token of the current on-disk content, or MISSING_FILE_TOKEN. Large paged
+/// files use a lightweight size+mtime identity so the watcher and page reads
+/// need not hash the entire file (R08).
 pub fn current_token(path: &Path) -> Result<String, FileError> {
     let meta = match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -108,7 +117,7 @@ pub fn current_token(path: &Path) -> Result<String, FileError> {
         Err(e) => return Err(io_error(&path.to_string_lossy(), &e)),
         Ok(m) => m,
     };
-    if meta.len() > CONTENT_HASH_LIMIT {
+    if meta.len() > content_hash_limit(path) {
         let mtime_ms = meta
             .modified()
             .ok()
@@ -121,16 +130,11 @@ pub fn current_token(path: &Path) -> Result<String, FileError> {
     Ok(sha256_hex(&bytes))
 }
 
-/// Token for content we just wrote (RR06): MUST be byte-identical in format
-/// to what `current_token` returns for the same file, so the post-save
-/// identity, the next save's expected-token check and `stat_document`
-/// can never disagree. Previously the
-/// save path always returned a sha256 hex while reads returned `lite:…` for
-/// files over the limit — a guaranteed false EXTERNAL_MODIFICATION on the
-/// second save of any >8 MiB document. Bytes below the limit are hashed in
-/// memory (no re-read); larger files take the on-disk lite token.
+/// Match `current_token` using bytes already held by the caller when the
+/// file is small enough to hash. This also binds editable reads to the bytes
+/// they decoded, even if the on-disk version changes before they return.
 pub fn token_for_written(path: &Path, bytes: &[u8]) -> Result<String, FileError> {
-    if bytes.len() as u64 <= CONTENT_HASH_LIMIT {
+    if bytes.len() as u64 <= content_hash_limit(path) {
         return Ok(sha256_hex(bytes));
     }
     current_token(path)
@@ -522,6 +526,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn editable_json_above_the_default_limit_uses_a_byte_exact_token() {
+        let dir = tmpdir("json_inline_token");
+        let path = dir.join("large.json");
+        let mut bytes = vec![b' '; (CONTENT_HASH_LIMIT + 1) as usize];
+        let len = bytes.len();
+        bytes[len - 1] = b'1';
+        std::fs::write(&path, &bytes).unwrap();
+        let reviewed = token_for_written(&path, &bytes).unwrap();
+        assert_eq!(reviewed, sha256_hex(&bytes));
+        assert_eq!(current_token(&path).unwrap(), reviewed);
+        bytes[len - 1] = b'2';
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(current_token(&path).unwrap(), sha256_hex(&bytes));
+        assert_ne!(current_token(&path).unwrap(), reviewed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

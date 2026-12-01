@@ -185,21 +185,149 @@ test('search stays in rich and reading modes and follows focus in split mode', a
   await expect(page.locator('.reader-pane .document-search')).toBeHidden();
 });
 
-test('watcher refreshes the open source view even with pending edits', async ({ page }) => {
+const notify = (page: Page, path = '/proj/a.md') =>
+  page.evaluate((file) => (window as unknown as Harness).__mivark.notifyExternalChange(file), path);
+const reviewConflict = async (page: Page) => {
+  await page.getByRole('button', { name: '查看差异' }).click();
+  return page.getByTestId('modal-conflict');
+};
+
+test('watcher preserves source undo and presents successive disk versions', async ({ page }) => {
   await open(page, '# before');
   await page.getByTestId('mode-source').click();
-  await page.locator('.cm-content').click();
-  await page.keyboard.type('Draft ');
+  const editor = page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.insertText('Draft ');
   await externalWrite(page, '/proj/a.md', '# replaced once');
-  const notify = () =>
-    page.evaluate(() => (window as unknown as Harness).__mivark.notifyExternalChange('/proj/a.md'));
-  await notify();
-  await expect(page.locator('.cm-content')).toHaveText('# replaced once');
+  await notify(page);
+  await expect(editor).toContainText('Draft');
+  const conflict = await reviewConflict(page);
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue(/Draft/);
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+    '# replaced once',
+  );
   await externalWrite(page, '/proj/a.md', '# replaced twice');
-  await notify();
-  await expect(page.locator('.cm-content')).toHaveText('# replaced twice');
+  await notify(page);
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+    '# replaced twice',
+  );
+  await page.keyboard.press('Escape');
+  await expect(conflict).toBeHidden();
+  await expect(page.getByRole('button', { name: '查看差异' })).toBeFocused();
+
+  await editor.press('ControlOrMeta+z');
+  await expect(editor).toHaveText('# before');
+  await reviewConflict(page);
+  await conflict.getByRole('button', { name: '放弃修改并重载' }).click();
+  await expect(editor).toHaveText('# replaced twice');
   await expect(page.getByTestId('mode-source')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+});
+
+test('watcher preserves pending rich text and its undo history', async ({ page }) => {
+  await open(page, '# Original\n\nParagraph\n');
+  await page.getByTestId('mode-wysiwyg').click();
+  const editor = page.locator('.ProseMirror');
+  await editor.locator('p').click();
+  await page.keyboard.insertText('Rich draft');
+  await externalWrite(page, '/proj/a.md', '# Disk version');
+  await notify(page);
+
+  const conflict = await reviewConflict(page);
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue(/Rich draft/);
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+    '# Disk version',
+  );
+  await conflict.getByRole('button', { name: '返回' }).click();
+  await editor.press('ControlOrMeta+z');
+  await expect(editor).not.toContainText('Rich draft');
+  await expect(editor).toContainText('Paragraph');
+  await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a deleted JSON file keeps its raw draft available for Save As', async ({ page }) => {
+  const path = '/proj/raw.json';
+  await installMockIpc(page, { files: { [path]: { kind: 'json', text: '{"old": 1}' } } });
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+  await page.evaluate((file) => (window as unknown as Harness).__mivark.openPaths([file]), path);
+  const editor = page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('{"draft": 2}');
+  await page.evaluate((file) => {
+    const disk = (window as unknown as { __MIVARK_MOCK_FILES__: Record<string, unknown> })
+      .__MIVARK_MOCK_FILES__;
+    delete disk[file];
+  }, path);
+  await notify(page, path);
+
+  const conflict = await reviewConflict(page);
+  await expect(conflict.getByText('磁盘上的文件已删除或移动。')).toBeVisible();
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue('{"draft": 2}');
+  await conflict.getByRole('button', { name: '另存为' }).click();
+  await expect(conflict).toBeHidden();
+  await expect(editor).toHaveText('{"draft": 2}');
+  expect(await diskText(page, '/tmp/saved/raw.json')).toBe('{"draft": 2}');
+});
+
+test('two windows on the same file keep their own edits and review the latest disk version', async ({
+  page,
+  context,
+}) => {
+  const path = '/proj/a.md';
+  await installMockIpc(context, {
+    files: { [path]: { kind: 'markdown', text: '# Original' } },
+    shareOpenerDisk: true,
+  });
+  const openFile = async (target: Page) => {
+    await target.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+    await target.evaluate(
+      (file) => (window as unknown as Harness).__mivark.openPaths([file]),
+      path,
+    );
+    await target.getByTestId('mode-source').click();
+  };
+  await page.goto('/');
+  await openFile(page);
+  const pop = page.waitForEvent('popup');
+  await page.evaluate(() => {
+    window.open(location.href);
+  });
+  const other = await pop;
+  await openFile(other);
+
+  const replace = async (target: Page, text: string) => {
+    const input = target.locator('.cm-content');
+    await input.click();
+    await target.keyboard.press('ControlOrMeta+a');
+    await target.keyboard.insertText(text);
+  };
+  await replace(other, '# Other window draft');
+  await replace(page, '# First window saved');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  await notify(other);
+  const conflict = await reviewConflict(other);
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue('# Other window draft');
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+    '# First window saved',
+  );
+
+  await replace(page, '# First window saved again');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  // No watcher delivery this time: the write itself must reject the stale token.
+  await conflict.getByRole('button', { name: '用本地版本覆盖' }).click();
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+    '# First window saved again',
+  );
+  expect(await diskText(other, path)).toBe('# First window saved again');
+  await conflict.getByRole('button', { name: '用本地版本覆盖' }).click();
+  await expect(conflict).toBeHidden();
+  expect(await diskText(page, path)).toBe('# Other window draft');
+  await notify(page);
+  await expect(page.locator('.cm-content')).toHaveText('# Other window draft');
 });
 
 test('split updates preview and synchronizes scrolling both ways', async ({ page }) => {
@@ -329,7 +457,7 @@ test('dirty folder switch can be cancelled or saved before switching', async ({ 
   expect(await diskText(page, '/proj/a.md')).toContain('Edited');
 });
 
-test('autosave reloads a disk conflict without overwriting it', async ({ page }) => {
+test('autosave pauses on conflict and does not retry after a further edit', async ({ page }) => {
   await open(page, '# original');
   await page.evaluate(() =>
     (window as unknown as Harness).__mivark.setPref({ autoSave: true, autoSaveDelay: 500 }),
@@ -338,8 +466,17 @@ test('autosave reloads a disk conflict without overwriting it', async ({ page })
   await externalWrite(page, '/proj/a.md', '# external version');
   await page.locator('.cm-content').click();
   await page.keyboard.type('Draft ');
-  await expect(page.locator('.cm-content')).toContainText('# external version');
+  await expect(page.getByRole('button', { name: '查看差异' })).toBeVisible();
+  await expect(page.locator('.cm-content')).toContainText('Draft');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.keyboard.insertText('More ');
+  await page.waitForTimeout(800);
+  const writes = await page.evaluate(
+    () =>
+      (window as unknown as { __MIVARK_CALLS__: { save_text_document: number } }).__MIVARK_CALLS__
+        .save_text_document,
+  );
+  expect(writes).toBe(1);
   expect(await diskText(page, '/proj/a.md')).toBe('# external version');
 });
 

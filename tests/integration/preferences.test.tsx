@@ -37,5 +37,5 @@ it('R01 resumes auto-save after cancelling a modal without another edit', async 
   expect(save).not.toHaveBeenCalled();
   act(() => useAppStore.setState({ modal: null }));
   await act(() => vi.advanceTimersByTimeAsync(500));
-  expect(save).toHaveBeenCalledExactlyOnceWith(doc.id);
+  expect(save).toHaveBeenCalledExactlyOnceWith(doc.id, { automatic: true });
 });

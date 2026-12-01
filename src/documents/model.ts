@@ -8,6 +8,7 @@ import type {
   GuardReason,
   JsonMode,
   MarkdownMode,
+  OpenResult,
   TextFileKind,
 } from '../shared/types';
 
@@ -18,6 +19,11 @@ export type GuardBannerKey =
   | 'richUnavailableBack'
   | 'richPagedDenied'
   | 'richMixedEolDenied';
+
+export type DiskChange =
+  | { kind: 'changed'; disk: OpenResult }
+  | { kind: 'missing' }
+  | { kind: 'unavailable'; error?: FileError | string };
 
 /** Markdown editor views and the JSON raw editor share one buffer per document. */
 export interface DocRecord {
@@ -68,8 +74,8 @@ export interface DocRecord {
    */
   preview: boolean;
   pinned: boolean;
-  /** The disk version could not be read. Suspend autosave until it is available. */
-  externalChanged: boolean;
+  /** Disk snapshot awaiting review, or the reason it could not be read. */
+  externalChanged: DiskChange | null;
   guardBanner: GuardBannerKey | null;
   assetError: string | null;
 }
@@ -124,7 +130,7 @@ export function newUntitledMarkdown(id: string): DocRecord {
     assetRootRevision: 0,
     preview: false,
     pinned: false,
-    externalChanged: false,
+    externalChanged: null,
     guardBanner: null,
     assetError: null,
   };

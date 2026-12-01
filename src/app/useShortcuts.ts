@@ -14,6 +14,7 @@ export function useShortcuts(): void {
     let foldChordAt = 0;
     const onKey = (e: KeyboardEvent) => {
       const store = useAppStore.getState();
+      if (store.modal?.kind === 'conflict') return;
       const mod = e.metaKey || e.ctrlKey;
       const activeId = store.activeId;
       // Ctrl+Tab cycles tabs (both platforms per spec). Must be checked

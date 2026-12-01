@@ -156,7 +156,7 @@ describe('document store save/conflict flows', () => {
     expect(files.get(path)?.bytes).toBe('# hello\n\nchanged\n');
   });
 
-  it('reloads a save conflict without writing over the external version', async () => {
+  it('keeps both the draft and disk snapshot when a save conflicts', async () => {
     const { path, files } = await setupDoc();
     const id = useAppStore.getState().activeId!;
     useAppStore.getState().applyEdit(id, '# mine\n');
@@ -165,11 +165,123 @@ describe('document store save/conflict flows', () => {
     expect(await useAppStore.getState().save(id)).toBe(false);
 
     const { docs, modal } = useAppStore.getState();
-    expect(docs[0]?.canonicalText).toBe('# external\n');
-    expect(docs[0]?.revision).toBe(docs[0]?.savedRevision);
-    expect(modal).toBeNull();
+    expect(docs[0]?.canonicalText).toBe('# mine\n');
+    expect(docs[0]?.externalChanged).toMatchObject({
+      kind: 'changed',
+      disk: { text: '# external\n' },
+    });
+    expect(isDirty(docs[0]!)).toBe(true);
+    expect(modal).toMatchObject({ kind: 'conflict', docId: id });
     expect(files.get(path)?.bytes).toBe('# external\n');
   });
+
+  it('requires the reviewed token again when overwriting, including a missed watcher event', async () => {
+    const { path, files } = await setupDoc('# original');
+    const store = () => useAppStore.getState();
+    const doc = () => store().docs[0]!;
+    const id = doc().id;
+    store().applyEdit(id, '# draft');
+    files.get(path)!.bytes = '# first external';
+    expect(await store().save(id)).toBe(false);
+    const first = doc().externalChanged!;
+    files.get(path)!.bytes = '# latest external';
+
+    await store().resolveDiskChange('overwrite', first);
+    expect(files.get(path)?.bytes).toBe('# latest external');
+    expect(doc().canonicalText).toBe('# draft');
+    expect(doc().externalChanged).toMatchObject({
+      kind: 'changed',
+      disk: { text: '# latest external' },
+    });
+    expect(store().modal?.message).toBe('diskConflictSaveRetry');
+
+    await store().resolveDiskChange('overwrite', doc().externalChanged!);
+    expect(store().modal).toBeNull();
+    expect(files.get(path)?.bytes).toBe('# draft');
+    expect(isDirty(doc())).toBe(false);
+  });
+
+  it('preserves a draft after deletion and does not discard if the file reappears', async () => {
+    const { path, files } = await setupDoc('# original');
+    const store = () => useAppStore.getState();
+    const doc = () => store().docs[0]!;
+    store().applyEdit(doc().id, '# draft');
+    files.delete(path);
+    await store().markExternalChange(path);
+    expect(doc().externalChanged).toEqual({ kind: 'missing' });
+    expect(doc().canonicalText).toBe('# draft');
+    store().reviewDiskChange(doc().id);
+    const missing = doc().externalChanged!;
+    files.set(path, { bytes: '# recreated', eol: 'lf', hasBom: false });
+
+    await store().resolveDiskChange('discard', missing);
+    expect(doc().canonicalText).toBe('# draft');
+    expect(doc().externalChanged).toMatchObject({ kind: 'changed', disk: { text: '# recreated' } });
+    await store().resolveDiskChange('discard', doc().externalChanged!);
+    expect(doc().canonicalText).toBe('# recreated');
+    expect(files.get(path)?.bytes).toBe('# recreated');
+    expect(store().modal).toBeNull();
+  });
+
+  it.each(['inline', 'paged'] as const)(
+    'persists a conflicted draft on quit and restores it against the %s disk version',
+    async (diskMode) => {
+      const { path, files } = await setupDoc('# original');
+      const store = () => useAppStore.getState();
+      const doc = () => store().docs[0]!;
+      const backend = makeBackend(files);
+      const persist = backend.save_unsaved_session;
+      let release!: () => void;
+      backend.save_unsaved_session = ({ snapshot }) =>
+        new Promise<void>((resolve) => {
+          release = () => {
+            void persist({ snapshot }).then(resolve);
+          };
+        });
+      backend.confirm_close = vi.fn(backend.confirm_close);
+      setIpcBackend(backend);
+      store().applyEdit(doc().id, '# draft');
+      files.get(path)!.bytes = '# disk';
+      expect(await store().save(doc().id)).toBe(false);
+      expect(store().modal?.kind).toBe('conflict');
+
+      const closing = store().requestWindowClose();
+      expect(backend.confirm_close).not.toHaveBeenCalled();
+      release();
+      await closing;
+      expect(backend.confirm_close).toHaveBeenCalledOnce();
+      expect(files.get(path)?.bytes).toBe('# disk');
+
+      files.get(path)!.bytes = '# newest disk';
+      if (diskMode === 'paged') {
+        const open = backend.open_document;
+        backend.open_document = async (args) => ({
+          ...(await open(args)),
+          paged: true,
+          text: null,
+        });
+      }
+      useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
+      // A project may already have opened this tab while restoring its layout.
+      if (diskMode === 'paged') await store().openPaths([path]);
+      expect(await store().restoreUnsavedSession(() => true)).toBe(true);
+      expect(doc()).toMatchObject({
+        canonicalText: '# draft',
+        paged: false,
+        externalChanged: {
+          kind: 'changed',
+          disk: {
+            identity: { fileToken: sha256Hex('# newest disk') },
+            text: diskMode === 'paged' ? null : '# newest disk',
+          },
+        },
+      });
+      expect(isDirty(doc())).toBe(true);
+      expect(await store().save(doc().id)).toBe(false);
+      expect(files.get(path)?.bytes).toBe('# newest disk');
+      expect(store().modal?.kind).toBe('conflict');
+    },
+  );
 
   it('closing dirty tab shows confirm; cancel keeps everything (T-007)', async () => {
     const { path, files } = await setupDoc();
@@ -865,24 +977,33 @@ describe('document store save/conflict flows', () => {
     expect(files.get('/dir/clean.md')?.bytes).toBe('# clean typed\n');
   });
 
-  it('save-and-close conflict reloads the tab and dismisses its close dialog', async () => {
+  it('save-and-close waits for conflict resolution and cancel preserves the draft', async () => {
     const { path, files } = await setupDoc();
     const st = () => useAppStore.getState();
-    const doc = () => {
-      const d = st().docs[0];
-      if (!d) throw new Error('expected one doc');
-      return d;
-    };
+    const doc = () => st().docs[0]!;
+    const backend = makeBackend(files);
+    backend.pick_save_destination = () => Promise.resolve('/dir/a-copy.md');
+    setIpcBackend(backend);
     st().applyEdit(doc().id, '# mine\n');
-    files.get(path)!.bytes = '# external\n'; // external writer wins the race
+    files.get(path)!.bytes = '# external\n';
     st().requestClose(doc().id);
+    await st().resolveModal('save');
+    expect(st().modal).toMatchObject({ kind: 'conflict', returnTo: { kind: 'confirm-close' } });
+    expect(doc().canonicalText).toBe('# mine\n');
+
+    await st().resolveModal('cancel');
     expect(st().modal?.kind).toBe('confirm-close');
-    const ok = await st().save(doc().id); // what 保存并关闭 runs
-    expect(ok).toBe(false);
+    await st().resolveModal('cancel');
+    expect(st().docs).toHaveLength(1);
+    expect(files.get(path)?.bytes).toBe('# external\n');
+
+    st().requestClose(doc().id);
+    await st().resolveModal('save');
+    await st().resolveDiskChange('save-as', doc().externalChanged!);
+    expect(st().docs).toHaveLength(0);
     expect(st().modal).toBeNull();
-    expect(doc().canonicalText).toBe('# external\n');
-    expect(st().docs).toHaveLength(1); // tab kept
-    expect(files.get(path)?.bytes).toBe('# external\n'); // disk untouched
+    expect(files.get(path)?.bytes).toBe('# external\n');
+    expect(files.get('/dir/a-copy.md')?.bytes).toBe('# mine\n');
   });
 
   it("an unrelated open modal is not clobbered by another doc's conflict (N13 kept)", async () => {
@@ -907,7 +1028,7 @@ describe('document store save/conflict flows', () => {
     expect(ok).toBe(false);
     expect(st().modal?.kind).toBe('confirm-close'); // untouched
     expect(st().modal?.docId).toBe(a.id);
-    expect(st().docs.find((d) => d.id === b.id)?.canonicalText).toBe('# b external\n');
+    expect(st().docs.find((d) => d.id === b.id)?.canonicalText).toBe('# b dirty\n');
   });
 
   // ---------- fourth-round review regressions (F02/F03) ----------
@@ -1013,13 +1134,12 @@ const diskResult = (path: string, bytes: string) => ({
 });
 
 describe('watcher reloads', () => {
-  it('reloads a modified document in its selected mode and leaves unrelated dialogs open', async () => {
+  it('reloads a clean document in its selected mode and leaves unrelated dialogs open', async () => {
     const { path, files } = await setupDoc();
     const store = useAppStore.getState();
     const id = store.activeId!;
     store.setMode(id, 'split');
     store.togglePinned(id);
-    store.applyEdit(id, '# draft');
     const modal = { kind: 'about', docId: '' } as const;
     useAppStore.setState({ modal });
 
@@ -1036,6 +1156,62 @@ describe('watcher reloads', () => {
       savedRevision: 0,
     });
     expect(useAppStore.getState().modal).toBe(modal);
+  });
+
+  it('keeps input entered during a disk read even before editor debounce', async () => {
+    const { path, files } = await setupDoc('# original');
+    const backend = makeBackend(files);
+    let release!: (result: OpenResult) => void;
+    backend.open_document = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    setIpcBackend(backend);
+    const store = useAppStore.getState();
+    const id = store.activeId!;
+    files.get(path)!.bytes = '# disk';
+    const checking = store.markExternalChange(path);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const unregister = registerFlush(id, () => '# draft from editor');
+    try {
+      release(diskResult(path, '# disk'));
+      await checking;
+      expect(useAppStore.getState().docs[0]).toMatchObject({
+        canonicalText: '# draft from editor',
+        externalChanged: { kind: 'changed', disk: { text: '# disk' } },
+        generation: 0,
+      });
+    } finally {
+      unregister();
+    }
+  });
+
+  it('keeps only the newest result when another watcher notification arrives during a read', async () => {
+    const { path, files } = await setupDoc('# original');
+    const backend = makeBackend(files);
+    const open = backend.open_document;
+    let release!: (result: OpenResult) => void;
+    backend.open_document = vi.fn(open).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    setIpcBackend(backend);
+    const store = useAppStore.getState();
+    store.applyEdit(store.activeId!, '# draft');
+    files.get(path)!.bytes = '# first';
+    const first = store.markExternalChange(path);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    files.get(path)!.bytes = '# latest';
+    const second = store.markExternalChange(path);
+    release(diskResult(path, '# first'));
+    await Promise.all([first, second]);
+    expect(useAppStore.getState().docs[0]).toMatchObject({
+      canonicalText: '# draft',
+      externalChanged: { kind: 'changed', disk: { text: '# latest' } },
+      generation: 0,
+    });
   });
 
   it('ignores a reload response after its tab was closed', async () => {
@@ -1259,7 +1435,7 @@ describe('manual B04 watcher echoes', () => {
     useAppStore.getState().applyEdit(id, '# edited');
     await useAppStore.getState().save(id);
     await useAppStore.getState().markExternalChange('/dir/echo.md');
-    expect(useAppStore.getState().docs[0]?.externalChanged).toBe(false);
+    expect(useAppStore.getState().docs[0]?.externalChanged).toBeNull();
   });
 });
 
@@ -1368,7 +1544,7 @@ describe('manual workspace and watcher safety', () => {
     expect(useAppStore.getState().docs).toHaveLength(0);
     expect(backend.open_folder_window).not.toHaveBeenCalled();
   });
-  it('reloads save conflicts before switching the workspace', async () => {
+  it('waits for conflict resolution before switching the workspace', async () => {
     const files = new Map([
       ['/dir/a.md', { bytes: '# original', eol: 'lf' as const, hasBom: false }],
     ]);
@@ -1380,8 +1556,14 @@ describe('manual workspace and watcher safety', () => {
     files.get('/dir/a.md')!.bytes = '# external';
     await useAppStore.getState().switchFolder('/next');
     await useAppStore.getState().resolveModal('save');
-    expect(useAppStore.getState().workspaceDir).toBe('/next');
-    expect(useAppStore.getState().docs).toHaveLength(0);
+    const st = () => useAppStore.getState();
+    expect(st().workspaceDir).toBe('/dir');
+    expect(st().modal).toMatchObject({ kind: 'conflict', returnTo: { kind: 'confirm-folder' } });
+    expect(st().docs[0]?.canonicalText).toBe('# draft');
+
+    await st().resolveDiskChange('discard', st().docs[0]!.externalChanged!);
+    expect(st().workspaceDir).toBe('/next');
+    expect(st().docs).toHaveLength(0);
     expect(files.get('/dir/a.md')?.bytes).toBe('# external');
   });
   it('ignores an obsolete stat response that predates a completed save', async () => {
@@ -1403,7 +1585,7 @@ describe('manual workspace and watcher safety', () => {
     await useAppStore.getState().save(id);
     release(ident('/dir/a.md', '# original'));
     await check;
-    expect(useAppStore.getState().docs[0]?.externalChanged).toBe(false);
+    expect(useAppStore.getState().docs[0]?.externalChanged).toBeNull();
   });
 });
 
@@ -1440,7 +1622,7 @@ describe('2026-11-06 review regressions', () => {
     await useAppStore.getState().markExternalChange(path);
     rejectOld(new Error('old request failed'));
     await first;
-    expect(useAppStore.getState().docs[0]!.externalChanged).toBe(false);
+    expect(useAppStore.getState().docs[0]!.externalChanged).toBeNull();
   });
 
   it('R04 flushes the outgoing tab synchronously before activating another', async () => {

@@ -193,7 +193,7 @@ export function useDocumentPreferences(): void {
     const timer = setTimeout(() => {
       const s = useAppStore.getState();
       if (s.modal) return;
-      for (const d of pending) void s.save(d.id);
+      for (const d of pending) void s.save(d.id, { automatic: true });
     }, prefs.autoSaveDelay);
     return () => clearTimeout(timer);
   }, [docs, modal, prefs.autoSave, prefs.autoSaveDelay]);

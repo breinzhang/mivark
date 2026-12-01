@@ -452,10 +452,14 @@ pub fn save_text_document(
         .workspace_files
         .lock()
         .expect("workspace files poisoned");
-    let canonical = state.paths.ensure_authorized(Path::new(&path))?;
+    let requested = Path::new(&path);
+    let canonical = state.paths.ensure_authorized(requested)?;
     validate_text_save(&canonical, kind)?;
 
-    if files::current_token(&canonical)? != expected_token {
+    // Editor saves use the canonical path returned by open or Save As.
+    // A path retargeted since review must not update a different file, even
+    // when the new target initially has identical bytes.
+    if canonical != requested || files::current_token(&canonical)? != expected_token {
         return Err(FileError::new(
             FileErrorCode::ExternalModification,
             crate::locale::text("fileChangedOnDisk"),

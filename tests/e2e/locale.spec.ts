@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { installMockIpc } from './helpers/mock-ipc';
+import { externalWrite, installMockIpc } from './helpers/mock-ipc';
 
 test('switches languages in open windows without rebuilding the editor', async ({
   page,
@@ -88,4 +88,29 @@ test('adds a localized JSON field while preserving keys created in another langu
   await expect(source).toContainText('"新字段":1');
   await expect(source).toContainText('"新規フィールド":2');
   await expect(source).toContainText('"新規フィールド 2": ""');
+});
+
+test('uses the selected language when reviewing both versions of a conflict', async ({ page }) => {
+  const path = '/docs/notes.md';
+  await installMockIpc(page, { files: { [path]: { kind: 'markdown', text: '# Original' } } });
+  await page.addInitScript(() => localStorage.setItem('mivark.locale', 'en'));
+  await page.goto('/');
+  await page.getByRole('button', { name: /Open File Markdown/ }).click();
+  await page.getByTestId('mode-source').click();
+
+  await page.locator('.cm-content').click();
+  await page.keyboard.insertText('Local draft');
+  await externalWrite(page, path, '# External edit');
+  await page.keyboard.press('ControlOrMeta+s');
+  const conflict = page.getByRole('dialog', { name: /notes.md.*changed on disk/ });
+  await expect(conflict.getByRole('textbox', { name: 'Unsaved Local Version' })).toHaveValue(
+    /Local draft/,
+  );
+  await expect(conflict.getByRole('textbox', { name: 'Disk Version' })).toHaveValue(
+    '# External edit',
+  );
+  await expect(conflict.getByRole('button', { name: 'Back' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(conflict).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Compare Versions' })).toBeVisible();
 });

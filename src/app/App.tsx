@@ -11,6 +11,7 @@ import { TabBar } from './TabBar';
 import { StatusBar } from './StatusBar';
 import { Toolbar } from './Toolbar';
 import { GuardBanner, Modals, Toasts } from './Overlays';
+import { DiskChangeBanner } from './DiskConflict';
 import { useShortcuts } from './useShortcuts';
 import { useAppEvents } from './useAppEvents';
 import { Settings, useDocumentPreferences } from './Settings';
@@ -62,7 +63,7 @@ export default function App(): React.ReactElement {
             ...d.richEligibility,
             reasons: describeGuardReasons(d.richEligibility.reasons, t),
           },
-          externalChanged: d.externalChanged,
+          externalChanged: d.externalChanged !== null,
           canonicalText: d.canonicalText,
         };
       },
@@ -104,6 +105,7 @@ export default function App(): React.ReactElement {
             <TabBar />
             <Toolbar />
           </div>
+          <DiskChangeBanner doc={doc} />
           <GuardBanner />
           <main className="content">
             {doc ? (

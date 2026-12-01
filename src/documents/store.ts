@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n/locale';
+import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
 import { invoke, type WorkspaceAction } from '../shared/ipc';
 import {
@@ -35,16 +36,20 @@ import {
   newUntitledMarkdown,
   PDF_MIN_ZOOM,
   PDF_MAX_ZOOM,
+  type DiskChange,
   type DocRecord,
   type GuardBannerKey,
 } from './model';
 
 export interface ModalState {
-  kind: 'about' | 'confirm-close' | 'overwrite' | 'confirm-folder' | 'open-folder-window';
+  kind:
+    'about' | 'conflict' | 'confirm-close' | 'overwrite' | 'confirm-folder' | 'open-folder-window';
   docId: string;
   /** SaveAs destination awaiting overwrite confirmation (R01). */
   targetPath?: string;
   remainingCloseIds?: string[];
+  returnTo?: ModalState;
+  message?: MessageKey;
 }
 
 export interface Toast {
@@ -255,7 +260,12 @@ export interface AppStore {
   setZoom(id: string, zoom: number, fitToWindow: boolean): void;
   zoomBy(id: string, factor: number): void;
   togglePdfNavigation(id: string): void;
-  save(id: string): Promise<boolean>;
+  save(id: string, options?: { automatic?: boolean }): Promise<boolean>;
+  reviewDiskChange(id: string): void;
+  resolveDiskChange(
+    action: 'save-as' | 'overwrite' | 'discard' | 'retry',
+    reviewed: DiskChange,
+  ): Promise<void>;
   saveAs(id: string, destination?: string): Promise<boolean>;
   /** Native close/quit request: intercept, protect unsaved edits (R03). */
   requestWindowClose(): Promise<void>;
@@ -358,11 +368,12 @@ function buildUnsavedSessionSnapshot(
 function applyUnsavedOverlay(
   doc: DocRecord,
   tab: UnsavedTabSnapshot,
-  diskToken: string | null,
+  diskChange: DiskChange | null,
 ): DocRecord {
   const next: DocRecord = {
     ...doc,
     canonicalText: tab.text,
+    paged: false,
     eol: tab.eol,
     hasBom: tab.hasBom,
     mixedEol: tab.mixedEol,
@@ -372,7 +383,10 @@ function applyUnsavedOverlay(
     jsonMode: tab.jsonMode,
   };
   if (next.file && tab.fileToken) {
-    next.externalChanged = diskToken !== null && diskToken !== tab.fileToken;
+    next.externalChanged =
+      diskChange?.kind === 'changed' && diskChange.disk.identity.fileToken === tab.fileToken
+        ? null
+        : diskChange;
     next.file = { ...next.file, fileToken: tab.fileToken };
   }
   if (next.kind === 'markdown') {
@@ -392,6 +406,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   let workspaceEpoch = 0;
   let restoringWorkspace = false;
   let mutatingPath: string | null = null;
+  let resolvingDiskChange = false;
 
   api.subscribe((state, previous) => {
     const { docs, activeId, workspaceDir } = state;
@@ -529,63 +544,122 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
   const externalChecks = new Map<string, symbol>();
 
-  const reloadFromDisk = async (id: string, path: string): Promise<void> => {
-    const findCurrent = () => get().docs.find((d) => d.id === id && d.file?.path === path);
+  const setDiskChange = (id: string, change: DiskChange | null) => {
+    const previous = get().docs.find((doc) => doc.id === id)?.externalChanged;
+    if (
+      previous === change ||
+      (previous?.kind === 'changed' &&
+        change?.kind === 'changed' &&
+        previous.disk.identity.fileToken === change.disk.identity.fileToken) ||
+      (previous?.kind === 'missing' && change?.kind === 'missing') ||
+      (previous?.kind === 'unavailable' &&
+        change?.kind === 'unavailable' &&
+        previous.error === change.error)
+    )
+      return;
+    set((state) => ({ docs: updateDoc(state.docs, id, { externalChanged: change }) }));
+  };
+
+  const readDisk = async (path: string): Promise<DiskChange> => {
     try {
-      const open = await invoke('open_document', { path });
-      const doc = findCurrent();
-      if (!doc) return;
-      if (doc.file?.fileToken === open.identity.fileToken) {
-        if (doc.externalChanged) {
-          set((s) => ({ docs: updateDoc(s.docs, id, { externalChanged: false }) }));
-        }
-        return;
+      const disk = await invoke('open_document', { path });
+      if (disk.identity.path !== path) {
+        // Do not adopt a different canonical target reached through the old path.
+        return { kind: 'unavailable' };
       }
-
-      const fresh = docFromOpenResult(id, open);
-      if (fresh.kind === 'image') {
-        // Use a new asset URL so the webview fetches the changed bytes.
-        await rebindDocumentRoot(id, path);
-        try {
-          const asset = await invoke('register_asset', { documentId: id, reference: path });
-          fresh.assetId = asset.assetId;
-          fresh.imageMime = asset.mime;
-        } catch (e) {
-          fresh.assetError = isFileError(e) ? describeFileError(e) : String(e);
-        }
-      }
-
-      const current = findCurrent();
-      if (!current) return;
-      dropDocumentViewState(id);
-      dropStashedRichEditor(id);
-      const keepMode =
-        current.mode !== 'wysiwyg' ||
-        (!fresh.paged && !fresh.mixedEol && fresh.richEligibility.allowed);
-      set((s) => ({
-        docs: updateDoc(s.docs, id, {
-          ...fresh,
-          mode: keepMode ? current.mode : 'source',
-          jsonFormatBackup: undefined,
-          jsonMode: fresh.paged ? fresh.jsonMode : current.jsonMode,
-          pinned: current.pinned,
-          preview: current.preview,
-          zoom: current.zoom,
-          fitToWindow: current.fitToWindow,
-          pdfNavigationOpen: current.pdfNavigationOpen,
-          assetRootRevision: current.assetRootRevision,
-          generation: current.generation + 1,
-        }),
-        modal: s.modal?.kind === 'confirm-close' && s.modal.docId === id ? null : s.modal,
-      }));
-    } catch (e) {
-      if (!findCurrent()) return;
-      set((s) => ({ docs: updateDoc(s.docs, id, { externalChanged: true }) }));
-      throw e;
+      return { kind: 'changed', disk };
+    } catch (error) {
+      if (isFileError(error) && error.code === 'NOT_FOUND') return { kind: 'missing' };
+      return {
+        kind: 'unavailable',
+        error: isFileError(error) ? error : String(error),
+      };
     }
   };
 
-  const performSave = async (id: string): Promise<boolean> => {
+  const replaceFromDisk = (current: DocRecord, fresh: DocRecord) => {
+    const id = current.id;
+    dropDocumentViewState(id);
+    dropStashedRichEditor(id);
+    const keepMode =
+      current.mode !== 'wysiwyg' ||
+      (!fresh.paged && !fresh.mixedEol && fresh.richEligibility.allowed);
+    set((state) => ({
+      docs: updateDoc(state.docs, id, {
+        ...fresh,
+        mode: keepMode ? current.mode : 'source',
+        jsonFormatBackup: undefined,
+        jsonMode: fresh.paged ? fresh.jsonMode : current.jsonMode,
+        pinned: current.pinned,
+        preview: current.preview,
+        zoom: current.zoom,
+        fitToWindow: current.fitToWindow,
+        pdfNavigationOpen: current.pdfNavigationOpen,
+        assetRootRevision: current.assetRootRevision,
+        generation: current.generation + 1,
+      }),
+    }));
+  };
+
+  const refreshFromDisk = async (id: string, path: string, isLatest = () => true) => {
+    const before = acquireWritableSnapshot(id);
+    if (before?.file?.path !== path) return;
+    const currentSnapshot = () => {
+      if (!isLatest()) return null;
+      const current = acquireWritableSnapshot(id);
+      return current?.file === before.file && current.generation === before.generation
+        ? current
+        : null;
+    };
+
+    const change = await readDisk(path);
+    const current = currentSnapshot();
+    if (!current) return;
+    if (change.kind === 'changed' && change.disk.identity.fileToken === current.file?.fileToken) {
+      setDiskChange(id, null);
+      return;
+    }
+    if (change.kind !== 'changed' || isDirty(current)) {
+      setDiskChange(id, change);
+      return;
+    }
+
+    const fresh = docFromOpenResult(id, change.disk);
+    if (fresh.kind === 'image') {
+      // Use a new asset URL so the webview fetches the changed bytes.
+      await rebindDocumentRoot(id, path);
+      try {
+        const asset = await invoke('register_asset', { documentId: id, reference: path });
+        fresh.assetId = asset.assetId;
+        fresh.imageMime = asset.mime;
+      } catch (error) {
+        fresh.assetError = isFileError(error) ? describeFileError(error) : String(error);
+      }
+    }
+
+    const latest = currentSnapshot();
+    if (!latest) return;
+    if (isDirty(latest)) {
+      setDiskChange(id, change);
+      return;
+    }
+    replaceFromDisk(latest, fresh);
+  };
+
+  const reviewDiskChange = (id: string) => {
+    const doc = acquireWritableSnapshot(id);
+    if (!doc?.externalChanged || !isTextDocument(doc) || doc.paged || !isDirty(doc)) return;
+    const { modal } = get();
+    if (modal && modal.kind !== 'confirm-close' && modal.kind !== 'confirm-folder') return;
+    if (modal?.kind === 'confirm-close' && modal.docId !== id) return;
+    set({ modal: { kind: 'conflict', docId: id, returnTo: modal ?? undefined } });
+  };
+
+  const performSave = async (
+    id: string,
+    automatic = false,
+    reviewed?: OpenResult,
+  ): Promise<boolean> => {
     const doc = acquireWritableSnapshot(id);
     if (!doc || !isTextDocument(doc)) return false;
     // Paged documents carry only a partial streamed preview; writing their
@@ -599,6 +673,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     // Nothing to write: a double-fire (menu accelerator + keydown) or an
     // explicit second Cmd+S on a clean document must not touch the disk.
     if (!isDirty(doc)) return true;
+    if (doc.externalChanged && !reviewed) {
+      if (!automatic) reviewDiskChange(id);
+      return false;
+    }
     // Bind the request to the text/revision being written (R02): edits made
     // while the request is in flight keep the document dirty.
     const revisionAtSave = doc.revision;
@@ -607,7 +685,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const { identity } = await invoke('save_text_document', {
         path: doc.file.path,
         kind: doc.kind,
-        expectedToken: doc.file.fileToken,
+        expectedToken: reviewed?.identity.fileToken ?? doc.file.fileToken,
         text: textAtSave,
         eol: doc.eol,
         hasBom: doc.hasBom,
@@ -616,18 +694,15 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         docs: updateDoc(s.docs, id, {
           file: identity,
           savedRevision: revisionAtSave,
-          externalChanged: false,
+          externalChanged: null,
         }),
       }));
       return true;
     } catch (e) {
       if (isFileError(e)) {
-        if (e.code === 'EXTERNAL_MODIFICATION') {
-          try {
-            await reloadFromDisk(id, doc.file.path);
-          } catch (error) {
-            get().pushToast(isFileError(error) ? describeFileError(error) : String(error));
-          }
+        if (e.code === 'EXTERNAL_MODIFICATION' || e.code === 'NOT_FOUND') {
+          await refreshFromDisk(id, doc.file.path);
+          if (!automatic && !reviewed) reviewDiskChange(id);
           return false;
         }
         get().pushToast(describeFileError(e));
@@ -658,12 +733,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       docs: updateDoc(s.docs, doc.id, {
         file: identity,
         savedRevision: doc.revision,
-        externalChanged: false,
+        externalChanged: null,
         ...(movedRoot && {
           assetRootRevision: (s.docs.find((d) => d.id === doc.id)?.assetRootRevision ?? 0) + 1,
         }),
       }),
-      modal: null,
     }));
     if (!bound) get().pushToast(t('imageRootFailed'));
   };
@@ -702,11 +776,26 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         get().pushToast(t('pagedSaveAsDenied'));
         return false;
       }
+      if (target === doc.file?.path) {
+        if (get().modal?.kind === 'conflict') {
+          set((state) => ({
+            modal: state.modal && { ...state.modal, message: 'diskConflictCopyOriginal' },
+          }));
+          return false;
+        }
+        return performSave(id);
+      }
       await writeCopy(doc, target, 'failIfExists');
       return true;
     } catch (e) {
       if (isFileError(e)) {
         if (e.code === 'PATH_EXISTS' && target) {
+          if (get().modal?.kind === 'conflict') {
+            set((state) => ({
+              modal: state.modal && { ...state.modal, message: 'diskConflictCopyExists' },
+            }));
+            return false;
+          }
           // Remember WHICH destination the user chose (R01): the confirm
           // dialog must overwrite the picked target, not the original file.
           set({ modal: { kind: 'overwrite', docId: id, targetPath: target } });
@@ -718,6 +807,19 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       get().pushToast(t('saveAsFailed', { error: String(e) }));
       return false;
     }
+  };
+
+  // A failed save may have opened conflict review. Stop at that document so
+  // the pending workspace switch still belongs to that review.
+  const saveBeforeLeaving = async () => {
+    flushAllEditors();
+    for (const doc of get().docs) {
+      if (isDirty(doc) && !(await get().save(doc.id))) return false;
+    }
+    flushAllEditors();
+    if (!get().docs.some(isDirty)) return true;
+    get().pushToast(t('diskConflictSaveNewInput'));
+    return false;
   };
 
   return {
@@ -932,7 +1034,18 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (tab.path) {
           const existing = get().docs.find((d) => d.file?.path === tab.path);
           if (existing) {
-            const overlaid = applyUnsavedOverlay(existing, tab, existing.file?.fileToken ?? null);
+            const change =
+              existing.file?.fileToken !== tab.fileToken ? await readDisk(tab.path) : null;
+            if (!canRestore()) return false;
+            const current = get().docs.find((doc) => doc.id === existing.id);
+            if (
+              !current ||
+              current.file !== existing.file ||
+              current.generation !== existing.generation ||
+              current.revision !== existing.revision
+            )
+              continue;
+            const overlaid = applyUnsavedOverlay(current, tab, change);
             set((s) => ({
               docs: updateDoc(s.docs, existing.id, {
                 ...overlaid,
@@ -948,13 +1061,14 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             () => [],
           );
           if (!canRestore()) return false;
-          const open = authorized ? await openDocumentOnce(authorized).catch(() => null) : null;
+          const open =
+            authorized === tab.path ? await openDocumentOnce(authorized).catch(() => null) : null;
           if (!canRestore()) return false;
 
-          if (open) {
+          if (open?.identity.path === tab.path) {
             const dup = get().docs.find((d) => d.file?.path === open.identity.path);
             if (dup) {
-              const overlaid = applyUnsavedOverlay(dup, tab, open.identity.fileToken);
+              const overlaid = applyUnsavedOverlay(dup, tab, { kind: 'changed', disk: open });
               set((s) => ({
                 docs: updateDoc(s.docs, dup.id, {
                   ...overlaid,
@@ -966,11 +1080,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               continue;
             }
             const id = nextId();
-            const doc = applyUnsavedOverlay(
-              docFromOpenResult(id, open),
-              tab,
-              open.identity.fileToken,
-            );
+            const doc = applyUnsavedOverlay(docFromOpenResult(id, open), tab, {
+              kind: 'changed',
+              disk: open,
+            });
             set((s) => ({ docs: [...s.docs, doc] }));
             if (doc.kind === 'markdown') {
               void rebindDocumentRoot(id, open.identity.path).then((bound) => {
@@ -1276,16 +1389,100 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         return { docs: updateDoc(s.docs, id, { pdfNavigationOpen: !doc.pdfNavigationOpen }) };
       }),
 
-    save: (id) => {
+    save: (id, options) => {
       const path = get().docs.find((doc) => doc.id === id)?.file?.path;
       if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
-      return serializeDiskChange(id, () => performSave(id));
+      return serializeDiskChange(id, () => performSave(id, options?.automatic));
     },
 
     saveAs: (id, destination) => {
       const path = get().docs.find((doc) => doc.id === id)?.file?.path;
       if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
       return serializeDiskChange(id, () => performSaveAs(id, destination));
+    },
+
+    reviewDiskChange,
+
+    resolveDiskChange: async (action, reviewed) => {
+      const { modal } = get();
+      if (modal?.kind !== 'conflict' || resolvingDiskChange) return;
+      const id = modal.docId;
+      const showMessage = (message: MessageKey) => {
+        if (get().modal === modal) set({ modal: { ...modal, message } });
+      };
+      resolvingDiskChange = true;
+      try {
+        const resolved = await serializeDiskChange(id, async () => {
+          const before = acquireWritableSnapshot(id);
+          const path = before?.file?.path;
+          if (!before || !path || get().modal !== modal || !isDirty(before)) return false;
+          if (mutatingPath && pathsWithin(path, mutatingPath)) return false;
+          if (action === 'save-as') return performSaveAs(id);
+          if (before.externalChanged !== reviewed) {
+            showMessage('diskConflictChangedAgain');
+            return false;
+          }
+          if (action === 'retry') {
+            await refreshFromDisk(id, path);
+            return !get().docs.find((doc) => doc.id === id)?.externalChanged;
+          }
+          if (action === 'overwrite') {
+            if (
+              reviewed.kind !== 'changed' ||
+              reviewed.disk.kind !== before.kind ||
+              reviewed.disk.paged
+            )
+              return false;
+            const ok = await performSave(id, false, reviewed.disk);
+            if (!ok) showMessage('diskConflictSaveRetry');
+            return ok;
+          }
+
+          if (reviewed.kind === 'unavailable') return false;
+          const change = await readDisk(path);
+          const current = acquireWritableSnapshot(id);
+          if (
+            get().modal !== modal ||
+            current?.file !== before.file ||
+            current.generation !== before.generation
+          )
+            return false;
+          const sameVersion =
+            (change.kind === 'missing' && reviewed.kind === 'missing') ||
+            (change.kind === 'changed' &&
+              reviewed.kind === 'changed' &&
+              change.disk.identity.fileToken === reviewed.disk.identity.fileToken);
+          if (!sameVersion) setDiskChange(id, change);
+          if (!sameVersion || current.revision !== before.revision) {
+            showMessage(sameVersion ? 'diskConflictNewInput' : 'diskConflictChangedAgain');
+            return false;
+          }
+          if (change.kind === 'changed') {
+            replaceFromDisk(current, docFromOpenResult(id, change.disk));
+          } else {
+            get().closeDoc(id);
+          }
+          return true;
+        });
+
+        const currentModal = get().modal;
+        const closedMissing =
+          resolved && action === 'discard' && reviewed.kind === 'missing' && !currentModal;
+        if (!resolved || (currentModal !== modal && !closedMissing)) return;
+        const pending = modal.returnTo;
+        const current = acquireWritableSnapshot(id);
+        set({ modal: pending ?? null });
+        if (pending && (!current || !isDirty(current))) {
+          if (closedMissing && pending.kind === 'confirm-close') {
+            set({ modal: null });
+            get().requestCloseTabs(pending.remainingCloseIds ?? []);
+          } else {
+            await get().resolveModal('save');
+          }
+        }
+      } finally {
+        resolvingDiskChange = false;
+      }
     },
 
     requestWindowClose: async () => {
@@ -1341,6 +1538,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const { modal } = get();
       if (!modal) return;
       const { kind, docId } = modal;
+      if (kind === 'conflict') {
+        if (action === 'cancel' && !resolvingDiskChange) set({ modal: modal.returnTo ?? null });
+        return;
+      }
       if (kind === 'about') {
         set({ modal: null });
         return;
@@ -1370,9 +1571,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           return;
         }
         if (action === 'save') {
-          await get().saveAll();
-          flushAllEditors();
-          if (get().docs.some(isDirty)) return;
+          if (!(await saveBeforeLeaving()) || get().modal !== modal) return;
         } else if (action !== 'discard') return;
         if (modal.targetPath) await enterFolder(modal.targetPath);
         return;
@@ -1390,7 +1589,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }
         if (action === 'save') {
           const ok = await get().save(docId);
-          if (!ok) return;
+          if (!ok || get().modal !== modal) return;
           // Re-check AFTER the save (RR04): a snapshot that wrote
           // successfully is not proof the CURRENT buffer is saved — edits
           // that landed while the request was in flight keep the tab open.
@@ -1427,8 +1626,14 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               set({ modal: null });
               return;
             }
+            if (target === doc.file?.path) {
+              set({ modal: null });
+              await performSave(docId);
+              return;
+            }
             try {
               await writeCopy(doc, target, 'overwrite');
+              set({ modal: null });
             } catch (e) {
               get().pushToast(
                 isFileError(e) ? describeFileError(e) : t('saveFailed', { error: String(e) }),
@@ -1505,25 +1710,18 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         await saveQueues.get(doc.id)?.catch(() => undefined);
         const before = current();
         if (!before || externalChecks.get(path) !== check) return;
-        let disk;
-        try {
-          disk = await invoke('stat_document', { path });
-        } catch {
-          if (externalChecks.get(path) === check && current()?.file === before.file) {
-            set((s) => ({ docs: updateDoc(s.docs, doc.id, { externalChanged: true }) }));
-          }
-          return;
-        }
-        if (externalChecks.get(path) !== check || current()?.file !== before.file) return;
-        if (disk.fileToken === before.file?.fileToken) {
-          if (before.externalChanged) {
-            set((s) => ({ docs: updateDoc(s.docs, doc.id, { externalChanged: false }) }));
-          }
+        acquireWritableSnapshot(doc.id);
+        const isLatest = () =>
+          externalChecks.get(path) === check && current()?.file === before.file;
+        const disk = await invoke('stat_document', { path }).catch(() => null);
+        if (!isLatest()) return;
+        if (disk?.path === path && disk.fileToken === before.file?.fileToken) {
+          acquireWritableSnapshot(doc.id);
+          setDiskChange(doc.id, null);
           return;
         }
         await serializeDiskChange(doc.id, async () => {
-          if (externalChecks.get(path) !== check || current()?.file !== before.file) return;
-          await reloadFromDisk(doc.id, path).catch(() => undefined);
+          if (isLatest()) await refreshFromDisk(doc.id, path, isLatest);
         });
       } finally {
         if (externalChecks.get(path) === check) externalChecks.delete(path);
@@ -1606,7 +1804,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           if (!destination || changesKind(doc)) {
             if (isDirty(doc)) {
               set((state) => ({
-                docs: updateDoc(state.docs, doc.id, { file: null, externalChanged: false }),
+                docs: updateDoc(state.docs, doc.id, { file: null, externalChanged: null }),
               }));
             } else {
               get().closeDoc(doc.id);
@@ -1618,7 +1816,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           set((state) => ({
             docs: updateDoc(state.docs, doc.id, {
               file: { ...file, path, displayName },
-              externalChanged: false,
+              externalChanged: null,
             }),
           }));
           void invoke('stat_document', { path, watch: true })

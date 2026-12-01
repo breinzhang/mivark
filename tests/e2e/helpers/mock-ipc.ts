@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import type { WorkspaceAction } from '../../../src/shared/ipc';
 
 export interface MockFile {
@@ -8,6 +8,7 @@ export interface MockFile {
 
 export interface MockSpec {
   files: Record<string, MockFile>;
+  shareOpenerDisk?: boolean;
 }
 
 /**
@@ -16,9 +17,10 @@ export interface MockSpec {
  * conflict detection, dialogs, etc. Also counts network attempts so security
  * assertions (no remote fetches) can be made.
  */
-export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> {
-  await page.addInitScript((filesSpec) => {
-    const files: Record<string, { kind: string; text: string }> = JSON.parse(filesSpec);
+export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec): Promise<void> {
+  await page.addInitScript(({ files: seedFiles, shareOpenerDisk }) => {
+    const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
+    const files: Record<string, MockFile> = openerFiles ?? seedFiles;
     const sha = (s: string): string => {
       let h = 0x811c9dc5;
       for (let i = 0; i < s.length; i++) {
@@ -86,13 +88,10 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
       return { path: dir, entries, truncated: false };
     };
     const attempts: string[] = [];
-    const calls: {
-      register_asset: number;
-      release_document_assets: number;
-      confirm_close: number;
-    } = {
+    const calls = {
       register_asset: 0,
       release_document_assets: 0,
+      save_text_document: 0,
       confirm_close: 0,
     };
     const backend = {
@@ -174,6 +173,7 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
         expectedToken: string;
         text: string;
       }) => {
+        calls.save_text_document++;
         const f = files[path];
         if (!f) return Promise.reject(err('NOT_FOUND', path));
         if (sha(f.text) !== expectedToken) {
@@ -267,7 +267,7 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
       attempts.push(`fetch:${String(args[0])}`);
       return Promise.reject(new TypeError('network disabled in e2e'));
     }) as typeof window.fetch;
-  }, JSON.stringify(spec.files));
+  }, spec);
 }
 
 /** Read the mock's recorded external-access attempts. */

@@ -3,6 +3,7 @@ import { useTranslation } from '../shared/i18n/react';
 import { useEffect } from 'react';
 import { version } from '../../package.json';
 import { useAppStore } from '../documents/store';
+import { DiskConflict } from './DiskConflict';
 
 export function Modals(): React.ReactElement | null {
   const t = useTranslation();
@@ -11,7 +12,7 @@ export function Modals(): React.ReactElement | null {
   const resolve = useAppStore((s) => s.resolveModal);
 
   useEffect(() => {
-    if (!modal) return;
+    if (!modal || modal.kind === 'conflict') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') void resolve('cancel');
     };
@@ -21,6 +22,7 @@ export function Modals(): React.ReactElement | null {
 
   if (!modal) return null;
   const doc = docs.find((d) => d.id === modal.docId);
+  if (modal.kind === 'conflict') return <DiskConflict key={modal.docId} modal={modal} doc={doc} />;
   const title = doc?.file?.displayName ?? t('untitled');
 
   return (

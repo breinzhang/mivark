@@ -94,7 +94,7 @@ test('source edit → save clears dirty (T-002 shape)', async ({ page }) => {
   expect(saved).toContain('Appended line.');
 });
 
-test('save conflict automatically reloads the disk version', async ({ page }) => {
+test('save conflict compares both versions and saves the draft as a copy', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => {
     void (
@@ -107,14 +107,24 @@ test('save conflict automatically reloads the disk version', async ({ page }) =>
   await page.keyboard.type('\nLocal edit.');
   await externalWrite(page, '/docs/readme.md', '# External writer\n');
   await page.keyboard.press('ControlOrMeta+s');
-  await expect(page.locator('.cm-content')).toContainText('# External writer');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  const saved = await page.evaluate(() => {
+
+  const conflict = page.getByTestId('modal-conflict');
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue(/Local edit\./);
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+    '# External writer\n',
+  );
+  await expect(conflict.getByRole('button', { name: '返回' })).toBeFocused();
+  await conflict.getByRole('button', { name: '另存为' }).click();
+  await expect(conflict).toBeHidden();
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  await expect(page.locator('.cm-content')).toContainText('Local edit.');
+  const disk = await page.evaluate(() => {
     const files = (window as unknown as { __MIVARK_MOCK_FILES__: Record<string, { text: string }> })
       .__MIVARK_MOCK_FILES__;
-    return files['/docs/readme.md']?.text ?? '';
+    return { original: files['/docs/readme.md']?.text, copy: files['/tmp/saved/readme.md']?.text };
   });
-  expect(saved).toBe('# External writer\n');
+  expect(disk.original).toBe('# External writer\n');
+  expect(disk.copy).toContain('Local edit.');
 });
 
 test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
