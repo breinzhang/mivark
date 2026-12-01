@@ -1,6 +1,6 @@
 import { useLocale, useTranslation } from '../shared/i18n/react';
 import { useEffect, useState } from 'react';
-import { isDirty, isTextDocument } from '../documents/model';
+import { isAutoSaveCandidate } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 import { setLocale } from '../shared/i18n/locale';
@@ -145,6 +145,7 @@ export function Settings(): React.ReactElement | null {
 
 export function useDocumentPreferences(): void {
   const prefs = useAppStore((s) => s.prefs);
+  const { autoSave, autoSaveDelay } = prefs;
   const docs = useAppStore((s) => s.docs);
   const modal = useAppStore((s) => s.modal);
   useEffect(() => {
@@ -179,22 +180,21 @@ export function useDocumentPreferences(): void {
     return () => window.removeEventListener('wheel', onWheel);
   }, []);
   useEffect(() => {
-    if (!prefs.autoSave || modal) return;
-    const pending = docs.filter(
-      (d) =>
-        isTextDocument(d) &&
-        d.file &&
-        !d.file.path.startsWith('virtual:') &&
-        !d.paged &&
-        !d.externalChanged &&
-        isDirty(d),
-    );
-    if (!pending.length) return;
+    if (!autoSave || modal || !docs.some(isAutoSaveCandidate)) return;
     const timer = setTimeout(() => {
-      const s = useAppStore.getState();
-      if (s.modal) return;
-      for (const d of pending) void s.save(d.id, { automatic: true });
-    }, prefs.autoSaveDelay);
+      const current = useAppStore.getState();
+      // The store can change before React cleans up the previous timer.
+      if (
+        !current.prefs.autoSave ||
+        current.prefs.autoSaveDelay !== autoSaveDelay ||
+        current.modal ||
+        current.docs !== docs
+      )
+        return;
+      for (const doc of current.docs) {
+        if (isAutoSaveCandidate(doc)) void current.save(doc.id, { automatic: true });
+      }
+    }, autoSaveDelay);
     return () => clearTimeout(timer);
-  }, [docs, modal, prefs.autoSave, prefs.autoSaveDelay]);
+  }, [docs, modal, autoSave, autoSaveDelay]);
 }

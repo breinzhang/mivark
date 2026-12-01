@@ -156,6 +156,70 @@ describe('document store save/conflict flows', () => {
     expect(files.get(path)?.bytes).toBe('# hello\n\nchanged\n');
   });
 
+  it.each([
+    { change: 'none', expectedWrites: 2 },
+    { change: 'disabled', expectedWrites: 1 },
+    { change: 'delay', expectedWrites: 1 },
+    { change: 'modal', expectedWrites: 1 },
+    { change: 'conflict', expectedWrites: 1 },
+  ])(
+    'rechecks a queued auto-save after the previous write ($change)',
+    async ({ change, expectedWrites }) => {
+      const { files, path } = await setupDoc('# original');
+      const before = useAppStore.getState();
+      const id = before.activeId!;
+      const backend = makeBackend(files);
+      const writeText = backend.save_text_document;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const write = vi.spyOn(backend, 'save_text_document').mockImplementationOnce(async (args) => {
+        await held;
+        return writeText(args);
+      });
+      setIpcBackend(backend);
+      useAppStore.setState({ prefs: { ...before.prefs, autoSave: true } });
+      before.applyEdit(id, '# first draft');
+      const first = before.save(id, { automatic: true });
+      try {
+        await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+        before.applyEdit(id, '# latest draft');
+        const queued = before.save(id, { automatic: true });
+        expect(write).toHaveBeenCalledTimes(1);
+
+        if (change === 'disabled') before.updatePrefs({ autoSave: false });
+        if (change === 'delay') before.updatePrefs({ autoSaveDelay: 3000 });
+        if (change === 'modal')
+          useAppStore.setState({ modal: { kind: 'confirm-close', docId: id } });
+        if (change === 'conflict') files.get(path)!.bytes = '# external';
+        release();
+
+        expect(await first).toBe(change !== 'conflict');
+        expect(await queued).toBe(expectedWrites === 2);
+        expect(write).toHaveBeenCalledTimes(expectedWrites);
+        const { docs } = useAppStore.getState();
+        expect(docs[0]?.canonicalText).toBe('# latest draft');
+        expect(isDirty(docs[0]!)).toBe(expectedWrites === 1);
+        if (change === 'conflict') {
+          expect(docs[0]?.externalChanged).toMatchObject({
+            kind: 'changed',
+            disk: { text: '# external' },
+          });
+          expect(files.get(path)?.bytes).toBe('# external');
+        } else {
+          expect(files.get(path)?.bytes).toBe(
+            expectedWrites === 2 ? '# latest draft' : '# first draft',
+          );
+        }
+      } finally {
+        release();
+        await first;
+        useAppStore.setState({ prefs: before.prefs, modal: null });
+      }
+    },
+  );
+
   it('keeps both the draft and disk snapshot when a save conflicts', async () => {
     const { path, files } = await setupDoc();
     const id = useAppStore.getState().activeId!;

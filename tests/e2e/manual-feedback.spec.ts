@@ -367,6 +367,13 @@ const diskText = (page: Page, path: string) =>
     path,
   );
 
+const writeCount = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __MIVARK_CALLS__: { save_text_document: number } }).__MIVARK_CALLS__
+        .save_text_document,
+  );
+
 test('settings persist font size and delayed autosave uses the save path', async ({ page }) => {
   await open(page, '# initial\n');
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
@@ -394,6 +401,62 @@ test('settings persist font size and delayed autosave uses the save path', async
   await page.reload();
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
   await expect(page.getByLabel('字体大小', { exact: true })).toHaveValue('21');
+});
+
+test('settings auto-save only writes Markdown and JSON still saves explicitly', async ({
+  page,
+}) => {
+  const markdownPath = '/proj/a.md';
+  const jsonPath = '/proj/data.json';
+  const originalJson = '{"value": 1}';
+  const draftJson = '{"value":';
+  await page.clock.install();
+  await installMockIpc(page, {
+    files: {
+      [markdownPath]: { kind: 'markdown', text: '# Original' },
+      [jsonPath]: { kind: 'json', text: originalJson },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+  const runAction = (action: string) =>
+    page.evaluate((name) => (window as unknown as Harness).__mivark.runMenuAction(name), action);
+  const openPath = (path: string) =>
+    page.evaluate((file) => (window as unknown as Harness).__mivark.openPaths([file]), path);
+
+  await runAction('settings');
+  const autoSave = page.getByLabel('自动保存已命名 Markdown');
+  const done = page.getByRole('button', { name: '完成' });
+  await expect(autoSave).not.toBeChecked();
+  await autoSave.check();
+  await page.getByLabel('自动保存延时', { exact: true }).fill('500');
+  await done.click();
+
+  await openPath(markdownPath);
+  await page.getByTestId('mode-source').click();
+  const editor = page.locator('.cm-content');
+  await editor.fill('# Markdown draft');
+  await page.clock.runFor(1000);
+  expect(await diskText(page, markdownPath)).toBe('# Markdown draft');
+  expect(await writeCount(page)).toBe(1);
+
+  await openPath(jsonPath);
+  await editor.fill(draftJson);
+  await page.clock.runFor(1000);
+  await expect(editor).toHaveText(draftJson);
+  expect(await diskText(page, jsonPath)).toBe(originalJson);
+  expect(await writeCount(page)).toBe(1);
+  await runAction('save');
+  expect(await diskText(page, jsonPath)).toBe(draftJson);
+
+  await openPath(markdownPath);
+  await editor.fill('# Keep this edit local');
+  await runAction('settings');
+  await autoSave.uncheck();
+  await done.click();
+  await page.clock.runFor(1000);
+  expect(await writeCount(page)).toBe(2);
+  expect(await diskText(page, markdownPath)).toBe('# Markdown draft');
 });
 
 test('wide reader table scrolls inside the content width', async ({ page }) => {
@@ -471,12 +534,7 @@ test('autosave pauses on conflict and does not retry after a further edit', asyn
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.keyboard.insertText('More ');
   await page.waitForTimeout(800);
-  const writes = await page.evaluate(
-    () =>
-      (window as unknown as { __MIVARK_CALLS__: { save_text_document: number } }).__MIVARK_CALLS__
-        .save_text_document,
-  );
-  expect(writes).toBe(1);
+  expect(await writeCount(page)).toBe(1);
   expect(await diskText(page, '/proj/a.md')).toBe('# external version');
 });
 

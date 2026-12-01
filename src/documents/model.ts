@@ -91,6 +91,19 @@ export function isDirty(doc: DocRecord): boolean {
   return doc.revision !== doc.savedRevision;
 }
 
+export function isAutoSaveCandidate(
+  doc: DocRecord | null | undefined,
+): doc is DocRecord & { kind: 'markdown'; file: FileIdentity } {
+  return (
+    doc?.kind === 'markdown' &&
+    doc.file !== null &&
+    !doc.file.path.startsWith('virtual:') &&
+    !doc.paged &&
+    !doc.externalChanged &&
+    isDirty(doc)
+  );
+}
+
 export function normalizeToLf(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }

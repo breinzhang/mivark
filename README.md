@@ -27,8 +27,8 @@
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, the round-trip guard blocks rich editing so your original bytes are preserved.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
   - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
-  - **Safe saving**: manual save by default (optional auto-save in Settings), disk modification conflict detection before writing, and atomic file replacement.
-  - **External changes**: clean tabs reload automatically. Markdown and JSON tabs keep unsaved edits and undo history, and pause auto-save while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. Hot Exit restores the draft and checks it against the current disk version when you reopen Mivark.
+  - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown files without a disk conflict. Writes check the disk version and replace files atomically. JSON uses manual save.
+  - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. Hot Exit restores the draft and checks it against the current disk version when you reopen Mivark.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
   - Form mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.

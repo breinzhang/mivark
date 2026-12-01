@@ -31,6 +31,7 @@ import {
 import {
   docFromOpenResult,
   fileKindForPath,
+  isAutoSaveCandidate,
   isDirty,
   isTextDocument,
   newUntitledMarkdown,
@@ -657,10 +658,29 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
   const performSave = async (
     id: string,
-    automatic = false,
-    reviewed?: OpenResult,
+    {
+      automatic,
+      reviewed,
+    }: {
+      automatic?: { path: string; generation: number; delay: number };
+      reviewed?: OpenResult;
+    } = {},
   ): Promise<boolean> => {
     const doc = acquireWritableSnapshot(id);
+    if (automatic) {
+      const { prefs, modal } = get();
+      // A queued write may have waited behind a save, a reload or Save As.
+      if (
+        !prefs.autoSave ||
+        prefs.autoSaveDelay !== automatic.delay ||
+        modal ||
+        !isAutoSaveCandidate(doc) ||
+        doc.file.path !== automatic.path ||
+        doc.generation !== automatic.generation ||
+        (mutatingPath && pathsWithin(doc.file.path, mutatingPath))
+      )
+        return false;
+    }
     if (!doc || !isTextDocument(doc)) return false;
     // Paged documents carry only a partial streamed preview; writing their
     // (partial/empty) canonicalText would produce truncated or empty files
@@ -1390,9 +1410,18 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }),
 
     save: (id, options) => {
-      const path = get().docs.find((doc) => doc.id === id)?.file?.path;
+      const { docs, prefs, modal } = get();
+      const doc = docs.find((entry) => entry.id === id);
+      const path = doc?.file?.path;
       if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
-      return serializeDiskChange(id, () => performSave(id, options?.automatic));
+      if (!options?.automatic) return serializeDiskChange(id, () => performSave(id));
+      if (!prefs.autoSave || modal || !isAutoSaveCandidate(doc)) return Promise.resolve(false);
+      const automatic = {
+        path: doc.file.path,
+        generation: doc.generation,
+        delay: prefs.autoSaveDelay,
+      };
+      return serializeDiskChange(id, () => performSave(id, { automatic }));
     },
 
     saveAs: (id, destination) => {
@@ -1433,7 +1462,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               reviewed.disk.paged
             )
               return false;
-            const ok = await performSave(id, false, reviewed.disk);
+            const ok = await performSave(id, { reviewed: reviewed.disk });
             if (!ok) showMessage('diskConflictSaveRetry');
             return ok;
           }
