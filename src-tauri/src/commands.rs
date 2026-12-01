@@ -771,27 +771,6 @@ pub async fn pick_folder(
 
 pub const DIRECTORY_LIST_CAP: usize = 2000;
 
-fn contains_supported_files(path: &Path) -> bool {
-    let mut pending = vec![path.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let Ok(items) = std::fs::read_dir(directory) else {
-            continue;
-        };
-        for item in items.flatten() {
-            if item.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let Ok(kind) = item.file_type() else { continue };
-            if kind.is_dir() {
-                pending.push(item.path());
-            } else if kind.is_file() && files::kind_for_extension(&item.path()).is_some() {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Directory listing for the workspace explorer. The directory itself must be
 /// authorized (user picked it via dialog); the listed ENTRIES are NOT
 /// auto-authorized — opening a file re-enters through the explicit
@@ -830,7 +809,7 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
         } else {
             files::kind_for_extension(&child_path)
         };
-        if (is_dir && !contains_supported_files(&child_path)) || (!is_dir && file_kind.is_none()) {
+        if !is_dir && file_kind.is_none() {
             continue;
         }
         if entries.len() >= DIRECTORY_LIST_CAP {
@@ -1032,14 +1011,14 @@ mod tests {
         let dir = setup("sort");
         let listing = list_dir_entries(&dir).unwrap();
         let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["alpha", "a.json", "b.md"]);
-        assert!(listing.entries[0].is_dir);
+        assert_eq!(names, vec!["alpha", "empty", "sub", "a.json", "b.md"]);
+        assert!(listing.entries[..3].iter().all(|entry| entry.is_dir));
         assert_eq!(
-            listing.entries[1].file_kind,
+            listing.entries[3].file_kind,
             Some(crate::types::FileKind::Json)
         );
         assert_eq!(
-            listing.entries[2].file_kind,
+            listing.entries[4].file_kind,
             Some(crate::types::FileKind::Markdown)
         );
         assert!(!listing.truncated);

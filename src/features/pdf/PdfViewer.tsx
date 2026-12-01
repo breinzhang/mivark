@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import './pdfCompatibility';
 import {
   getDocument,
   PDFWorker,
   type PDFDocumentLoadingTask,
   type PDFDocumentProxy,
 } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { invoke } from '../../shared/ipc';
 import { isFileError } from '../../shared/types';
 import { useAppStore } from '../../documents/store';
@@ -159,7 +159,10 @@ export default function PdfViewer({
     void invoke('read_pdf', { path, fileToken })
       .then(async (bytes) => {
         if (!active) return;
-        port = new Worker(workerUrl, { type: 'module', name: 'mivark-pdf' });
+        port = new Worker(new URL('./pdfWorker.ts', import.meta.url), {
+          type: 'module',
+          name: 'mivark-pdf',
+        });
         worker = PDFWorker.create({ port });
         loading = getDocument({
           data: new Uint8Array(bytes),

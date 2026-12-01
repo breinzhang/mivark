@@ -90,3 +90,13 @@ test('uses an embedded PDF outline to jump to the destination page', async ({ pa
     .toBeGreaterThan(1000);
   await expect(viewer.getByRole('complementary', { name: 'PDF 缩略图' })).toHaveCount(0);
 });
+
+test('renders a PDF when the viewer runtime lacks Promise.withResolvers', async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(Promise, 'withResolvers');
+  });
+  await openPdf(page);
+  await expect(
+    page.getByTestId('pdf-viewer').getByLabel('第 1 页', { exact: true }),
+  ).toHaveAttribute('data-ready', 'true');
+});

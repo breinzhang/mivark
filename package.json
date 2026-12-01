@@ -37,6 +37,7 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "^2",
     "codemirror": "^6.0.2",
+    "core-js": "3.51.0",
     "dompurify": "^3.4.17",
     "mermaid": "^11.17.2",
     "pdfjs-dist": "6.5.438",

@@ -92,11 +92,7 @@ function loadPrefs(): Prefs {
       return {
         ...DEFAULT_PREFS,
         ...stored,
-        fontFamily:
-          /Windows/i.test(globalThis.navigator?.userAgent ?? '') &&
-          stored.fontFamily !== 'Geist Mono'
-            ? ''
-            : (stored.fontFamily ?? ''),
+        fontFamily: stored.fontFamily ?? '',
         theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : preferredTheme,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.

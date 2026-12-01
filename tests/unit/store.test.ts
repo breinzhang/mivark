@@ -1157,6 +1157,18 @@ describe('prefs', () => {
     useAppStore.getState().syncPrefsFromStorage();
     expect(useAppStore.getState().prefs.theme).toBe('light');
   });
+
+  it('restores the selected system font on Windows', () => {
+    const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    try {
+      useAppStore.getState().updatePrefs({ fontFamily: 'Segoe UI' });
+      useAppStore.setState((state) => ({ prefs: { ...state.prefs, fontFamily: '' } }));
+      useAppStore.getState().syncPrefsFromStorage();
+      expect(useAppStore.getState().prefs.fontFamily).toBe('Segoe UI');
+    } finally {
+      userAgent.mockRestore();
+    }
+  });
 });
 
 describe('manual B04 watcher echoes', () => {

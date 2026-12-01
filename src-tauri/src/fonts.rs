@@ -56,12 +56,72 @@ fn system_fonts() -> Result<Vec<String>, FileError> {
     Ok(fonts)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn system_fonts() -> Result<Vec<String>, FileError> {
+    use windows::Win32::{
+        Globalization::GetUserDefaultLocaleName,
+        Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory},
+        System::SystemServices::LOCALE_NAME_MAX_LENGTH,
+    };
+    use windows::core::{BOOL, PCWSTR, w};
+
+    let file_error = |error: windows::core::Error| {
+        FileError::new(FileErrorCode::Unknown, error.to_string(), true)
+    };
+    let mut fonts = Vec::new();
+    // DirectWrite owns the collection and localized strings. The Windows locale
+    // and family-name buffers stay alive for the duration of each call.
+    unsafe {
+        let factory: IDWriteFactory =
+            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(file_error)?;
+        let mut collection = None;
+        factory
+            .GetSystemFontCollection(&mut collection, true)
+            .map_err(file_error)?;
+        let collection = collection.ok_or_else(|| {
+            FileError::new(FileErrorCode::Unknown, "无法读取 Windows 字体列表", true)
+        })?;
+
+        let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
+        let user_locale = if GetUserDefaultLocaleName(&mut locale) > 0 {
+            PCWSTR(locale.as_ptr())
+        } else {
+            w!("en-US")
+        };
+
+        for family_index in 0..collection.GetFontFamilyCount() {
+            let family = collection.GetFontFamily(family_index).map_err(file_error)?;
+            let names = family.GetFamilyNames().map_err(file_error)?;
+            let mut index = 0;
+            let mut exists = BOOL::default();
+            names
+                .FindLocaleName(user_locale, &mut index, &mut exists)
+                .map_err(file_error)?;
+            if !exists.as_bool() {
+                names
+                    .FindLocaleName(w!("en-US"), &mut index, &mut exists)
+                    .map_err(file_error)?;
+                if !exists.as_bool() {
+                    index = 0;
+                }
+            }
+            let length = names.GetStringLength(index).map_err(file_error)? as usize;
+            let mut name = vec![0; length + 1];
+            names.GetString(index, &mut name).map_err(file_error)?;
+            fonts.push(String::from_utf16_lossy(&name[..length]));
+        }
+    }
+    fonts.sort();
+    fonts.dedup();
+    Ok(fonts)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn system_fonts() -> Result<Vec<String>, FileError> {
     Ok(Vec::new())
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     #[test]
     fn lists_installed_font_families() {
