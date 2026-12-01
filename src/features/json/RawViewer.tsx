@@ -13,7 +13,7 @@ import { registerSearchTarget } from '../search/searchRouting';
 import { json } from '@codemirror/lang-json';
 import { invoke } from '../../shared/ipc';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
-import { selectableLineNumbers } from '../../shared/cmLineNumbers';
+import { alignTabNavigationWithGutter, selectableLineNumbers } from '../../shared/cmLineNumbers';
 import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
 import type { PageResult } from '../../shared/types';
@@ -86,6 +86,7 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
       ? previous.update({ effects: StateEffect.reconfigure.of(extensions) }).state
       : EditorState.create({ doc: doc.canonicalText, extensions });
     const view = new EditorView({ state, parent: host });
+    const stopGutterAlignment = alignTabNavigationWithGutter(host);
     if (reuse && cached?.scrollTop) view.scrollDOM.scrollTop = cached.scrollTop;
 
     const offText = useAppStore.subscribe((current, previous) => {
@@ -115,6 +116,7 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
         closeCodeMirrorSearch(view);
         saveEditorState(docId, { editorState: view.state, scrollTop: view.scrollDOM.scrollTop });
       }
+      stopGutterAlignment?.();
       view.destroy();
     };
   }, [docId]);
@@ -154,6 +156,7 @@ export function PagedJsonViewer(props: {
         EditorView.contentAttributes.of({ tabindex: '0' }),
       ],
     });
+    const stopGutterAlignment = alignTabNavigationWithGutter(host);
     const unregisterSearch = registerSearchTarget(host, () => openCodeMirrorSearch(view, false));
     let alive = true;
     let busy = false;
@@ -196,6 +199,7 @@ export function PagedJsonViewer(props: {
       alive = false;
       loadRef.current = null;
       unregisterSearch();
+      stopGutterAlignment?.();
       view.destroy();
       host.innerHTML = '';
     };

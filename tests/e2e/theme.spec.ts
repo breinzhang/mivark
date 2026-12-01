@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installMockIpc } from './helpers/mock-ipc';
 
 const markdown = '# Hello\n\nParagraph with `code`.\n';
@@ -34,6 +34,20 @@ async function openSettings(page: Page) {
   return dialog;
 }
 
+function settingsThemePicker(dialog: Locator) {
+  return dialog.getByRole('button', { name: /^主题：/ });
+}
+
+async function chooseTheme(dialog: Locator, name: string) {
+  await settingsThemePicker(dialog).click();
+  await dialog.getByRole('radio', { name, exact: true }).click();
+  await expect(settingsThemePicker(dialog)).toHaveAttribute('aria-expanded', 'false');
+}
+
+function statusThemePicker(page: Page) {
+  return page.getByRole('combobox', { name: '切换主题' });
+}
+
 function documentText(page: Page) {
   return page.evaluate(
     () =>
@@ -54,32 +68,37 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('theme starts in the OS scheme, toggles between light and dark, and persists', async ({
+test('status bar applies any theme and preserves the selection across reloads', async ({
   page,
 }) => {
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light'); // OS is light here
-  await expect(page.getByTestId('theme-toggle')).toHaveAccessibleName('切换为深色模式');
+  const picker = statusThemePicker(page);
+  await expect(picker).toHaveValue('light');
+  await expect(picker.locator('option')).toHaveCount(9);
+  await picker.focus();
+  await expect(picker).toHaveCSS('outline-style', 'none');
+  await expect(page.locator('.status-theme-picker')).toHaveCSS('outline-style', 'none');
 
-  await page.getByTestId('theme-toggle').click(); // light → dark
+  await picker.selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(page.getByTestId('theme-toggle')).toHaveAccessibleName('切换为浅色模式');
   // Dark really applies: body background flips to the dark variable value.
   const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   expect(bg).toBe('rgb(30, 30, 32)'); // #1e1e20
 
-  // Persisted for the next launch.
-  const stored = await page.evaluate(() => localStorage.getItem('mivark.prefs'));
-  expect(stored).toContain('"theme":"dark"');
+  await picker.selectOption('nord');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
+  await page.reload();
+  await expect(picker).toHaveValue('nord');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
 
-  await page.getByTestId('theme-toggle').click(); // dark → light
-  await expect(page.getByTestId('theme-toggle')).toHaveAccessibleName('切换为深色模式');
+  await picker.selectOption('light');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
 
 test('dark mode restyles source editor (CodeMirror follows CSS variables)', async ({ page }) => {
   await page.goto('/');
-  await page.getByTestId('theme-toggle').click();
+  await statusThemePicker(page).selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await openDocument(page, '/docs/readme.md');
   await page.getByTestId('mode-source').click();
@@ -101,7 +120,7 @@ test('settings apply each palette immediately and sync it across windows and rel
   await installMockIpc(secondWindow, { files: {} });
   await secondWindow.goto('/');
   const dialog = await openSettings(page);
-  await expect(dialog.getByRole('radio')).toHaveCount(9);
+  await expect(dialog.getByRole('radio')).toHaveCount(0);
   const variants = [
     ['Mivark 浅色', 'light', 'light', 'rgb(255, 255, 255)'],
     ['Mivark 深色', 'dark', 'dark', 'rgb(30, 30, 32)'],
@@ -114,9 +133,18 @@ test('settings apply each palette immediately and sync it across windows and rel
     ['Dracula', 'dracula', 'dark', 'rgb(40, 42, 54)'],
   ] as const;
   for (const [name, id, scheme, background] of variants) {
-    const radio = dialog.getByRole('radio', { name });
-    await radio.check();
-    await expect(radio).toBeChecked();
+    const picker = settingsThemePicker(dialog);
+    await picker.click();
+    const options = dialog.getByRole('radiogroup', { name: '主题' });
+    const trigger = (await picker.boundingBox())!;
+    for (const option of await options.locator('label').all()) {
+      const bounds = (await option.boundingBox())!;
+      expect(bounds.x).toBeCloseTo(trigger.x, 0);
+      expect(bounds.width).toBeCloseTo(trigger.width, 0);
+    }
+    await options.getByText(name, { exact: true }).click();
+    await expect(picker).toHaveAttribute('aria-expanded', 'false');
+    await expect(settingsThemePicker(dialog)).toHaveAccessibleName(`主题：${name}`);
     await expect(page.locator('html')).toHaveAttribute('data-theme', id);
     await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
     await expect(page.locator('body')).toHaveCSS('background-color', background);
@@ -127,13 +155,17 @@ test('settings apply each palette immediately and sync it across windows and rel
   }
   await expect(secondWindow.locator('html')).toHaveAttribute('data-theme', 'dracula');
 
+  await settingsThemePicker(dialog).press('ArrowDown');
   await dialog.getByRole('radio', { name: 'Dracula' }).press('ArrowLeft');
   await expect(dialog.getByRole('radio', { name: 'Nord' })).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await expect(settingsThemePicker(dialog)).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
-  await expect(page.getByTestId('theme-toggle')).toHaveAccessibleName('切换为浅色模式');
-  await page.getByTestId('theme-toggle').click();
+  await expect(statusThemePicker(page)).toHaveValue('nord');
+  await statusThemePicker(page).selectOption('light');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
 
@@ -148,7 +180,7 @@ test('startup uses the OS scheme for invalid preferences and respects a saved Mi
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
-  await page.getByTestId('theme-toggle').click();
+  await statusThemePicker(page).selectOption('light');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
@@ -171,7 +203,7 @@ test('switching themes keeps the Markdown source editor, its edits, selection an
 
   const dialog = await openSettings(page);
   const scrollTop = await scroller.evaluate((node) => node.scrollTop);
-  await dialog.getByRole('radio', { name: 'Catppuccin Mocha' }).check();
+  await chooseTheme(dialog, 'Catppuccin Mocha');
   await expect(editor).toHaveCSS('background-color', 'rgb(30, 30, 46)');
   expect(await instance.evaluate((node) => node.isConnected)).toBe(true);
   expect(await scroller.evaluate((node) => node.scrollTop)).toBe(scrollTop);
@@ -197,7 +229,7 @@ test('JSON raw edits are undoable after a switch and the visual view picks up th
   await expect.poll(() => documentText(page)).toBe(`  ${json}`);
 
   const dialog = await openSettings(page);
-  await dialog.getByRole('radio', { name: 'Catppuccin Latte' }).check();
+  await chooseTheme(dialog, 'Catppuccin Latte');
   await expect(editor).toHaveCSS('background-color', 'rgb(239, 241, 245)');
   await expect(page.getByTestId('status-bar')).toContainText('修改未保存');
   await dialog.getByRole('button', { name: '完成' }).click();
@@ -224,14 +256,14 @@ test('open Mermaid diagrams and rich code highlighting refresh to the latest the
   const instance = await rich.elementHandle();
 
   let dialog = await openSettings(page);
-  await dialog.getByRole('radio', { name: 'Catppuccin Latte' }).check();
-  await dialog.getByRole('radio', { name: 'Catppuccin Mocha' }).check();
+  await chooseTheme(dialog, 'Catppuccin Latte');
+  await chooseTheme(dialog, 'Catppuccin Mocha');
   await expect(richNode).toHaveCSS('stroke', 'rgb(203, 166, 247)');
   await expect(keyword).toHaveCSS('color', 'rgb(203, 166, 247)');
-  await dialog.getByRole('radio', { name: 'Dracula' }).check();
+  await chooseTheme(dialog, 'Dracula');
   await expect(richNode).toHaveCSS('stroke', 'rgb(189, 147, 249)');
   await expect(keyword).toHaveCSS('color', 'rgb(255, 121, 198)');
-  await dialog.getByRole('radio', { name: 'Mivark 浅色' }).check();
+  await chooseTheme(dialog, 'Mivark 浅色');
   await expect(richNode).toHaveCSS('stroke', originalStroke);
   await expect(keyword).toHaveCSS('color', originalKeywordColor);
   expect(await instance.evaluate((node) => node.isConnected)).toBe(true);
@@ -242,6 +274,6 @@ test('open Mermaid diagrams and rich code highlighting refresh to the latest the
   const readerNode = page.getByTestId('mermaid-diagram').locator('svg .node rect').first();
   await expect(readerNode).toBeVisible();
   dialog = await openSettings(page);
-  await dialog.getByRole('radio', { name: 'Solarized Light' }).check();
+  await chooseTheme(dialog, 'Solarized Light');
   await expect(readerNode).toHaveCSS('stroke', 'rgb(27, 99, 161)');
 });

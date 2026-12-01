@@ -1,5 +1,25 @@
 import { lineNumbers } from '@codemirror/view';
 
+export function alignTabNavigationWithGutter(host: HTMLElement): (() => void) | undefined {
+  const column = host.closest<HTMLElement>('.app-column');
+  const gutters = host.querySelector<HTMLElement>('.cm-gutters');
+  if (!column || !gutters || typeof ResizeObserver === 'undefined') return;
+
+  const syncWidth = () => {
+    column.style.setProperty(
+      '--active-editor-gutter-width',
+      `${gutters.getBoundingClientRect().width}px`,
+    );
+  };
+  syncWidth();
+  const observer = new ResizeObserver(syncWidth);
+  observer.observe(gutters, { box: 'border-box' });
+  return () => {
+    observer.disconnect();
+    column.style.removeProperty('--active-editor-gutter-width');
+  };
+}
+
 export const selectableLineNumbers = lineNumbers({
   domEventHandlers: {
     mousedown(view, block, event) {

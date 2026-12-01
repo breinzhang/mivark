@@ -266,6 +266,75 @@ test('only reorders tabs within their own pinned group', async ({ page }) => {
   await expect(tab('third.md')).toBeFocused();
 });
 
+test('the tab strip scrolls with the wheel and its arrows stop at either end', async ({ page }) => {
+  await page.setViewportSize({ width: 740, height: 600 });
+  const names = Array.from({ length: 8 }, (_, index) => `Long tab name ${index + 1}.md`);
+  await installMockIpc(page, {
+    files: Object.fromEntries(
+      names.map((name) => [`/proj/${name}`, { kind: 'markdown', text: '# Test\n' }]),
+    ),
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(
+    (paths) => {
+      void (
+        window as unknown as { __mivark: { openPaths(paths: string[]): Promise<void> } }
+      ).__mivark.openPaths(paths);
+    },
+    names.map((name) => `/proj/${name}`),
+  );
+  const bar = page.getByTestId('tab-bar');
+  const first = page.getByRole('tab', { name: '起始页' });
+  const last = page.getByRole('tab', { name: names.at(-1) });
+  const previous = page.getByRole('button', { name: '上一个标签页' });
+  const next = page.getByRole('button', { name: '下一个标签页' });
+  await expect(bar).toHaveCSS('scrollbar-width', 'none');
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(page.getByRole('tab', { name: names.at(-2) })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await next.click();
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  const offset = () => bar.evaluate((element) => element.scrollLeft);
+  await expect.poll(offset).toBeGreaterThan(0);
+  await bar.hover();
+  await page.mouse.wheel(0, -1500);
+  await expect.poll(offset).toBe(0);
+  await page.mouse.wheel(0, 300);
+  await expect.poll(offset).toBeGreaterThan(0);
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  await page.mouse.wheel(0, -1500);
+  await expect.poll(offset).toBe(0);
+  await first.click();
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(page.getByRole('tab', { name: names[0] })).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByTestId('mode-source').click();
+  const rightEdge = (selector: string) =>
+    page.locator(selector).evaluate((element) => element.getBoundingClientRect().right);
+  await expect(page.locator('.cm-gutters')).toBeVisible();
+  await page.evaluate(() =>
+    (
+      window as unknown as { __mivark: { setPref(prefs: { fontSize: number }): void } }
+    ).__mivark.setPref({ fontSize: 40 }),
+  );
+  await expect
+    .poll(() =>
+      page.locator('.cm-gutters').evaluate((element) => element.getBoundingClientRect().width),
+    )
+    .toBeGreaterThan(57);
+  await expect
+    .poll(async () =>
+      Math.abs((await rightEdge('.tab-navigation')) - (await rightEdge('.cm-gutters'))),
+    )
+    .toBeLessThan(0.5);
+});
+
 test('keeps a preview on double click and preserves pinned tabs when closing others', async ({
   page,
 }) => {

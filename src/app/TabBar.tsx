@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty } from '../documents/model';
 import {
@@ -67,6 +67,7 @@ export function TabBar(): React.ReactElement {
     y: number;
     anchor: HTMLElement;
   } | null>(null);
+  const strip = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const drag = useRef<TabDrag | null>(null);
   const suppressClick = useRef(false);
@@ -116,6 +117,43 @@ export function TabBar(): React.ReactElement {
     ...(welcomeTabOpen ? [null] : []),
     ...docs.filter((doc) => !doc.pinned),
   ];
+  const activeIndex = tabs.findIndex((doc) => (doc?.id ?? null) === activeId);
+
+  useLayoutEffect(() => {
+    const element = bar.current;
+    const selected = element?.querySelector('.tab.active');
+    if (!element || !selected) return;
+    const viewport = element.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    if (tab.left < viewport.left) element.scrollLeft += tab.left - viewport.left;
+    else if (tab.right > viewport.right) element.scrollLeft += tab.right - viewport.right;
+  }, [activeId, activeIndex, tabs.length]);
+
+  useEffect(() => {
+    const element = bar.current;
+    const surface = strip.current;
+    if (!element || !surface) return;
+    const scrollTabs = (event: WheelEvent) => {
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        Math.abs(event.deltaY) <= Math.abs(event.deltaX) ||
+        element.scrollWidth <= element.clientWidth
+      )
+        return;
+      const scale =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 16
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? element.clientWidth
+            : 1;
+      element.scrollLeft += event.deltaY * scale;
+      event.preventDefault();
+    };
+    surface.addEventListener('wheel', scrollTabs, { passive: false });
+    return () => surface.removeEventListener('wheel', scrollTabs);
+  }, []);
+
   const closeTabs = (ids: Array<string | null>) => {
     if (ids.includes(null)) closeWelcome();
     requestCloseTabs(ids.filter((id): id is string => id !== null));
@@ -172,7 +210,7 @@ export function TabBar(): React.ReactElement {
     }
   }
 
-  return (
+  const tabList = (
     <div
       ref={bar}
       className="tab-bar"
@@ -353,6 +391,43 @@ export function TabBar(): React.ReactElement {
           }}
         />
       ) : null}
+    </div>
+  );
+
+  return (
+    <div className="tab-strip" ref={strip}>
+      <div className="tab-navigation">
+        {([-1, 1] as const).map((step) => {
+          const index = activeIndex + step;
+          const label = step < 0 ? '上一个标签页' : '下一个标签页';
+          return (
+            <button
+              className="icon-button"
+              key={step}
+              type="button"
+              aria-label={label}
+              title={label}
+              disabled={index < 0 || index >= tabs.length}
+              onClick={() => activate(tabs[index]?.id ?? null)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d={step < 0 ? 'm10 3-5 5 5 5' : 'm6 3 5 5-5 5'} />
+              </svg>
+            </button>
+          );
+        })}
+      </div>
+      {tabList}
     </div>
   );
 }

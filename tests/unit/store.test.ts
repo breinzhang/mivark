@@ -1131,6 +1131,8 @@ describe('prefs', () => {
         fontSize: 16,
         autoSave: false,
         autoSaveDelay: 1500,
+        showSelectionToolbar: false,
+        showBlockEditButtons: false,
         showLineNumbers: true,
         recentFilesEnabled: true,
       },
@@ -1155,7 +1157,19 @@ describe('prefs', () => {
       }),
     );
     useAppStore.getState().syncPrefsFromStorage();
-    expect(useAppStore.getState().prefs.theme).toBe('light');
+    expect(useAppStore.getState().prefs).toMatchObject({
+      theme: 'light',
+      showSelectionToolbar: true,
+      showBlockEditButtons: true,
+    });
+    useAppStore
+      .getState()
+      .updatePrefs({ showSelectionToolbar: false, showBlockEditButtons: false });
+    useAppStore.getState().syncPrefsFromStorage();
+    expect(useAppStore.getState().prefs).toMatchObject({
+      showSelectionToolbar: false,
+      showBlockEditButtons: false,
+    });
   });
 
   it('restores the selected system font on Windows', () => {

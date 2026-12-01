@@ -12,7 +12,6 @@
     --warn-bg: color-mix(in oklab, var(--warn-fg) 10%, var(--bg));
     --warn-border: color-mix(in oklab, var(--warn-fg) 55%, var(--bg));
     --markdown-table-line: var(--border);
-    --rich-table-line: var(--border-strong);
     --scrollbar-thumb: var(--border-strong);
     --cm-active-line: var(--bg-hover);
     --cm-selection: color-mix(in oklab, var(--accent) 24%, transparent);

@@ -3,6 +3,7 @@ import type { EditorState } from '@codemirror/state';
 import { createSourceMarkdownAdapter } from './sourceAdapter';
 import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
+import { alignTabNavigationWithGutter } from '../../shared/cmLineNumbers';
 import { registerSearchTarget } from '../search/searchRouting';
 
 /**
@@ -32,6 +33,7 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
       cached ? { anchor: cached.anchor, scrollTop: cached.scrollTop } : undefined,
       cached?.editorState as EditorState | undefined,
     );
+    const stopGutterAlignment = alignTabNavigationWithGutter(host);
 
     // Track what has already been pushed to the store: on unmount only
     // genuinely unsynced input is applied, and only while this editor is
@@ -74,6 +76,7 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
         saveEditorState(docId, { editorState: st, anchor: vs.anchor, scrollTop: vs.scrollTop });
       off();
       unregisterFlush();
+      stopGutterAlignment?.();
       adapter.dispose();
       unregisterSearch();
     };

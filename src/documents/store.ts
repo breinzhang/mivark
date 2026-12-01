@@ -61,6 +61,8 @@ export interface Prefs {
   fontSize: number;
   autoSave: boolean;
   autoSaveDelay: number;
+  showSelectionToolbar: boolean;
+  showBlockEditButtons: boolean;
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -72,6 +74,8 @@ const DEFAULT_PREFS: Prefs = {
   fontSize: 16,
   autoSave: false,
   autoSaveDelay: 1500,
+  showSelectionToolbar: true,
+  showBlockEditButtons: true,
 };
 
 const RECENT_KEY = 'mivark.recentFiles';
@@ -102,6 +106,14 @@ function loadPrefs(): Prefs {
         ...stored,
         fontFamily: stored.fontFamily ?? '',
         theme: getTheme(stored.theme)?.id ?? preferredTheme,
+        showSelectionToolbar:
+          typeof stored.showSelectionToolbar === 'boolean'
+            ? stored.showSelectionToolbar
+            : DEFAULT_PREFS.showSelectionToolbar,
+        showBlockEditButtons:
+          typeof stored.showBlockEditButtons === 'boolean'
+            ? stored.showBlockEditButtons
+            : DEFAULT_PREFS.showBlockEditButtons,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.
         maxReadingWidth: stored.fontSize === undefined ? 0 : (stored.maxReadingWidth ?? 0),

@@ -249,6 +249,7 @@ export const mivarkSlashMenu = slashFactory('MIVARK_SLASH');
  * updates until the editor is reattached.
  */
 export interface SlashMenuHandle {
+  openForBlock(): void;
   pause(): void;
   resume(): void;
 }
@@ -262,6 +263,7 @@ class MivarkSlashView implements SlashMenuHandle {
   private hover = 0;
   private visible = false;
   private filter = '';
+  private blockMenu: { doc: PMNode; pos: number } | null = null;
   /** Stashed editor: keys and transactions from other views must be ignored. */
   private paused = false;
   /**
@@ -274,6 +276,22 @@ class MivarkSlashView implements SlashMenuHandle {
       !this.paused && !this.view.isDestroyed && this.view.dom.isConnected && this.view.hasFocus()
     );
   }
+  private isBlockMenuActive(): boolean {
+    const { doc, selection } = this.view.state;
+    return (
+      this.blockMenu?.doc === doc &&
+      selection.empty &&
+      this.blockMenu.pos === selection.from &&
+      this.view.dom.closest('[data-block-edit-buttons="true"]') !== null
+    );
+  }
+
+  private readonly hideBlockMenu = (): void => {
+    if (this.blockMenu) this.provider.hide();
+  };
+  private readonly dismissBlockMenu = (event: PointerEvent): void => {
+    if (this.blockMenu && !event.composedPath().includes(this.content)) this.provider.hide();
+  };
   private readonly onKeydown = (e: KeyboardEvent): void => {
     if (!this.visible || this.paused || e.isComposing) return;
     if (!this.isViewActive()) return;
@@ -318,6 +336,7 @@ class MivarkSlashView implements SlashMenuHandle {
       // Outside view.dom: ProseMirror reconciles its own children strictly.
       root,
       shouldShow: (view2: EditorView): boolean => {
+        if (this.blockMenu) return this.isViewActive() && this.isBlockMenuActive();
         if (
           ancestorsOfType(
             view2.state,
@@ -350,12 +369,25 @@ class MivarkSlashView implements SlashMenuHandle {
     this.provider.onHide = () => {
       this.visible = false;
       this.hover = 0;
+      this.blockMenu = null;
+      delete this.content.dataset.blockMenu;
       this.content.dataset.show = 'false';
     };
     window.addEventListener('keydown', this.onKeydown, { capture: true });
+    window.addEventListener('pointerdown', this.dismissBlockMenu, true);
+    this.view.dom.addEventListener('blur', this.hideBlockMenu);
     onCreate?.(this);
     this.update(view);
   }
+
+  openForBlock = (): void => {
+    const { doc, selection } = this.view.state;
+    this.blockMenu = { doc, pos: selection.from };
+    this.content.dataset.blockMenu = '';
+    this.filter = '';
+    this.hover = 0;
+    this.update(this.view);
+  };
 
   update = (view: EditorView): void => {
     if (this.paused) return; // no provider updates from a stashed editor (H01)
@@ -378,6 +410,8 @@ class MivarkSlashView implements SlashMenuHandle {
     window.removeEventListener('keydown', this.onKeydown, {
       capture: true,
     } as EventListenerOptions);
+    this.view.dom.removeEventListener('blur', this.hideBlockMenu);
+    window.removeEventListener('pointerdown', this.dismissBlockMenu, true);
     this.provider.destroy();
     this.content.remove();
   };
@@ -461,15 +495,15 @@ class MivarkSlashView implements SlashMenuHandle {
   private run(index: number): void {
     const item = this.filtered[index];
     if (!item) return;
+    const fromBlock = this.blockMenu !== null;
+    const validBlock = fromBlock && this.isBlockMenuActive();
     this.provider.hide();
     // H01: never act for a stashed/unfocused editor — the old code dispatched
     // clearSlashText + the command into a background (cached) editor, silently
     // mutating a document the user was not looking at.
     if (!this.isViewActive()) return;
-    // Stale menu state (selection moved elsewhere): without a deletable
-    // "/command" range the command must not run either — the slash text IS
-    // the command's context.
-    if (!this.clearSlashText()) return;
+    // A command needs the original block or a deletable "/command" range.
+    if (fromBlock ? !validBlock : !this.clearSlashText()) return;
     item.onRun(this.ctx);
   }
 }

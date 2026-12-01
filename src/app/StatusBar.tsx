@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
-import { getTheme } from '../shared/themes';
+import { getTheme, themes } from '../shared/themes';
 import { isMac } from '../shared/fileActions';
 
 const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', image: '图片', pdf: 'PDF' };
@@ -28,8 +28,6 @@ export function StatusBar(): React.ReactElement {
   const theme = useAppStore((s) => s.prefs.theme);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const sidebarLabel = hasWorkspace && explorerVisible ? '隐藏侧边栏' : '显示侧边栏';
-  const dark = getTheme(theme)?.scheme === 'dark';
-  const themeLabel = dark ? '切换为浅色模式' : '切换为深色模式';
   const details = doc
     ? [
         KIND_LABEL[doc.kind],
@@ -76,14 +74,7 @@ export function StatusBar(): React.ReactElement {
           {details}
         </span>
         <Clock />
-        <button
-          type="button"
-          className="icon-button"
-          data-testid="theme-toggle"
-          aria-label={themeLabel}
-          title={themeLabel}
-          onClick={() => updatePrefs({ theme: dark ? 'light' : 'dark' })}
-        >
+        <span className="icon-button status-theme-picker">
           <svg
             viewBox="0 0 24 24"
             width="15"
@@ -95,16 +86,26 @@ export function StatusBar(): React.ReactElement {
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            {dark ? (
-              <path d="M20.8 15.7A9 9 0 0 1 8.3 3.2 9 9 0 1 0 20.8 15.7Z" />
-            ) : (
-              <>
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19" />
-              </>
-            )}
+            <path d="M12 3a9 9 0 1 0 0 18h1.5a1.8 1.8 0 0 0 1.4-2.9 1.6 1.6 0 0 1 1.3-2.6H19a2 2 0 0 0 2-2v-1.2A9 9 0 0 0 12 3Z" />
+            <path d="M7 12h.01M9 7.7h.01m4.7-.6h.01m3.5 3h.01" strokeWidth="2.3" />
           </svg>
-        </button>
+          <select
+            name="theme"
+            aria-label="切换主题"
+            title="切换主题"
+            value={theme}
+            onChange={(e) => {
+              const selected = getTheme(e.currentTarget.value);
+              if (selected) updatePrefs({ theme: selected.id });
+            }}
+          >
+            {themes.map(({ id, name }) => (
+              <option value={id} key={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </span>
       </div>
     </footer>
   );

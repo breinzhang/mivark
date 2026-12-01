@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { isDirty, isTextDocument } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
-import { themes } from '../shared/themes';
+import { ThemePicker } from './ThemePicker';
 
 export function Settings(): React.ReactElement | null {
   const open = useAppStore((s) => s.settingsOpen);
@@ -37,27 +37,7 @@ export function Settings(): React.ReactElement | null {
     >
       <section className="modal settings">
         <h2 id="settings-title">设置</h2>
-        <fieldset className="theme-picker">
-          <legend>主题</legend>
-          <div className="theme-options">
-            {themes.map(({ id, name }) => (
-              <label className="theme-option" key={id}>
-                <input
-                  type="radio"
-                  name="theme"
-                  value={id}
-                  checked={prefs.theme === id}
-                  onChange={() => update({ theme: id })}
-                />
-                <span className="theme-swatch" data-theme={id} aria-hidden="true">
-                  <span />
-                  <span />
-                </span>
-                <span>{name}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <ThemePicker value={prefs.theme} onChange={(theme) => update({ theme })} />
         <div className="settings-group">
           <label className="settings-row">
             字体
@@ -107,6 +87,27 @@ export function Settings(): React.ReactElement | null {
             />
           </label>
         </div>
+        <fieldset className="settings-rich-tools">
+          <legend>富文本编辑</legend>
+          <div className="settings-group">
+            <label className="settings-row settings-checkbox">
+              <input
+                type="checkbox"
+                checked={prefs.showSelectionToolbar}
+                onChange={(e) => update({ showSelectionToolbar: e.target.checked })}
+              />
+              选中文字时显示工具栏
+            </label>
+            <label className="settings-row settings-checkbox">
+              <input
+                type="checkbox"
+                checked={prefs.showBlockEditButtons}
+                onChange={(e) => update({ showBlockEditButtons: e.target.checked })}
+              />
+              鼠标划过段落时显示编辑按钮
+            </label>
+          </div>
+        </fieldset>
         {error ? <p className="muted settings-hint">{error}</p> : null}
         <p className="muted settings-hint">
           ⌘/Ctrl + 加减号或滚轮调整字体，⌘/Ctrl + 0 复位。发生磁盘冲突时自动保存暂停。

@@ -295,20 +295,20 @@ describe('App shell integration', () => {
     expect(saveCalls).toBe(1);
   });
 
-  it('switches between dark and light themes using the status-bar icon', async () => {
+  it('applies and persists a theme selected from the status bar', async () => {
     const user = userEvent.setup();
     setIpcBackend(backendWith({}));
     render(<App />);
-    const btn = screen.getByTestId('theme-toggle');
-    expect(btn).toHaveAccessibleName('切换为深色模式');
+    const picker = screen.getByRole('combobox', { name: '切换主题' });
+    expect(picker).toHaveValue('light');
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    await user.click(btn);
+    await user.selectOptions(picker, 'dracula');
+    expect(document.documentElement.dataset.theme).toBe('dracula');
     expect(document.documentElement.style.colorScheme).toBe('dark');
-    expect(btn).toHaveAccessibleName('切换为浅色模式');
-    expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"dark"');
+    expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"dracula"');
 
-    await user.click(btn);
+    await user.selectOptions(picker, 'light');
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"light"');
   });

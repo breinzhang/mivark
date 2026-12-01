@@ -33,6 +33,8 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
   const [mountError, setMountError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const applyEdit = useAppStore((s) => s.applyEdit);
+  const showSelectionToolbar = useAppStore((s) => s.prefs.showSelectionToolbar);
+  const showBlockEditButtons = useAppStore((s) => s.prefs.showBlockEditButtons);
   // Asset-root version (RR09): saveAs to a different directory bumps it and
   // this effect re-resolves every relative image against the new root.
   const assetRootRevision = useAppStore(
@@ -202,7 +204,13 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
   }, [docId]);
 
   return (
-    <div className="rich-editor-wrap" data-testid="rich-editor" ref={paneRef}>
+    <div
+      className="rich-editor-wrap"
+      data-testid="rich-editor"
+      data-selection-toolbar={showSelectionToolbar}
+      data-block-edit-buttons={showBlockEditButtons}
+      ref={paneRef}
+    >
       {mountError ? <div className="editor-error">富文本初始化失败:{mountError}</div> : null}
       {!ready && !mountError && !JSDOM_ENV ? (
         <div className="editor-loading">正在初始化富文本编辑器…</div>

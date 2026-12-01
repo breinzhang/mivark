@@ -19,10 +19,15 @@ import {
   rewriteRelativeImages,
   type ImageResolver,
 } from './richImages';
-import { mivarkListItemView } from './listItemView';
+import {
+  listMarkerSelectionPlugin,
+  mivarkListItemView,
+  mivarkOrderedListView,
+} from './listItemView';
 import { mermaidPreviewCodeBlockView } from './mermaidBlockView';
 import { configureSlashMenu, mivarkSlashMenu, type SlashMenuHandle } from './slashMenu';
 import type { StashableRichEditor } from './richStash';
+import { blockEditPlugin } from './blockEdit';
 
 const svgIcon = (paths: string): string =>
   `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
@@ -33,6 +38,30 @@ const PREVIEW_EDIT_ICON = svgIcon(
 const PREVIEW_ONLY_ICON = svgIcon(
   '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12Z"/><circle cx="12" cy="12" r="3"/>',
 );
+
+function selectionGesturePlugin(host: HTMLElement): Plugin {
+  return new Plugin({
+    view(view) {
+      const start = (event: PointerEvent) => {
+        if (event.isPrimary && event.button === 0) host.dataset.selectingText = '';
+      };
+      const end = () => delete host.dataset.selectingText;
+      view.dom.addEventListener('pointerdown', start);
+      window.addEventListener('pointerup', end, true);
+      window.addEventListener('pointercancel', end, true);
+      window.addEventListener('blur', end);
+      return {
+        destroy() {
+          view.dom.removeEventListener('pointerdown', start);
+          window.removeEventListener('pointerup', end, true);
+          window.removeEventListener('pointercancel', end, true);
+          window.removeEventListener('blur', end);
+          end();
+        },
+      };
+    },
+  });
+}
 
 interface RichMountOptions {
   resolveImage?: ImageResolver;
@@ -139,12 +168,11 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       defaultValue: this.body,
       features: {
         [Crepe.Feature.LinkTooltip]: true,
-        // Typora-style editor (user goal 2026-11-04): no selection toolbar,
-        // no per-block hover edit chrome — formatting happens through
-        // markdown input rules, keymaps and slash commands instead.
+        // The block handle opens Mivark's command menu. Crepe's BlockEdit
+        // would register a second menu for the same slash keystroke.
         [Crepe.Feature.BlockEdit]: false,
         [Crepe.Feature.Placeholder]: true,
-        [Crepe.Feature.Toolbar]: false,
+        [Crepe.Feature.Toolbar]: true,
         [Crepe.Feature.Table]: true,
         [Crepe.Feature.ImageBlock]: true,
         // CodeMirror + Latex stay on their defaultFeatures=true: fenced code
@@ -153,6 +181,14 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         // (ADR-0002).
       },
       featureConfigs: {
+        [Crepe.Feature.Toolbar]: {
+          boldLabel: '加粗',
+          italicLabel: '斜体',
+          codeLabel: '行内代码',
+          linkLabel: '链接',
+          strikethroughLabel: '删除线',
+          latexLabel: '行内公式',
+        },
         [Crepe.Feature.ImageBlock]: { onUpload: uploadImage },
         [Crepe.Feature.Placeholder]: {
           text: '输入 Markdown,或键入 / 唤起指令菜单…',
@@ -191,7 +227,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // milkdown resolves node views last-entry-wins, so this replaces crepe's
     // code-block view with the token-bound variant (round-7 I01).
     crepe.editor.use(mermaidPreviewCodeBlockView);
-    crepe.editor.use(mivarkListItemView);
+    crepe.editor.use(mivarkListItemView).use(mivarkOrderedListView);
     // We use the synchronous transaction tap below, not Crepe.on(). Its
     // unused listener plugin serializes the whole document once at startup.
     await crepe.editor.remove([syncHeadingIdPlugin, listener]);
@@ -218,6 +254,13 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       ctx.update(prosePluginsCtx, (plugins) => [
         ...plugins,
         richSearchPlugin(),
+        listMarkerSelectionPlugin(),
+        selectionGesturePlugin(host),
+        blockEditPlugin(
+          host,
+          () => host.closest('[data-block-edit-buttons="true"]') !== null,
+          () => this.slashMenu?.openForBlock(),
+        ),
         new Plugin({
           key: new PluginKey('MIVARK_SYNC_DOC_CHANGE'),
           view: () => ({

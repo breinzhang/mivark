@@ -23,6 +23,10 @@ test.beforeEach(async ({ page }) => {
   await installMockIpc(page, {
     files: {
       '/docs/diagrams.md': { kind: 'markdown', text: MERMAID_DOC },
+      '/docs/editor-tools.md': {
+        kind: 'markdown',
+        text: 'Editable paragraph.\n\nSecond paragraph.\n',
+      },
     },
   });
 });
@@ -56,6 +60,248 @@ const docState = (page: import('@playwright/test').Page) =>
         window as unknown as { __mivark: { docState: () => { canonicalText: string } } }
       ).__mivark.docState()!.canonicalText,
   );
+
+test('rich editor controls can be toggled independently without losing undo history', async ({
+  page,
+}) => {
+  await openDoc(page, '/docs/editor-tools.md');
+  const editor = page.locator('.ProseMirror');
+  const instance = await editor.elementHandle();
+  const paragraph = editor.getByText('Editable paragraph.', { exact: true });
+  const toolbar = page.locator('.milkdown-toolbar');
+  const blockButton = page.getByRole('button', { name: '编辑段落' });
+  const dialog = page.getByRole('dialog', { name: '设置' });
+  const selectionSetting = dialog.getByRole('checkbox', { name: '选中文字时显示工具栏' });
+  const blockSetting = dialog.getByRole('checkbox', { name: '鼠标划过段落时显示编辑按钮' });
+  const done = dialog.getByRole('button', { name: '完成' });
+
+  await page.keyboard.press('Control+,');
+  await expect(selectionSetting).toBeChecked();
+  await expect(blockSetting).toBeChecked();
+  await blockSetting.uncheck();
+  await done.click();
+  await paragraph.dblclick({ position: { x: 22, y: 8 } });
+  await expect(toolbar).toBeVisible();
+  await expect(blockButton).toBeHidden();
+  await toolbar.getByRole('button', { name: '加粗' }).click();
+  await expect(editor.locator('strong')).toHaveText('Editable');
+  await expect.poll(() => docState(page)).toContain('**Editable**');
+
+  await page.keyboard.press('Control+,');
+  await selectionSetting.uncheck();
+  await blockSetting.check();
+  await done.click();
+  expect(await instance?.evaluate((element) => element.isConnected)).toBe(true);
+  await editor.locator('strong').dblclick();
+  await expect(toolbar).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor.locator('strong')).toHaveCount(0);
+  await expect.poll(() => docState(page)).toBe('Editable paragraph.\n\nSecond paragraph.\n');
+
+  await paragraph.hover({ position: { x: 22, y: 8 } });
+  await expect(blockButton).toBeVisible();
+  await blockButton.click();
+  const menu = page.locator('.mivark-slash-menu');
+  await expect(menu).toBeVisible();
+  expect(await docState(page)).toBe('Editable paragraph.\n\nSecond paragraph.\n');
+  await menu.getByText('标题 2', { exact: true }).click();
+  await expect(editor.getByRole('heading', { level: 2 })).toHaveText('Editable paragraph.');
+  await expect.poll(() => docState(page)).toContain('## Editable paragraph.');
+
+  await editor.getByText('Second paragraph.', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' /h3');
+  await expect(menu.getByText('标题 3', { exact: true })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(editor.getByRole('heading', { level: 3 })).toHaveText('Second paragraph.');
+
+  await page.keyboard.press('Control+,');
+  await selectionSetting.check();
+  await done.click();
+  await page.reload();
+  await expect(page.getByTestId('status-bar')).toBeVisible();
+  await page.keyboard.press('Control+,');
+  await expect(selectionSetting).toBeChecked();
+  await expect(blockSetting).toBeChecked();
+});
+
+test('the paragraph menu dismisses outside and its handle moves a block with undo', async ({
+  page,
+}) => {
+  await openEmptyDoc(page);
+  const editor = page.locator('.ProseMirror');
+  const blank = editor.locator('p').first();
+  await expect(blank).toHaveText('');
+  await blank.hover({ position: { x: 6, y: 7 } });
+  const handle = page.getByRole('button', { name: '编辑段落' });
+  await handle.click();
+  const menu = page.locator('.mivark-slash-menu');
+  await expect(menu).toBeVisible();
+  await blank.click({ position: { x: 6, y: 7 } });
+  await expect(menu).toBeHidden();
+
+  await page.evaluate(() => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('blocks.md', 'First block.\n\nSecond block.\n\nLast block.\n');
+  });
+  const first = editor.getByText('First block.', { exact: true });
+  const last = editor.getByText('Last block.', { exact: true });
+  await last.hover({ position: { x: 20, y: 7 } });
+  await expect(handle).toHaveText('⋮');
+  const source = (await handle.boundingBox())!;
+  const target = (await first.boundingBox())!;
+  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + 20, target.y + 4, { steps: 9 });
+  await expect(page.locator('.mivark-block-drop')).toBeVisible();
+  await page.mouse.up();
+  const paragraphs = editor.locator('p').filter({ hasText: /block\./ });
+  await expect(paragraphs).toHaveText(['Last block.', 'First block.', 'Second block.']);
+  await expect.poll(() => docState(page)).toMatch(/^Last block\./);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(paragraphs).toHaveText(['First block.', 'Second block.', 'Last block.']);
+});
+
+test('reader and rich editor use the same table widths and list markers', async ({ page }) => {
+  const markdown = [
+    '| A | Description | C |',
+    '| --- | --- | --- |',
+    '| short | A much longer cell with several words | end |',
+    '',
+    '- Bullet',
+    '',
+    '12. Ordered',
+    '',
+    '- [x] Done',
+    '',
+  ].join('\n');
+  await page.goto('/');
+  await page.evaluate((text) => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('styles.md', text);
+  }, markdown);
+  const metrics = async (root: import('@playwright/test').Locator) =>
+    root.evaluate((element) => {
+      const widths = Array.from(element.querySelectorAll('table th')).map(
+        (cell) => cell.getBoundingClientRect().width,
+      );
+      const checkbox = getComputedStyle(element.querySelector('input[type="checkbox"]')!);
+      const bullet = Array.from(element.querySelectorAll('li')).find(
+        (item) => item.textContent === 'Bullet',
+      )!;
+      return {
+        widths,
+        checkbox: [checkbox.width, checkbox.height, checkbox.backgroundColor],
+        bullet: getComputedStyle(bullet, '::before').content,
+      };
+    });
+  const rich = page.locator('.ProseMirror');
+  await expect(rich.locator('table th')).toHaveCount(3);
+  const editing = await metrics(rich);
+  await page.getByTestId('mode-read').click();
+  const reader = page.locator('.reader');
+  await expect(reader.locator('table th')).toHaveCount(3);
+  const reading = await metrics(reader);
+  for (const [index, width] of reading.widths.entries()) {
+    expect(Math.abs(editing.widths[index]! - width)).toBeLessThanOrEqual(1);
+  }
+  expect(editing.checkbox).toEqual(reading.checkbox);
+  expect(editing.bullet).toBe(reading.bullet);
+  expect(await docState(page)).toBe(markdown);
+});
+
+test('dragging from the right marks the first list item without moving the page', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(() => {
+    const { openText, setPref } = (
+      window as unknown as {
+        __mivark: {
+          openText(name: string, text: string): string;
+          setPref(prefs: { showSelectionToolbar: boolean }): void;
+        };
+      }
+    ).__mivark;
+    setPref({ showSelectionToolbar: true });
+    const padding = Array.from({ length: 32 }, (_, index) => `Line ${index + 1}.`).join('\n\n');
+    openText(
+      'selection.md',
+      `${padding}\n\n- First item\n- Second item\n- Third item\n\n${padding}\n`,
+    );
+  });
+  const items = page.locator('.ProseMirror .milkdown-list-item-block');
+  const first = items.first().locator('p');
+  const third = items.nth(2).locator('p');
+  const scroller = page.getByTestId('rich-editor').locator(':scope > div').last();
+  await expect(third).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await third.scrollIntoViewIfNeeded();
+  const offset = await scroller.evaluate((element) => element.scrollTop);
+  expect(offset).toBeGreaterThan(0);
+  const start = (await first.boundingBox())!;
+  const stop = (await third.boundingBox())!;
+  await page.mouse.move(start.x + start.width - 3, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await page.mouse.move(stop.x + 50, stop.y + stop.height / 2, { steps: 9 });
+  const toolbar = page.locator('.milkdown-toolbar');
+  await expect(toolbar).toBeHidden();
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toContain('Second item');
+  await page.mouse.up();
+  await expect(toolbar).toBeVisible();
+  await expect(items.first().locator('.list-item')).toHaveClass(/mivark-list-marker-selected/);
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(offset);
+  const bold = toolbar.getByRole('button', { name: '加粗' });
+  const ink = await bold.evaluate((element) => getComputedStyle(element).color);
+  expect(await bold.locator('svg').evaluate((element) => getComputedStyle(element).fill)).toBe(ink);
+});
+
+test('selecting text at the bottom keeps the viewport stable and uses the table toolbar style', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(() => {
+    const { openText } = (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark;
+    const paragraphs = Array.from({ length: 65 }, (_, index) => `Paragraph ${index + 1}.`);
+    const table = '| A | B |\n| --- | --- |\n| C | D |';
+    openText('selection-toolbar.md', [...paragraphs, table].join('\n\n'));
+  });
+  const editor = page.locator('.ProseMirror');
+  const scroller = page.getByTestId('rich-editor').locator(':scope > div').last();
+  const paragraph = editor.getByText('Paragraph 59.', { exact: true });
+  await expect(paragraph).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await paragraph.click({ position: { x: 1, y: 10 } });
+  await expect(editor.locator(':scope > .prosemirror-virtual-cursor')).toHaveCount(1);
+  const scrollTop = await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  const paragraphTop = (await paragraph.boundingBox())!.y;
+  await paragraph.dblclick({ position: { x: 25, y: 10 } });
+  const toolbar = page.locator('.milkdown-toolbar');
+  await expect(toolbar).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('Paragraph');
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect((await paragraph.boundingBox())!.y).toBeCloseTo(paragraphTop, 0);
+
+  const panelStyle = (node: Element) => {
+    const { backgroundColor, borderRadius, boxShadow } = getComputedStyle(node);
+    return { backgroundColor, borderRadius, boxShadow };
+  };
+  const tableToolbar = editor.locator('.cell-handle .button-group').first();
+  expect(await toolbar.evaluate(panelStyle)).toEqual(await tableToolbar.evaluate(panelStyle));
+});
 
 test('WYSIWYG matches the reader typography and remains editable', async ({ page }) => {
   const markdown = [
@@ -174,12 +420,12 @@ test('dragging along the left gutter selects all WYSIWYG list items', async ({ p
     for (const x of [box.x - 20, box.x + 4]) {
       await page.mouse.move(x, firstLine.y + firstLine.height / 2);
       await page.mouse.down();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
       await page.mouse.move(x, box.y + box.height + 5, { steps: 8 });
       await page.mouse.up();
-      const selection = await page.evaluate(() =>
-        getSelection()?.toString().trim().replace(/\s+/g, ' '),
-      );
-      expect(selection).toBe(expected);
+      await expect
+        .poll(() => page.evaluate(() => getSelection()?.toString().trim().replace(/\s+/g, ' ')))
+        .toBe(expected);
     }
   }
   expect(await docState(page)).toBe(markdown);
@@ -189,20 +435,30 @@ test('dragging along the left gutter selects all WYSIWYG list items', async ({ p
   await expect.poll(() => docState(page)).toMatch(/^[*+-] \[x\] First$/m);
 });
 
-test('task and ordered list markers stay aligned as the editor font scales', async ({ page }) => {
+test('bullet, ordered and task markers share the same alignment as the font scales', async ({
+  page,
+}) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     const { openText } = (
       window as unknown as {
         __mivark: { openText(name: string, text: string): string };
       }
     ).__mivark;
-    openText('lists.md', '- [ ] One task\n\n123. An ordered item\n');
+    openText(
+      'lists.md',
+      '- [ ] One task\n\n999. An ordered item\n1000. Another item\n\n+ A bullet\n',
+    );
   });
   const task = page.locator('.ProseMirror .list-item').filter({ hasText: 'One task' });
   const orderedItem = page
     .locator('.ProseMirror .list-item')
     .filter({ hasText: 'An ordered item' });
+  const nextOrderedItem = page
+    .locator('.ProseMirror .list-item')
+    .filter({ hasText: 'Another item' });
+  const bullet = page.locator('.ProseMirror .list-item').filter({ hasText: 'A bullet' });
   const paragraph = task.locator('p');
   const checkbox = task.getByRole('checkbox');
   await expect(checkbox).toBeVisible();
@@ -228,7 +484,14 @@ test('task and ordered list markers stay aligned as the editor font scales', asy
       const { content, whiteSpace } = getComputedStyle(element, '::before');
       return { content, whiteSpace };
     });
-    expect(marker).toEqual({ content: '"123."', whiteSpace: 'nowrap' });
+    expect(marker).toEqual({ content: '"999."', whiteSpace: 'nowrap' });
+    const orderedLeft = (await orderedItem.boundingBox())!.x;
+    expect((await nextOrderedItem.boundingBox())!.x).toBeCloseTo(orderedLeft, 0);
+    expect((await bullet.boundingBox())!.x).toBeCloseTo((await paragraph.boundingBox())!.x, 0);
+    const markerGap =
+      parseFloat(await bullet.evaluate((element) => getComputedStyle(element, '::before').right)) -
+      (await bullet.boundingBox())!.width;
+    expect((await paragraph.boundingBox())!.x - box.x - box.width).toBeCloseTo(markerGap, 0);
   }
 });
 

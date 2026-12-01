@@ -1,4 +1,12 @@
-import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  createElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { invoke } from '../../shared/ipc';
@@ -279,6 +287,19 @@ export default function Reader(props: {
           <table>{children}</table>
         </div>
       ),
+      ol: ({ node, start, children, ...props }) => {
+        const items = node?.children.filter((child) => child.type === 'element').length ?? 1;
+        const markerLength = String((start ?? 1) + items - 1).length + 1;
+        return (
+          <ol
+            {...props}
+            start={start}
+            style={{ '--list-marker-chars': markerLength } as CSSProperties}
+          >
+            {children}
+          </ol>
+        );
+      },
       pre,
       h1: heading(1),
       h2: heading(2),

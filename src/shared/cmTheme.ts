@@ -11,12 +11,14 @@ export const mivarkCmTheme = EditorView.theme({
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)', borderLeftWidth: '1.8px' },
   '.cm-activeLine': { backgroundColor: 'var(--cm-active-line)' },
   '.cm-gutters': {
+    minWidth: 'var(--editor-gutter-min-width, 0px)',
     backgroundColor: 'var(--bg)',
     color: 'var(--fg-muted)',
     border: 'none',
     borderRight: '1px solid var(--border)',
     paddingRight: '4px',
   },
+  '.cm-lineNumbers': { flexGrow: '1' },
   '.cm-lineNumbers .cm-gutterElement': {
     padding: '0 8px 0 12px',
     fontVariantNumeric: 'tabular-nums',
