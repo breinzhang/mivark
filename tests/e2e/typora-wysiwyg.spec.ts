@@ -57,6 +57,138 @@ const docState = (page: import('@playwright/test').Page) =>
       ).__mivark.docState()!.canonicalText,
   );
 
+test('WYSIWYG matches the reader typography and remains editable', async ({ page }) => {
+  const markdown = [
+    '# Title',
+    '',
+    'A paragraph with **bold text**, an `inline code span`, and a [link](#title). '
+      .repeat(3)
+      .trim(),
+    '',
+    'A second paragraph.',
+    '',
+    '## Second level',
+    '',
+    '### Third level',
+    '',
+    '#### Fourth level',
+    '',
+    '##### Fifth level',
+    '',
+    '###### Sixth level',
+    '',
+    '> A quote.',
+    '',
+    '- First item',
+    '  - Nested item',
+    '- Second item',
+    '',
+    '1. First loose item',
+    '',
+    '2. Second loose item',
+    '',
+    '---',
+    '',
+    'Final paragraph.',
+    '',
+  ].join('\n');
+  await page.goto('/');
+  await page.evaluate((text) => {
+    const { openText, setPref } = (
+      window as unknown as {
+        __mivark: {
+          openText(name: string, text: string): string;
+          setPref(prefs: { fontSize: number; maxReadingWidth: number }): void;
+        };
+      }
+    ).__mivark;
+    setPref({ fontSize: 19, maxReadingWidth: 680 });
+    openText('typography.md', text);
+  }, markdown);
+
+  const measure = (root: import('@playwright/test').Locator) =>
+    root.evaluate((element) => {
+      const origin = element.getBoundingClientRect();
+      return Array.from(element.querySelectorAll('h1,h2,h3,h4,h5,h6,p,blockquote,ul,ol,hr,code,a'))
+        .filter((block) => !block.closest('li') || block.matches('ul,ol'))
+        .map((block) => {
+          const style = getComputedStyle(block);
+          const box = block.getBoundingClientRect();
+          return {
+            tag: block.tagName,
+            fontSize: style.fontSize,
+            fontWeight: style.fontWeight,
+            lineHeight: style.lineHeight,
+            width: Math.round(box.width),
+            height: Math.round(box.height),
+            top: Math.round(box.top - origin.top),
+            left: Math.round(box.left - origin.left),
+          };
+        });
+    });
+
+  await page.getByTestId('mode-read').click();
+  const reader = page.locator('.reader');
+  await expect(reader.getByRole('heading', { level: 1 })).toHaveText('Title');
+  await page.evaluate(() => document.fonts.ready);
+  const readLayout = await measure(reader);
+
+  await page.getByTestId('mode-wysiwyg').click();
+  const editor = page.locator('.ProseMirror');
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  expect(await measure(editor)).toEqual(readLayout);
+  expect(await docState(page)).toBe(markdown);
+
+  await editor.getByText('Final paragraph.', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' Edited.');
+  await page.getByTestId('mode-read').click();
+  await expect(reader.getByText('Final paragraph. Edited.', { exact: true })).toBeVisible();
+});
+
+test('dragging along the left gutter selects all WYSIWYG list items', async ({ page }) => {
+  const markdown =
+    'Before\n\n- Alpha\n- Beta\n- Gamma\n\n1. One\n2. Two\n3. Three\n\n- [ ] First\n- [x] Second\n- [ ] Third\n\nAfter\n';
+  await page.goto('/');
+  await page.evaluate((text) => {
+    const { openText } = (
+      window as unknown as {
+        __mivark: { openText(name: string, text: string): string };
+      }
+    ).__mivark;
+    openText('lists.md', text);
+  }, markdown);
+  const editor = page.locator('.ProseMirror');
+  const lists = editor.locator('ul, ol');
+  await expect(lists).toHaveCount(3);
+
+  for (const [index, expected] of [
+    'Alpha Beta Gamma',
+    'One Two Three',
+    'First Second Third',
+  ].entries()) {
+    const list = lists.nth(index);
+    const box = (await list.boundingBox())!;
+    const firstLine = (await list.locator('p').first().boundingBox())!;
+
+    for (const x of [box.x - 20, box.x + 4]) {
+      await page.mouse.move(x, firstLine.y + firstLine.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x, box.y + box.height + 5, { steps: 8 });
+      await page.mouse.up();
+      const selection = await page.evaluate(() =>
+        getSelection()?.toString().trim().replace(/\s+/g, ' '),
+      );
+      expect(selection).toBe(expected);
+    }
+  }
+  expect(await docState(page)).toBe(markdown);
+
+  const checkbox = editor.getByRole('checkbox', { name: 'First', exact: true });
+  await checkbox.check();
+  await expect.poll(() => docState(page)).toMatch(/^[*+-] \[x\] First$/m);
+});
+
 test('task and ordered list markers stay aligned as the editor font scales', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => {
@@ -68,7 +200,9 @@ test('task and ordered list markers stay aligned as the editor font scales', asy
     openText('lists.md', '- [ ] One task\n\n123. An ordered item\n');
   });
   const task = page.locator('.ProseMirror .list-item').filter({ hasText: 'One task' });
-  const number = page.locator('.ProseMirror .list-item .label').filter({ hasText: /^123\.$/ });
+  const orderedItem = page
+    .locator('.ProseMirror .list-item')
+    .filter({ hasText: 'An ordered item' });
   const paragraph = task.locator('p');
   const checkbox = task.getByRole('checkbox');
   await expect(checkbox).toBeVisible();
@@ -90,14 +224,11 @@ test('task and ordered list markers stay aligned as the editor font scales', asy
     });
     const box = (await checkbox.boundingBox())!;
     expect(Math.abs(box.y + box.height / 2 - firstLineCenter)).toBeLessThan(1);
-    await expect(number).toBeVisible();
-    expect(
-      await number.evaluate((element) => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        return range.getClientRects().length;
-      }),
-    ).toBe(1);
+    const marker = await orderedItem.evaluate((element) => {
+      const { content, whiteSpace } = getComputedStyle(element, '::before');
+      return { content, whiteSpace };
+    });
+    expect(marker).toEqual({ content: '"123."', whiteSpace: 'nowrap' });
   }
 });
 

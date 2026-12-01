@@ -20,8 +20,12 @@ export const mivarkListItemView = $view(listItemSchema.node, () => (initial, vie
   item.append(marker, children);
   dom.appendChild(item);
   const render = () => {
+    dom.dataset.spread = String(node.attrs.spread);
+    const orderedLabel = node.attrs.listType === 'ordered' ? String(node.attrs.label) : '';
+    item.style.setProperty('--list-marker-chars', String(orderedLabel.length));
     marker.replaceChildren();
     if (typeof node.attrs.checked === 'boolean') {
+      delete item.dataset.label;
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = node.attrs.checked;
@@ -34,10 +38,7 @@ export const mivarkListItemView = $view(listItemSchema.node, () => (initial, vie
       });
       marker.appendChild(input);
     } else {
-      const label = document.createElement('span');
-      label.className = 'label';
-      label.textContent = node.attrs.listType === 'ordered' ? String(node.attrs.label) : '•';
-      marker.appendChild(label);
+      item.dataset.label = orderedLabel || '•';
     }
   };
   render();
@@ -52,7 +53,10 @@ export const mivarkListItemView = $view(listItemSchema.node, () => (initial, vie
       return true;
     },
     stopEvent: (event) => marker.contains(event.target as Node),
-    ignoreMutation: (mutation) => mutation.type !== 'selection' && marker.contains(mutation.target),
+    ignoreMutation: (mutation) =>
+      mutation.type !== 'selection' &&
+      (marker.contains(mutation.target) ||
+        (mutation.type === 'attributes' && mutation.target === item)),
     selectNode: () => item.classList.add('ProseMirror-selectednode'),
     deselectNode: () => item.classList.remove('ProseMirror-selectednode'),
   };
