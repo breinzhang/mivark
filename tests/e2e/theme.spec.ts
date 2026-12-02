@@ -18,6 +18,7 @@ const diagramMarkdown = [
 ].join('\n');
 
 async function openDocument(page: Page, path: string) {
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(
     (path) =>
       (

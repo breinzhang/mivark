@@ -57,6 +57,7 @@ test.describe('workspace explorer', () => {
     page,
   }) => {
     await page.goto('/');
+    await page.waitForFunction(() => '__mivark' in window);
     await page.evaluate(() => {
       void (
         window as unknown as {
@@ -158,6 +159,7 @@ test.describe('workspace explorer', () => {
 
   test('toggle the explorer, save all dirty tabs, and close the folder', async ({ page }) => {
     await page.goto('/');
+    await page.waitForFunction(() => '__mivark' in window);
     await page.evaluate(() => {
       void (
         window as unknown as {
@@ -223,6 +225,7 @@ test('only reorders tabs within their own pinned group', async ({ page }) => {
     ),
   });
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(
     (paths) => {
       void (

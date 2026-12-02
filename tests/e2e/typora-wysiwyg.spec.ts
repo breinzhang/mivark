@@ -342,6 +342,7 @@ test('WYSIWYG matches the reader typography and remains editable', async ({ page
     '',
   ].join('\n');
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate((text) => {
     const { openText, setPref } = (
       window as unknown as {
@@ -399,6 +400,7 @@ test('dragging along the left gutter selects all WYSIWYG list items', async ({ p
   const markdown =
     'Before\n\n- Alpha\n- Beta\n- Gamma\n\n1. One\n2. Two\n3. Three\n\n- [ ] First\n- [x] Second\n- [ ] Third\n\nAfter\n';
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate((text) => {
     const { openText } = (
       window as unknown as {
@@ -708,6 +710,7 @@ test('slash menu appears, filters, and /code inserts a code block', async ({ pag
 
 test('slash triggers after CJK text and keeps the preceding text', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openText: (n: string, t: string) => string } }
@@ -937,6 +940,7 @@ test('two identical mermaid blocks both render; switching one to javascript keep
   page,
 }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(
     ({ text }) => {
       void (
@@ -991,6 +995,7 @@ test('mermaid diagram, LaTeX block formula and plain code each keep their previe
   page,
 }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(
     ({ text }) => {
       void (
@@ -1305,7 +1310,21 @@ test('link hover tooltip matches selection toolbar styling and supports edit and
 
   await link.hover();
   await expect(preview).toBeVisible();
-  await removeButton.click();
+  await editButton.press('Enter');
+  await expect(input).toBeVisible();
+  await input.fill('https://mivark.example.net');
+  await page
+    .locator('.milkdown-link-edit')
+    .getByRole('button', { name: '确认链接' })
+    .press('Enter');
+  await expect.poll(() => docState(page)).toContain('https://mivark.example.net');
+
+  await link.hover();
+  await expect(preview).toBeVisible();
+  await removeButton.focus();
+  await page.keyboard.down('Space');
+  await expect(link).toBeVisible();
+  await page.keyboard.up('Space');
   await expect(editor.locator('a')).toHaveCount(0);
 });
 
@@ -1345,6 +1364,8 @@ test('empty lines entered in WYSIWYG render blank in Reader while keeping inline
     '<br />',
     '```',
     '',
+    'Last paragraph.',
+    '',
   ].join('\n');
   await page.goto('/');
   await page.waitForFunction(() => '__mivark' in window);
@@ -1354,17 +1375,30 @@ test('empty lines entered in WYSIWYG render blank in Reader while keeping inline
     ).__mivark.openText('empty-lines.md', text);
   }, doc);
   const editor = page.locator('.ProseMirror');
+  const placeCaretAtEnd = (text: string) =>
+    editor.getByText(text, { exact: true }).evaluate((paragraph) => {
+      paragraph.closest<HTMLElement>('.ProseMirror')!.focus();
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      range.collapse(false);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
   await expect(editor).toBeVisible({ timeout: 15000 });
   await page.waitForTimeout(800);
 
-  await editor.getByText('First paragraph.', { exact: true }).click();
-  await page.keyboard.press('End');
+  await placeCaretAtEnd('First paragraph.');
+  await page.keyboard.press('Enter');
+  await placeCaretAtEnd('Last paragraph.');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.insertText('Hard break.');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
-  await page.getByText('Second paragraph.', { exact: true }).click();
-  await page.keyboard.press('End');
-  await page.keyboard.press('Enter');
-  await expect.poll(() => docState(page)).toContain('<br />');
+  await page.getByTestId('mode-source').click();
+  const canonical = await docState(page);
+  expect(canonical).toMatch(/Last paragraph\.(?: {2}|\\)\nHard break\.\n\n<br \/>\n$/);
 
   await page.getByTestId('mode-read').click();
   const reader = page.locator('.reader');
@@ -1376,10 +1410,24 @@ test('empty lines entered in WYSIWYG render blank in Reader while keeping inline
   const paragraphTexts = await reader.locator('p').allTextContents();
   expect(paragraphTexts.filter((t) => t.trim() === '<br />')).toEqual([]);
 
-  // Round-trip switching back to WYSIWYG and Reader preserves empty lines.
-  await page.getByTestId('mode-wysiwyg').click();
+  await expect(reader.getByText(/Last paragraph/).locator('br')).toHaveCount(1);
+  await expect(reader.locator('p').last()).toHaveClass('mivark-empty-paragraph');
+
+  // Reopen from Markdown to exercise a fresh parse, then edit an existing paragraph.
+  await page.evaluate((text) => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('reopened-empty-lines.md', text);
+  }, canonical);
+  await expect(editor).toBeVisible();
+  expect(await docState(page)).toBe(canonical);
+  await placeCaretAtEnd('First paragraph.');
+  await page.keyboard.insertText(' More.');
+  await expect.poll(() => docState(page)).toContain('First paragraph. More.');
+  expect(await docState(page)).toMatch(/\n\n<br \/>\n$/);
   await page.getByTestId('mode-read').click();
-  await expect(reader.locator('.mivark-empty-paragraph').first()).toBeVisible();
+  await expect(reader.locator('.mivark-empty-paragraph')).toHaveCount(2);
+  await expect(reader.locator('p').last()).toHaveClass('mivark-empty-paragraph');
 });
 
 test('strikethrough uses muted foreground and decoration color across themes', async ({ page }) => {

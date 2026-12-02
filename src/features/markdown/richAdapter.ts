@@ -7,6 +7,8 @@ import { richText as t } from './richLocale';
 import { Crepe } from '@milkdown/crepe';
 import {
   commandsCtx,
+  editorCtx,
+  EditorStatus,
   editorViewCtx,
   prosePluginsCtx,
   remarkStringifyOptionsCtx,
@@ -25,6 +27,7 @@ import { embedImage } from './embeddedImage';
 import { listener } from '@milkdown/kit/plugin/listener';
 import { mivarkHeadingIds, mivarkHeadingView } from './headingView';
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
+import { $remark } from '@milkdown/kit/utils';
 import { installRichSearch, richSearchPlugin } from './richSearch';
 import type { RichEditGuardResult } from '../../shared/types';
 import { richCodeHighlighting } from '../../shared/cmTheme';
@@ -123,14 +126,16 @@ function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
       const observer = new MutationObserver(decorate);
       observer.observe(host, { childList: true, subtree: true });
 
-      const onKeyDown = (event: KeyboardEvent) => {
+      const onButtonKey = (event: KeyboardEvent) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
         const target = event.target instanceof HTMLElement ? event.target : null;
         const btn = target?.closest<HTMLElement>('.link-preview > .button, .link-edit > .button');
         if (!btn) return;
         event.preventDefault();
         event.stopPropagation();
-        btn.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+        if (event.type !== (event.key === 'Enter' ? 'keydown' : 'keyup')) return;
+        // Crepe's icon controls activate on pointerdown.
+        btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
       };
 
       const onClick = (event: MouseEvent) => {
@@ -144,19 +149,32 @@ function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
         }
       };
 
-      host.addEventListener('keydown', onKeyDown);
+      host.addEventListener('keydown', onButtonKey);
+      host.addEventListener('keyup', onButtonKey);
       host.addEventListener('click', onClick);
       return {
         destroy() {
           offLocale();
           observer.disconnect();
-          host.removeEventListener('keydown', onKeyDown);
+          host.removeEventListener('keydown', onButtonKey);
+          host.removeEventListener('keyup', onButtonKey);
           host.removeEventListener('click', onClick);
         },
       };
     },
   });
 }
+
+const trailingTypingArea = $remark('mivark-trailing-typing-area', (ctx) => () => (tree) => {
+  // Limit the extra typing area to document loading. Paste parses fragments.
+  if (ctx.get(editorCtx).status !== EditorStatus.OnCreate) return;
+  // CommonMark folds a standalone <br /> into an empty paragraph before this
+  // plugin runs. Give the serializer a typing area to trim after that paragraph.
+  const last = tree.children.at(-1);
+  if (last?.type === 'paragraph' && last.children.length === 0) {
+    tree.children.push({ type: 'paragraph', children: [] });
+  }
+});
 
 interface RichMountOptions {
   resolveImage?: ImageResolver;
@@ -378,6 +396,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // The provider popup lives inside `host` (never view.dom — ProseMirror
     // reconciles its own children strictly).
     crepe.editor.use(mivarkUnderline);
+    crepe.editor.use([trailingTypingArea.plugin, trailingTypingArea.options]);
     crepe.editor.use(mivarkSlashMenu);
     // Must be used AFTER the Crepe constructor registered its features:
     // milkdown resolves node views last-entry-wins, so this replaces crepe's

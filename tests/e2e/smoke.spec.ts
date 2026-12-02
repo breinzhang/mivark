@@ -52,6 +52,7 @@ test('shell boots to empty state', async ({ page }) => {
 
 test('markdown opens, three modes switch, reader renders', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -73,6 +74,7 @@ test('markdown opens, three modes switch, reader renders', async ({ page }) => {
 
 test('source edit → save clears dirty (T-002 shape)', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -96,6 +98,7 @@ test('source edit → save clears dirty (T-002 shape)', async ({ page }) => {
 
 test('save conflict compares both versions and saves the draft as a copy', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -133,6 +136,7 @@ test('Save As shows the selected target and requires fresh consent after it chan
   const target = '/tmp/saved/readme.md';
   await page.addInitScript(() => localStorage.setItem('mivark.locale', 'en'));
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (paths: string[]) => void } }
@@ -183,6 +187,7 @@ test('Save As shows the selected target and requires fresh consent after it chan
 
 test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -202,6 +207,7 @@ test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
 
 test('raw HTML stays inert in WYSIWYG; script never executes (ADR-0002)', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -225,6 +231,7 @@ test('raw HTML stays inert in WYSIWYG; script never executes (ADR-0002)', async 
 
 test('doc that fails round-trip denied wysiwyg with banner (T-004 shape)', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -241,6 +248,7 @@ test('javascript: links never open; remote images never fetched (T-015/T-022/T-0
   page,
 }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -259,6 +267,7 @@ test('JSON can be edited, replaced, previewed before saving, and saved with inva
   page,
 }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -301,6 +310,7 @@ test('JSON form pages a 100k-record branch and expands nested values in place', 
   page,
 }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
@@ -344,6 +354,7 @@ test('JSON form pages a 100k-record branch and expands nested values in place', 
 
 test('JSON over 8 MiB explains the visual limit and keeps raw mode available', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   // This file exceeds the visual limit but still fits the editable raw view.
   await page.evaluate(() => {
     const big =
@@ -368,6 +379,7 @@ test('JSON over 8 MiB explains the visual limit and keeps raw mode available', a
 
 test('invalid json shows error and keeps raw (T-011 shape)', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
     void (
       window as unknown as { __mivark: { openPaths: (p: string[]) => void } }
