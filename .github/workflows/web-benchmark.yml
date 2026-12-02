@@ -1,0 +1,25 @@
+name: Web Benchmark
+
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: macos-latest
+    env:
+      MIVARK_PLAYWRIGHT_RUN_DIR: artifacts/playwright/${{ github.run_id }}-${{ github.run_attempt }}-benchmark
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run test:e2e:benchmark
+      - name: Upload benchmark results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-benchmark-${{ github.run_attempt }}
+          path: ${{ env.MIVARK_PLAYWRIGHT_RUN_DIR }}

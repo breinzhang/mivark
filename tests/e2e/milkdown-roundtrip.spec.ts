@@ -1,16 +1,14 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { installMockIpc } from './helpers/mock-ipc';
 
 /**
- * TODO 00-06 spike: markdown → Milkdown → markdown in a REAL Chromium.
+ * TODO 00-06 spike: markdown → Milkdown → markdown in a Playwright browser.
  * For each fixture we record:
  *   - whether the mounted round-trip check passed (ADR-0002: the round-trip
  *     is the verdict; there is no text pre-scan any more)
  *   - Milkdown's initial serialization for allowed docs
  *   - whether any markdown-sourced script executed (must always be false)
- * Results are written to artifacts/spikes/milkdown-roundtrip.json.
+ * Results are attached to the Playwright report.
  */
 
 const FIXTURES: Array<{ name: string; text: string }> = [
@@ -49,7 +47,7 @@ const FIXTURES: Array<{ name: string; text: string }> = [
   { name: 'empty', text: '' },
 ];
 
-test('milkdown round-trip spike over fixtures', async ({ page }) => {
+test('milkdown round-trip spike over fixtures', async ({ page }, testInfo) => {
   await installMockIpc(page, { files: {} });
   await page.goto('/');
 
@@ -131,6 +129,11 @@ test('milkdown round-trip spike over fixtures', async ({ page }) => {
     });
   }
 
+  await testInfo.attach('milkdown-roundtrip.json', {
+    body: JSON.stringify(results, null, 2),
+    contentType: 'application/json',
+  });
+
   // basic GFM must survive cleanly
   const basic = results.find((r) => r.fixture === 'basic');
   expect(basic?.guardAllowed).toBe(true);
@@ -167,8 +170,4 @@ test('milkdown round-trip spike over fixtures', async ({ page }) => {
   const fmSerialized = String(fm?.serialized ?? '');
   expect(fmSerialized.startsWith('---\ntitle: "T"\ncount: 3\n---\n')).toBe(true);
   expect(fmSerialized).toContain('# Body here');
-
-  const outPath = join(process.cwd(), 'artifacts', 'spikes', 'milkdown-roundtrip.json');
-  mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, JSON.stringify(results, null, 2));
 });

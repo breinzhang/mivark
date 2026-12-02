@@ -16,7 +16,9 @@
     "test:unit": "vitest run --project unit",
     "test:unit:watch": "vitest --project unit",
     "test:integration": "vitest run --project integration",
-    "test:e2e:web": "playwright test",
+    "test:e2e:web": "playwright test --project=chromium",
+    "test:e2e:webkit": "playwright test --project=webkit",
+    "test:e2e:benchmark": "playwright test --config=playwright.benchmark.config.ts",
     "fixtures:generate": "node scripts/generate-fixtures.mjs",
     "test:launcher": "node --test tests/launcher/*.test.mjs",
     "release:version": "node scripts/release-version.mjs"

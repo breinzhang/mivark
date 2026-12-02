@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { installMockIpc } from './helpers/mock-ipc';
 import type { AppStore } from '../../src/documents/store';
@@ -179,9 +177,7 @@ test('dense 900 KB Markdown defaults to Reader and preserves source edits', asyn
     const { metrics } = await cdp.send('Performance.getMetrics');
     return Math.round((metrics.find((m) => m.name === 'JSHeapUsedSize')?.value ?? 0) / 1024 / 1024);
   };
-  const profileDir = process.env.MIVARK_PROFILE_DIR;
-  const cpuProfile = !!profileDir && process.env.MIVARK_CPU_PROFILE === '1';
-  if (profileDir) mkdirSync(profileDir, { recursive: true });
+  const cpuProfile = process.env.MIVARK_CPU_PROFILE === '1';
   if (cpuProfile) {
     await cdp.send('Profiler.enable');
     await cdp.send('Profiler.start');
@@ -199,9 +195,12 @@ test('dense 900 KB Markdown defaults to Reader and preserves source edits', asyn
   await expect(page.locator('.milkdown-code-block')).toHaveCount(0);
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
   const openMs = Date.now() - start;
-  if (cpuProfile && profileDir) {
+  if (cpuProfile) {
     const { profile } = await cdp.send('Profiler.stop');
-    writeFileSync(join(profileDir, 'large-markdown.cpuprofile'), JSON.stringify(profile));
+    await testInfo.attach('large-markdown.cpuprofile', {
+      body: JSON.stringify(profile),
+      contentType: 'application/json',
+    });
   }
   const mountedMiB = await heap();
   await page.locator('.cm-content').click();
@@ -220,11 +219,6 @@ test('dense 900 KB Markdown defaults to Reader and preserves source edits', asyn
     closedMiB,
     openMs,
   };
-  if (profileDir)
-    writeFileSync(
-      join(profileDir, `large-markdown-memory-${testInfo.repeatEachIndex}.json`),
-      JSON.stringify(measurements, null, 2),
-    );
   await testInfo.attach('large-markdown-memory.json', {
     body: JSON.stringify(measurements, null, 2),
     contentType: 'application/json',

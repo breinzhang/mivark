@@ -2,10 +2,17 @@
   "compilerOptions": {
     "composite": true,
     "skipLibCheck": true,
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "allowSyntheticDefaultImports": true
   },
-  "include": ["vite.config.ts", "vitest.config.ts", "playwright.config.ts", "eslint.config.js"],
+  "include": [
+    "vite.config.ts",
+    "vitest.config.ts",
+    "playwright.config.ts",
+    "playwright.benchmark.config.ts",
+    "eslint.config.js"
+  ],
   "allowJs": true
 }

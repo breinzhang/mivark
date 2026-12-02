@@ -137,13 +137,25 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ### Web 端到端测试（Playwright）
 
-首次运行前先生成测试样例并安装 Chromium：
+在新检出的工作区使用 Node 22 安装依赖、生成测试样例，并运行 Chromium 功能回归。
 
 ```sh
+npm ci
 npm run fixtures:generate
 npx playwright install chromium
 npm run test:e2e:web
 ```
+
+CI 在 macOS 和 Windows 上运行 Chromium。macOS 还运行 WebKit 重点套件，覆盖编辑器、主题、文件树、文档操作和 PDF。
+
+```sh
+npx playwright install webkit
+npm run test:e2e:webkit
+```
+
+每次运行都在 `artifacts/playwright/` 下创建独立目录。用 `npx playwright show-report artifacts/playwright/<run>/html` 打开 HTML 报告，可查看失败用例、trace、截图和探针附件。`results.json` 记录项目、操作系统和 Node 版本。排查 CI 时，下载对应的 `web-e2e-*` 产物。设置 `MIVARK_CPU_PROFILE=1` 可以让 Chromium 大文档用例附上 CPU profile。
+
+开发环境性能基准可在本地执行 `npm run test:e2e:benchmark`，或在 GitHub Actions 手动启动 **Web Benchmark**。基准与功能门禁独立运行，将 JSON 和 Markdown 测量结果附在自己的报告中。
 
 ## 技术栈
 

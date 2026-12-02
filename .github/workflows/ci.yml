@@ -30,6 +30,39 @@ jobs:
       - run: npm run test:launcher
       - run: npm run build
 
+  web-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            browsers: chromium webkit
+            projects: --project=chromium --project=webkit
+          - os: windows-latest
+            browsers: chromium
+            projects: --project=chromium
+    runs-on: ${{ matrix.os }}
+    env:
+      MIVARK_PLAYWRIGHT_RUN_DIR: artifacts/playwright/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run fixtures:generate
+      - name: Install Playwright browsers
+        run: npx playwright install ${{ matrix.browsers }}
+      - name: Run browser regression tests
+        run: npx playwright test ${{ matrix.projects }}
+      - name: Upload Playwright results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ env.MIVARK_PLAYWRIGHT_RUN_DIR }}
+
   rust:
     strategy:
       fail-fast: false

@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { installMockIpc } from './helpers/mock-ipc';
 
@@ -19,13 +17,13 @@ const percentiles = (arr: number[]) => {
 
 test.setTimeout(240000);
 
-test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
+test('benchmark: dev-shell open/parse/expand timings', async ({ page }, testInfo) => {
   const md100k = (
     '# Bench\n\n' + 'Paragraph **bold** text [link](https://example.com) `code`.\n\n'
   ).repeat(1800);
   // ~950 KiB (source-mode scenario) and ~300 KiB (WYSIWYG scenario: the full
   // guard round-trip on ~900 KiB takes tens of seconds in dev — recorded as a
-  // known large-document cost, see artifacts/benchmarks report).
+  // known large-document cost, see Playwright report).
   const md1m =
     '# Bench\n\n' +
     'Paragraph **bold** text [link](https://example.com) `code`.\n\n- list item\n- another\n\n'.repeat(
@@ -116,21 +114,18 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
     json8MiBVisualFirstPage: percentiles(jsonVisual),
   };
 
-  // sanity bounds: nothing pathological in the dev shell
-  expect(results.open100KiBSource.p95).toBeLessThan(10000);
-  expect(results.json8MiBVisualFirstPage.p95).toBeLessThan(20000);
-
-  const outDir = join(process.cwd(), 'artifacts', 'benchmarks');
-  mkdirSync(outDir, { recursive: true });
   const payload = {
     measuredAt: new Date().toISOString(),
     note: 'headless Chromium + vite dev server; NOT release WKWebView/WebView2; official budget verdict = NOT_RUN',
     results,
   };
-  writeFileSync(join(outDir, '0.1.0.json'), JSON.stringify(payload, null, 2));
+  await testInfo.attach('dev-shell-benchmark.json', {
+    body: JSON.stringify(payload, null, 2),
+    contentType: 'application/json',
+  });
 
   const md = [
-    '# Mivark 性能基准 — 0.1.0(dev-shell 测量)',
+    '# Mivark 性能基准 — dev-shell 测量',
     '',
     `- 时间:${payload.measuredAt}`,
     `- **方法与边界(必读)**:${payload.note}`,
@@ -152,5 +147,12 @@ test('benchmark: dev-shell open/parse/expand timings', async ({ page }) => {
     '- json8MiBRaw / json8MiBTreeFirstPage:8MiB JSON 原文可滚动 / Worker 解析 + 根页 + 100k 数组首屏展开。',
     '',
   );
-  writeFileSync(join(outDir, '0.1.0.md'), md.join('\n'));
+  await testInfo.attach('dev-shell-benchmark.md', {
+    body: md.join('\n'),
+    contentType: 'text/markdown',
+  });
+
+  // sanity bounds: nothing pathological in the dev shell
+  expect(results.open100KiBSource.p95).toBeLessThan(10000);
+  expect(results.json8MiBVisualFirstPage.p95).toBeLessThan(20000);
 });

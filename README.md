@@ -137,13 +137,25 @@ From a logged-in desktop session, run `node tests/native/draft-recovery.mjs` aft
 
 ### Web End-to-End Tests (Playwright)
 
-Before the first run, generate test fixtures and install Chromium:
+In a fresh checkout, use Node 22 to install dependencies, generate fixtures, and run the Chromium regression suite.
 
 ```sh
+npm ci
 npm run fixtures:generate
 npx playwright install chromium
 npm run test:e2e:web
 ```
+
+CI runs Chromium on macOS and Windows. The macOS job also runs the focused WebKit suite for the editor, theme, file tree, document workflows, and PDF.
+
+```sh
+npx playwright install webkit
+npm run test:e2e:webkit
+```
+
+Each invocation writes to its own directory under `artifacts/playwright/`. Open the HTML report with `npx playwright show-report artifacts/playwright/<run>/html` to find failed tests, traces, screenshots, and probe attachments. `results.json` includes the project, OS, and Node version. Download the matching `web-e2e-*` artifact to inspect a CI run. Set `MIVARK_CPU_PROFILE=1` to include a CPU profile in the Chromium large-Markdown test.
+
+Run the development-shell benchmark with `npm run test:e2e:benchmark` or manually dispatch **Web Benchmark** in GitHub Actions. The benchmark attaches JSON and Markdown measurements to its own report and runs separately from the functional checks.
 
 ## Tech Stack
 
