@@ -1,0 +1,142 @@
+{"elapsedMs":543.26387499999998,"iteration":1,"modeMs":336.93275,"openToToolbarMs":206.331209,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:32:54Z"}
+{"elapsedMs":759.72595899999999,"iteration":1,"modeMs":548.27204099999994,"openToToolbarMs":211.45408399999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:32:55Z"}
+{"elapsedMs":93.669416999999996,"iteration":1,"modeMs":13.515959000000001,"openToToolbarMs":80.153542000000002,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:32:55Z"}
+{"elapsedMs":1868.3524170000001,"iteration":1,"modeMs":1794.0135,"openToToolbarMs":74.338959000000003,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:32:57Z"}
+{"elapsedMs":84.628709000000001,"iteration":1,"modeMs":6.6168750000000003,"openToToolbarMs":78.011624999999995,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:32:57Z"}
+{"elapsedMs":109.4075,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":1,"openToToolbarMs":98.40625,"rejectionMs":3.9442919999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":6.2945419999999999,"timestamp":"2026-12-02T18:32:57Z"}
+{"elapsedMs":174.504875,"iteration":2,"modeMs":15.418416000000001,"openToToolbarMs":159.0865,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:32:57Z"}
+{"elapsedMs":324.35195800000002,"iteration":2,"modeMs":158.318792,"openToToolbarMs":166.03312500000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:32:57Z"}
+{"elapsedMs":79.928083000000001,"iteration":2,"modeMs":6.5801249999999998,"openToToolbarMs":73.347875000000002,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:32:57Z"}
+{"elapsedMs":1892.1127919999999,"iteration":2,"modeMs":1819.338958,"openToToolbarMs":72.774124999999998,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:32:59Z"}
+{"elapsedMs":103.85829099999999,"iteration":2,"modeMs":6.727792,"openToToolbarMs":97.131040999999996,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:32:59Z"}
+{"elapsedMs":109.434,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":2,"openToToolbarMs":100.131291,"rejectionMs":2.8162910000000001,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.8303339999999997,"timestamp":"2026-12-02T18:33:00Z"}
+{"elapsedMs":172.49641600000001,"iteration":3,"modeMs":8.7577909999999992,"openToToolbarMs":163.73808299999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:00Z"}
+{"elapsedMs":336.18991699999998,"iteration":3,"modeMs":165.45925,"openToToolbarMs":170.730625,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:00Z"}
+{"elapsedMs":86.818040999999994,"iteration":3,"modeMs":12.769916,"openToToolbarMs":74.048374999999993,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:00Z"}
+{"elapsedMs":1776.2682909999999,"iteration":3,"modeMs":1703.3646250000002,"openToToolbarMs":72.903999999999996,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:02Z"}
+{"elapsedMs":78.785542000000007,"iteration":3,"modeMs":6.0728330000000001,"openToToolbarMs":72.712666999999996,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:02Z"}
+{"elapsedMs":103.53595799999999,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":3,"openToToolbarMs":94.448166000000001,"rejectionMs":2.7372079999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.694375,"timestamp":"2026-12-02T18:33:02Z"}
+{"elapsedMs":174.190584,"iteration":4,"modeMs":8.3791250000000002,"openToToolbarMs":165.81133399999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:02Z"}
+{"elapsedMs":372.23887500000001,"iteration":4,"modeMs":168.489667,"openToToolbarMs":203.74995799999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:03Z"}
+{"elapsedMs":133.29220799999999,"iteration":4,"modeMs":12.539208,"openToToolbarMs":120.753291,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:03Z"}
+{"elapsedMs":1856.723958,"iteration":4,"modeMs":1713.5170000000001,"openToToolbarMs":143.20712499999999,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:05Z"}
+{"elapsedMs":79.427166,"iteration":4,"modeMs":6.2817499999999997,"openToToolbarMs":73.145375000000001,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:05Z"}
+{"elapsedMs":103.795917,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":4,"openToToolbarMs":94.527500000000003,"rejectionMs":2.7833749999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.8407499999999999,"timestamp":"2026-12-02T18:33:05Z"}
+{"elapsedMs":169.6405,"iteration":5,"modeMs":15.426916,"openToToolbarMs":154.21370899999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:05Z"}
+{"elapsedMs":326.447541,"iteration":5,"modeMs":157.70208299999999,"openToToolbarMs":168.745541,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:06Z"}
+{"elapsedMs":83.731499999999997,"iteration":5,"modeMs":6.6917080000000002,"openToToolbarMs":77.039709000000002,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:06Z"}
+{"elapsedMs":1843.8582919999999,"iteration":5,"modeMs":1770.918625,"openToToolbarMs":72.939707999999996,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:07Z"}
+{"elapsedMs":103.82858299999999,"iteration":5,"modeMs":5.9413340000000003,"openToToolbarMs":97.887666999999993,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:08Z"}
+{"elapsedMs":89.592917,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":5,"openToToolbarMs":72.411541999999997,"rejectionMs":3.391,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":12.683541,"timestamp":"2026-12-02T18:33:08Z"}
+{"elapsedMs":202.32149999999999,"iteration":6,"modeMs":13.860917000000001,"openToToolbarMs":188.4615,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:08Z"}
+{"elapsedMs":345.04683299999999,"iteration":6,"modeMs":169.87341699999999,"openToToolbarMs":175.173541,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:08Z"}
+{"elapsedMs":84.099709000000004,"iteration":6,"modeMs":12.402416000000001,"openToToolbarMs":71.697333999999998,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:08Z"}
+{"elapsedMs":1866.92175,"iteration":6,"modeMs":1794.503792,"openToToolbarMs":72.417708000000005,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:10Z"}
+{"elapsedMs":80.176417000000001,"iteration":6,"modeMs":6.4062089999999996,"openToToolbarMs":73.769958000000003,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:10Z"}
+{"elapsedMs":110.344041,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":6,"openToToolbarMs":100.153166,"rejectionMs":3.1736249999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":6.1466669999999999,"timestamp":"2026-12-02T18:33:11Z"}
+{"elapsedMs":307.40449999999998,"iteration":7,"modeMs":19.651792,"openToToolbarMs":287.75345900000002,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:11Z"}
+{"elapsedMs":362.89533299999999,"iteration":7,"modeMs":163.90908300000001,"openToToolbarMs":198.98691700000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:11Z"}
+{"elapsedMs":105.055834,"iteration":7,"modeMs":6.2744580000000001,"openToToolbarMs":98.781666999999999,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:11Z"}
+{"elapsedMs":1823.0316250000001,"iteration":7,"modeMs":1721.6751669999999,"openToToolbarMs":101.3565,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:13Z"}
+{"elapsedMs":156.6275,"iteration":7,"modeMs":12.4085,"openToToolbarMs":144.218875,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:13Z"}
+{"elapsedMs":91.325708000000006,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":7,"openToToolbarMs":75.400874999999999,"rejectionMs":2.7146249999999998,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":12.2645,"timestamp":"2026-12-02T18:33:13Z"}
+{"elapsedMs":176.73541599999999,"iteration":8,"modeMs":13.718334,"openToToolbarMs":163.01683299999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:14Z"}
+{"elapsedMs":486.082292,"iteration":8,"modeMs":172.02862500000001,"openToToolbarMs":314.05433399999998,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:14Z"}
+{"elapsedMs":85.269709000000006,"iteration":8,"modeMs":11.966917,"openToToolbarMs":73.302875,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:14Z"}
+{"elapsedMs":1856.254375,"iteration":8,"modeMs":1783.2199580000001,"openToToolbarMs":73.034499999999994,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:16Z"}
+{"elapsedMs":81.335250000000002,"iteration":8,"modeMs":6.5005420000000003,"openToToolbarMs":74.83475,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:16Z"}
+{"elapsedMs":84.746291999999997,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":8,"openToToolbarMs":73.897333000000003,"rejectionMs":3.2309160000000001,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":6.3396249999999998,"timestamp":"2026-12-02T18:33:16Z"}
+{"elapsedMs":185.906667,"iteration":9,"modeMs":14.129458,"openToToolbarMs":171.77741700000001,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:17Z"}
+{"elapsedMs":344.79341699999998,"iteration":9,"modeMs":174.55758299999999,"openToToolbarMs":170.23595800000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:17Z"}
+{"elapsedMs":78.761291999999997,"iteration":9,"modeMs":6.2154590000000001,"openToToolbarMs":72.545541999999998,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:17Z"}
+{"elapsedMs":1808.063375,"iteration":9,"modeMs":1734.918167,"openToToolbarMs":73.145208999999994,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:19Z"}
+{"elapsedMs":83.317542000000003,"iteration":9,"modeMs":11.95275,"openToToolbarMs":71.364874999999998,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:19Z"}
+{"elapsedMs":81.100708999999995,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":9,"openToToolbarMs":71.903834000000003,"rejectionMs":2.363334,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.6555419999999996,"timestamp":"2026-12-02T18:33:19Z"}
+{"elapsedMs":171.56025,"iteration":10,"modeMs":13.874333,"openToToolbarMs":157.68604199999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:19Z"}
+{"elapsedMs":345.92866700000002,"iteration":10,"modeMs":168.21475000000001,"openToToolbarMs":177.71383299999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:20Z"}
+{"elapsedMs":80.221000000000004,"iteration":10,"modeMs":6.3440000000000003,"openToToolbarMs":73.877250000000004,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:20Z"}
+{"elapsedMs":1877.9679169999999,"iteration":10,"modeMs":1804.8401249999999,"openToToolbarMs":73.128084000000001,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:22Z"}
+{"elapsedMs":86.871333000000007,"iteration":10,"modeMs":12.621083,"openToToolbarMs":74.250167000000005,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:22Z"}
+{"elapsedMs":87.699916000000002,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":10,"openToToolbarMs":72.162750000000003,"rejectionMs":3.0689579999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":11.371708,"timestamp":"2026-12-02T18:33:22Z"}
+{"elapsedMs":176.654708,"iteration":11,"modeMs":8.3283330000000007,"openToToolbarMs":168.326458,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:22Z"}
+{"elapsedMs":352.56462499999998,"iteration":11,"modeMs":173.86362500000001,"openToToolbarMs":178.70083299999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:22Z"}
+{"elapsedMs":78.467833999999996,"iteration":11,"modeMs":6.0353750000000002,"openToToolbarMs":72.432124999999999,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:22Z"}
+{"elapsedMs":1961.396209,"iteration":11,"modeMs":1889.1119159999998,"openToToolbarMs":72.284209000000004,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:24Z"}
+{"elapsedMs":80.378041999999994,"iteration":11,"modeMs":6.0711250000000003,"openToToolbarMs":74.306667000000004,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:25Z"}
+{"elapsedMs":85.352625000000003,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":11,"openToToolbarMs":76.423917000000003,"rejectionMs":2.53525,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.7682079999999996,"timestamp":"2026-12-02T18:33:25Z"}
+{"elapsedMs":201.632667,"iteration":12,"modeMs":13.6065,"openToToolbarMs":188.02699999999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:25Z"}
+{"elapsedMs":489.551334,"iteration":12,"modeMs":174.46225000000001,"openToToolbarMs":315.08995900000002,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:25Z"}
+{"elapsedMs":87.768583000000007,"iteration":12,"modeMs":6.4465830000000004,"openToToolbarMs":81.322000000000003,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:25Z"}
+{"elapsedMs":1913.523833,"iteration":12,"modeMs":1814.9672500000001,"openToToolbarMs":98.556541999999993,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:27Z"}
+{"elapsedMs":85.532041000000007,"iteration":12,"modeMs":6.3851250000000004,"openToToolbarMs":79.146833000000001,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:27Z"}
+{"elapsedMs":106.593209,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":12,"openToToolbarMs":97.233209000000002,"rejectionMs":2.9406249999999998,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.6960829999999998,"timestamp":"2026-12-02T18:33:28Z"}
+{"elapsedMs":174.328125,"iteration":13,"modeMs":7.9906249999999996,"openToToolbarMs":166.337875,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:28Z"}
+{"elapsedMs":349.56466699999999,"iteration":13,"modeMs":170.19316599999999,"openToToolbarMs":179.37129200000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:28Z"}
+{"elapsedMs":121.33220799999999,"iteration":13,"modeMs":15.139250000000001,"openToToolbarMs":106.193167,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:28Z"}
+{"elapsedMs":1803.4017920000001,"iteration":13,"modeMs":1710.315333,"openToToolbarMs":93.087041999999997,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:30Z"}
+{"elapsedMs":77.549791999999997,"iteration":13,"modeMs":5.7694999999999999,"openToToolbarMs":71.780084000000002,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:30Z"}
+{"elapsedMs":104.38724999999999,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":13,"openToToolbarMs":95.102582999999996,"rejectionMs":2.8271670000000002,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.7694169999999998,"timestamp":"2026-12-02T18:33:30Z"}
+{"elapsedMs":161.19020800000001,"iteration":14,"modeMs":8.1249579999999995,"openToToolbarMs":153.065291,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:31Z"}
+{"elapsedMs":335.33095900000001,"iteration":14,"modeMs":160.49937499999999,"openToToolbarMs":174.83141699999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:31Z"}
+{"elapsedMs":80.845416999999998,"iteration":14,"modeMs":6.2536250000000004,"openToToolbarMs":74.591542000000004,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:31Z"}
+{"elapsedMs":1890.427958,"iteration":14,"modeMs":1790.009292,"openToToolbarMs":100.419083,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:33Z"}
+{"elapsedMs":86.189959000000002,"iteration":14,"modeMs":12.282041,"openToToolbarMs":73.907875000000004,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:33Z"}
+{"elapsedMs":84.223459000000005,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":14,"openToToolbarMs":74.664249999999996,"rejectionMs":2.7426249999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":6.0886250000000004,"timestamp":"2026-12-02T18:33:33Z"}
+{"elapsedMs":181.196459,"iteration":15,"modeMs":13.883959000000001,"openToToolbarMs":167.31274999999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:33Z"}
+{"elapsedMs":331.87033300000002,"iteration":15,"modeMs":160.36166700000001,"openToToolbarMs":171.50874999999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:34Z"}
+{"elapsedMs":81.713166999999999,"iteration":15,"modeMs":5.8765419999999997,"openToToolbarMs":75.836457999999993,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:34Z"}
+{"elapsedMs":1934.982833,"iteration":15,"modeMs":1790.396125,"openToToolbarMs":144.58679100000001,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:36Z"}
+{"elapsedMs":80.557957999999999,"iteration":15,"modeMs":5.5894159999999999,"openToToolbarMs":74.968417000000002,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:36Z"}
+{"elapsedMs":89.314374999999998,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":15,"openToToolbarMs":73.220500000000001,"rejectionMs":3.3404590000000001,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":11.721417000000001,"timestamp":"2026-12-02T18:33:36Z"}
+{"elapsedMs":203.62679199999999,"iteration":16,"modeMs":14.036250000000001,"openToToolbarMs":189.59158400000001,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:36Z"}
+{"elapsedMs":340.50508400000001,"iteration":16,"modeMs":165.27195800000001,"openToToolbarMs":175.23333400000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:36Z"}
+{"elapsedMs":87.054083000000006,"iteration":16,"modeMs":6.1968329999999998,"openToToolbarMs":80.857208,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:37Z"}
+{"elapsedMs":1914.01125,"iteration":16,"modeMs":1815.812083,"openToToolbarMs":98.1995,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:38Z"}
+{"elapsedMs":84.205791000000005,"iteration":16,"modeMs":6.4058339999999996,"openToToolbarMs":77.799958000000004,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:39Z"}
+{"elapsedMs":106.875208,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":16,"openToToolbarMs":97.644041000000001,"rejectionMs":2.933792,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.6182920000000003,"timestamp":"2026-12-02T18:33:39Z"}
+{"elapsedMs":309.35137500000002,"iteration":17,"modeMs":19.643457999999999,"openToToolbarMs":289.708416,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:39Z"}
+{"elapsedMs":479.24312500000002,"iteration":17,"modeMs":169.024958,"openToToolbarMs":310.21891699999998,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:40Z"}
+{"elapsedMs":105.975458,"iteration":17,"modeMs":6.516375,"openToToolbarMs":99.459374999999994,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:40Z"}
+{"elapsedMs":1866.612709,"iteration":17,"modeMs":1793.646125,"openToToolbarMs":72.966374999999999,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:42Z"}
+{"elapsedMs":79.213166999999999,"iteration":17,"modeMs":5.5652920000000003,"openToToolbarMs":73.648042000000004,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:42Z"}
+{"elapsedMs":81.927790999999999,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":17,"openToToolbarMs":72.393291000000005,"rejectionMs":3.027917,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.7411659999999998,"timestamp":"2026-12-02T18:33:42Z"}
+{"elapsedMs":164.52620899999999,"iteration":18,"modeMs":13.536333000000001,"openToToolbarMs":150.989834,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:42Z"}
+{"elapsedMs":322.72004199999998,"iteration":18,"modeMs":160.566542,"openToToolbarMs":162.15350000000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:42Z"}
+{"elapsedMs":85.362791000000001,"iteration":18,"modeMs":11.477333,"openToToolbarMs":73.885499999999993,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:42Z"}
+{"elapsedMs":1883.1663330000001,"iteration":18,"modeMs":1810.028583,"openToToolbarMs":73.137708000000003,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:44Z"}
+{"elapsedMs":78.536874999999995,"iteration":18,"modeMs":6.212542,"openToToolbarMs":72.324207999999999,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:44Z"}
+{"elapsedMs":88.474041999999997,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":18,"openToToolbarMs":72.650959,"rejectionMs":3.0887500000000001,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":11.807833,"timestamp":"2026-12-02T18:33:44Z"}
+{"elapsedMs":172.40883299999999,"iteration":19,"modeMs":13.549875,"openToToolbarMs":158.85904099999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:45Z"}
+{"elapsedMs":333.755584,"iteration":19,"modeMs":161.53295800000001,"openToToolbarMs":172.22274999999999,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:45Z"}
+{"elapsedMs":80.340457999999998,"iteration":19,"modeMs":6.0432920000000001,"openToToolbarMs":74.296875,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:45Z"}
+{"elapsedMs":1865.851459,"iteration":19,"modeMs":1792.6323750000001,"openToToolbarMs":73.219583999999998,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:47Z"}
+{"elapsedMs":74.509957999999997,"iteration":19,"modeMs":5.5769580000000003,"openToToolbarMs":68.933499999999995,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:47Z"}
+{"elapsedMs":81.810792000000006,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":19,"openToToolbarMs":72.875833,"rejectionMs":2.865291,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.3022499999999999,"timestamp":"2026-12-02T18:33:47Z"}
+{"elapsedMs":170.539625,"iteration":20,"modeMs":13.492709,"openToToolbarMs":157.046583,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:47Z"}
+{"elapsedMs":332.26537500000001,"iteration":20,"modeMs":161.61150000000001,"openToToolbarMs":170.654,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:48Z"}
+{"elapsedMs":84.597583,"iteration":20,"modeMs":11.580083,"openToToolbarMs":73.017875000000004,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:48Z"}
+{"elapsedMs":1876.4164169999999,"iteration":20,"modeMs":1803.4407919999999,"openToToolbarMs":72.975583999999998,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:50Z"}
+{"elapsedMs":77.113917000000001,"iteration":20,"modeMs":6.2673329999999998,"openToToolbarMs":70.846417000000002,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:50Z"}
+{"elapsedMs":83.671125000000004,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":20,"openToToolbarMs":72.662291999999994,"rejectionMs":4.2258750000000003,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.9078330000000001,"timestamp":"2026-12-02T18:33:50Z"}
+{"elapsedMs":150.828,"iteration":21,"modeMs":8.1245419999999999,"openToToolbarMs":142.70320799999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:50Z"}
+{"elapsedMs":317.953125,"iteration":21,"modeMs":160.268708,"openToToolbarMs":157.68475000000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:50Z"}
+{"elapsedMs":79.760959,"iteration":21,"modeMs":5.8864590000000003,"openToToolbarMs":73.874416999999994,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:50Z"}
+{"elapsedMs":1899.8502920000001,"iteration":21,"modeMs":1803.251792,"openToToolbarMs":96.599041999999997,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:52Z"}
+{"elapsedMs":84.387957999999998,"iteration":21,"modeMs":6.3396670000000004,"openToToolbarMs":78.048582999999994,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:53Z"}
+{"elapsedMs":104.07991699999999,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":21,"openToToolbarMs":93.825917000000004,"rejectionMs":3.9528750000000001,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":5.4267919999999998,"timestamp":"2026-12-02T18:33:53Z"}
+{"elapsedMs":309.82749999999999,"iteration":22,"modeMs":19.694375000000001,"openToToolbarMs":290.13358299999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:53Z"}
+{"elapsedMs":485.80141600000002,"iteration":22,"modeMs":171.60745800000001,"openToToolbarMs":314.19450000000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:53Z"}
+{"elapsedMs":83.882541000000003,"iteration":22,"modeMs":6.004791,"openToToolbarMs":77.877583000000001,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:54Z"}
+{"elapsedMs":1910.6702500000001,"iteration":22,"modeMs":1813.153875,"openToToolbarMs":97.516791999999995,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:55Z"}
+{"elapsedMs":85.506459000000007,"iteration":22,"modeMs":11.981541999999999,"openToToolbarMs":73.525041999999999,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:56Z"}
+{"elapsedMs":87.588624999999993,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":22,"openToToolbarMs":71.854333999999994,"rejectionMs":3.2702499999999999,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":11.442167,"timestamp":"2026-12-02T18:33:56Z"}
+{"elapsedMs":171.87241700000001,"iteration":23,"modeMs":13.593584,"openToToolbarMs":158.27883299999999,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:56Z"}
+{"elapsedMs":329.19162499999999,"iteration":23,"modeMs":161.07091700000001,"openToToolbarMs":168.12087500000001,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:56Z"}
+{"elapsedMs":76.642291999999998,"iteration":23,"modeMs":6.0290840000000001,"openToToolbarMs":70.612875000000003,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:56Z"}
+{"elapsedMs":1878.95875,"iteration":23,"modeMs":1805.163292,"openToToolbarMs":73.795749999999998,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:33:58Z"}
+{"elapsedMs":104.56825000000001,"iteration":23,"modeMs":5.7156250000000002,"openToToolbarMs":98.853207999999995,"scenario":"markdown-1m-dense-source","timestamp":"2026-12-02T18:33:58Z"}
+{"elapsedMs":88.766833000000005,"fallbackReason":"正文超过 4000 个非空行，结构复杂度保护已禁用富文本编辑","iteration":23,"openToToolbarMs":72.115499999999997,"rejectionMs":3.2233329999999998,"scenario":"markdown-1m-dense-fallback","sourceSwitchMs":12.235749999999999,"timestamp":"2026-12-02T18:33:58Z"}
+{"elapsedMs":172.81870900000001,"iteration":24,"modeMs":13.531000000000001,"openToToolbarMs":159.28758400000001,"scenario":"markdown-100k-source","timestamp":"2026-12-02T18:33:59Z"}
+{"elapsedMs":338.86666600000001,"iteration":24,"modeMs":161.55087499999999,"openToToolbarMs":177.315291,"scenario":"markdown-100k-rich","timestamp":"2026-12-02T18:33:59Z"}
+{"elapsedMs":84.699624999999997,"iteration":24,"modeMs":6.0957499999999998,"openToToolbarMs":78.603875000000002,"scenario":"markdown-1m-source","timestamp":"2026-12-02T18:33:59Z"}
+{"elapsedMs":2515.814875,"iteration":24,"modeMs":2417.5762909999999,"openToToolbarMs":98.240333000000007,"scenario":"markdown-1m-rich","timestamp":"2026-12-02T18:34:02Z"}
