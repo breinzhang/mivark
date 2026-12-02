@@ -51,6 +51,7 @@ function markdownOnlyBackend(): IpcBackend {
     read_file_page: () => Promise.reject(new Error('unused')),
     save_text_document: () => Promise.reject(new Error('unused')),
     save_text_document_as: () => Promise.reject(new Error('unused')),
+    sync_document_watches: () => Promise.resolve([]),
     stat_document: () => Promise.reject(new Error('unused')),
     resolve_relative_target: () => Promise.resolve(null),
     bind_document_root: () => Promise.resolve(),

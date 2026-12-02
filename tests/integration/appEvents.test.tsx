@@ -64,11 +64,7 @@ it('registers document and native-drop listeners only for this webview window', 
   renderHook(() => useAppEvents());
   await waitFor(() => expect(registrations).toHaveLength(5));
   for (const registration of registrations) {
-    expect(registration.target).toEqual(
-      registration.event === 'mivark://external-change'
-        ? { kind: 'Any' }
-        : { kind: 'WebviewWindow', label: 'main-1' },
-    );
+    expect(registration.target).toEqual({ kind: 'WebviewWindow', label: 'main-1' });
   }
 });
 

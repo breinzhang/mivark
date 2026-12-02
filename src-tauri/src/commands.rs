@@ -372,9 +372,6 @@ pub fn open_document(
         state.paths.remember_file(&canonical);
     }
 
-    if let Some(w) = state.watcher() {
-        let _ = w.watch(&canonical);
-    }
     // One-line operational log (path only, never content) — also the observable
     // used by the desktop open-file smoke test.
     eprintln!("[mivark] opened {}", canonical.display());
@@ -613,25 +610,14 @@ pub async fn save_text_document_as(
             .expect("workspace files poisoned");
         let path = Path::new(&path);
         let bytes = files::encode_text(&text, eol, has_bom);
-        let result = save_as_bytes(&state.paths, path, kind, overwrite_policy, &bytes)?;
-        if matches!(&result, SaveAsResult::Saved { .. })
-            && let Some(watcher) = state.watcher()
-        {
-            // A watch failure must not turn a committed save into an error.
-            let _ = watcher.watch(path);
-        }
-        Ok(result)
+        save_as_bytes(&state.paths, path, kind, overwrite_policy, &bytes)
     })
     .await
     .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
 }
 
 #[tauri::command]
-pub fn stat_document(
-    path: String,
-    watch: Option<bool>,
-    state: State<'_, AppState>,
-) -> Result<FileIdentity, FileError> {
+pub fn stat_document(path: String, state: State<'_, AppState>) -> Result<FileIdentity, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
     let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
         FileError::new(
@@ -641,12 +627,38 @@ pub fn stat_document(
         )
     })?;
     let token = files::current_token(&canonical)?;
-    if watch == Some(true)
-        && let Some(watcher) = state.watcher()
-    {
-        let _ = watcher.watch(&canonical);
-    }
     files::file_identity(&canonical, kind, token)
+}
+
+/// The caller's native window owns this snapshot. Each path must still be
+/// authorized and name the same canonical document, including a missing leaf.
+#[tauri::command]
+pub fn sync_document_watches(
+    paths: Vec<String>,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Vec<String> {
+    let Some(watcher) = state.watcher() else {
+        return Vec::new();
+    };
+    let paths = paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter_map(|path| {
+            let canonical = state.paths.ensure_authorized(&path).ok()?;
+            (canonical == path && files::kind_for_extension(&path).is_some()).then_some(canonical)
+        })
+        .collect();
+    watcher
+        .sync_window(window.label(), paths, || {
+            window
+                .app_handle()
+                .get_webview_window(window.label())
+                .is_some()
+        })
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Minimal percent-decoding for link references (`%20` etc.). Invalid escape

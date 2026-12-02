@@ -205,6 +205,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         files[path] = { kind, text };
         return Promise.resolve({ kind: 'saved', identity: ident(path) });
       },
+      sync_document_watches: () => Promise.resolve([]),
       stat_document: ({ path }: { path: string }) => {
         const f = files[path];
         if (!f) return Promise.reject(err('NOT_FOUND', path));

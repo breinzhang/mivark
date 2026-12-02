@@ -31,6 +31,7 @@
   - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.
   - Replacement checks the destination again just before the atomic rename. An independent process can still write between the check and rename.
   - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. After a normal window close, Hot Exit reopens unsaved tabs and checks their disk versions.
+  - File watches follow open tabs across renames and Save As. Open tabs share their parent directory watches across windows. The last tab using a directory releases its watch.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
   - Form mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.

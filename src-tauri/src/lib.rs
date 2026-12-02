@@ -164,6 +164,7 @@ pub fn run() {
             commands::save_text_document,
             commands::save_text_document_as,
             commands::stat_document,
+            commands::sync_document_watches,
             commands::resolve_relative_target,
             commands::bind_document_root,
             commands::register_asset,
@@ -217,6 +218,16 @@ pub fn run() {
                         .filter(|p| is_openable_path(p))
                         .collect();
                     commands::dispatch_open_paths(app, &state, paths);
+                }
+                RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } => {
+                    let state: State<AppState> = app.state();
+                    if let Some(watcher) = state.watcher() {
+                        watcher.remove_window(&label);
+                    }
                 }
                 RunEvent::ExitRequested { api, .. } => {
                     // App-level quit (Cmd+Q): hold the exit until every window

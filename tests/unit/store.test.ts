@@ -87,6 +87,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
       files.set(path, f);
       return Promise.resolve({ kind: 'saved', identity: ident(path, f.bytes) });
     },
+    sync_document_watches: () => Promise.resolve([]),
     stat_document: ({ path }) => {
       const f = files.get(path);
       if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
@@ -138,6 +139,113 @@ async function setupDoc(
   await useAppStore.getState().openPaths(['/dir/a.md']);
   return { path: '/dir/a.md', files };
 }
+
+describe('document watch lifecycle', () => {
+  const source = '/workspace/a.md';
+  const renamed = '/workspace/renamed.md';
+  const copy = '/other/copy.md';
+  const store = useAppStore.getState;
+
+  function setup() {
+    const files = new Map<string, MockFile>([
+      [source, { bytes: '# base', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    const sync = vi.spyOn(backend, 'sync_document_watches');
+    setIpcBackend(backend);
+    return { backend, files, sync };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((accept) => {
+      resolve = accept;
+    });
+    return { promise, resolve };
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.setState({ docs: [], activeId: null, workspaceDir: null, modal: null, toasts: [] });
+  });
+
+  it('moves the window subscription on rename and Save As, then drops it on close', async () => {
+    const { backend, files, sync } = setup();
+    backend.workspace_file_action = async () => {
+      const file = files.get(source)!;
+      files.delete(source);
+      files.set(renamed, file);
+      return renamed;
+    };
+    await store().switchFolder('/workspace');
+    await store().openPaths([source]);
+    const id = store().activeId!;
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [source] }));
+    await store().workspaceAction('/workspace', {
+      kind: 'rename',
+      path: source,
+      name: 'renamed.md',
+    });
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [renamed] }));
+    expect(await store().saveAs(id, copy)).toBe(true);
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [copy] }));
+    store().closeDoc(id);
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [] }));
+    await store().openPaths([renamed]);
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [renamed] }));
+    await store().switchFolder('/other');
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [] }));
+  });
+
+  it('releases a tab after a late registration reply', async () => {
+    const { backend, sync } = setup();
+    const finish = deferred<string[]>();
+    sync.mockImplementationOnce(() => finish.promise);
+    const stat = vi.spyOn(backend, 'stat_document');
+    await store().openPaths([source]);
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [source] }));
+    store().closeDoc(store().activeId!);
+    finish.resolve([source]);
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [] }));
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it('checks the disk after subscription and preserves edits made during registration', async () => {
+    const { files, sync } = setup();
+    const finish = deferred<string[]>();
+    sync.mockImplementationOnce(() => finish.promise);
+    await store().openPaths([source]);
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [source] }));
+    store().applyEdit(store().activeId!, '# draft');
+    files.get(source)!.bytes = '# external version';
+    finish.resolve([source]);
+    await vi.waitFor(() => expect(store().docs[0]?.externalChanged?.kind).toBe('changed'));
+    expect(store().docs[0]?.canonicalText).toBe('# draft');
+  });
+
+  it.each(['workspace switch', 'window close'] as const)(
+    'discards a read returning after %s',
+    async (kind) => {
+      const { backend, sync } = setup();
+      const open = await backend.open_document({ path: source });
+      const finish = deferred<OpenResult>();
+      backend.open_document = () => finish.promise;
+      await store().switchFolder('/workspace');
+      const reading = store().openPaths([source]);
+      if (kind === 'window close') {
+        const confirmClose = vi.spyOn(backend, 'confirm_close');
+        await store().requestWindowClose();
+        expect(confirmClose).toHaveBeenCalledOnce();
+      } else {
+        await store().switchFolder('/other');
+      }
+      finish.resolve(open);
+      await reading;
+      expect(store().docs).toHaveLength(0);
+      expect(sync).not.toHaveBeenCalledWith({ paths: [source] });
+    },
+  );
+});
 
 describe('document store save/conflict flows', () => {
   beforeEach(() => {
@@ -920,6 +1028,7 @@ describe('document store save/conflict flows', () => {
     ]);
     const backend = makeBackend(files);
     const confirmClose = vi.spyOn(backend, 'confirm_close');
+    const sync = vi.spyOn(backend, 'sync_document_watches');
     setIpcBackend(backend);
     useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [], workspaceDir: null });
     const st = () => useAppStore.getState();
@@ -937,7 +1046,11 @@ describe('document store save/conflict flows', () => {
 
     files.get(source)!.bytes = '# changed on disk\n';
     useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [] }));
+    const authorize = vi.spyOn(backend, 'authorize_paths');
     await st().restoreLastSession(() => true);
+    expect(authorize).toHaveBeenCalledWith({ paths: [source] });
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [source] }));
     expect(st().docs[0]?.file?.path).toBe(source);
     expect(st().docs[0]?.canonicalText).toBe('# source draft\n');
     expect(st().docs[0]?.externalChanged?.kind).toBe('changed');

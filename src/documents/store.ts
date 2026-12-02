@@ -1,7 +1,7 @@
 import { t } from '../shared/i18n/locale';
 import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
-import { draftsSupported, invoke, type WorkspaceAction } from '../shared/ipc';
+import { draftsSupported, invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
 import {
   isFileError,
   type DraftEntry,
@@ -481,6 +481,37 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       })
     )
       rememberWorkspace(state);
+  });
+
+  let watchPaths = new Set<string>();
+  let watchSync = Promise.resolve();
+  const syncDocumentWatches = (paths: Set<string>) => {
+    watchPaths = paths;
+    watchSync = watchSync
+      .then(async () => {
+        // Serialize snapshots so a slow open cannot restore a closed path.
+        if (paths !== watchPaths) return;
+        const added = await invoke('sync_document_watches', { paths: [...paths] });
+        for (const path of added) {
+          // Catch edits between the open/rename/save response and registration.
+          if (watchPaths.has(path)) void get().markExternalChange(path);
+        }
+      })
+      .catch(console.error);
+  };
+  // A fresh webview store also clears any subscriptions left by a page reload.
+  if (isTauriRuntime()) syncDocumentWatches(watchPaths);
+  api.subscribe(({ docs }, previous) => {
+    if (
+      docs === previous.docs ||
+      (docs.length === previous.docs.length &&
+        docs.every((doc, index) => diskPath(doc) === diskPath(previous.docs[index])))
+    )
+      return;
+    const paths = new Set(docs.map(diskPath).filter((path) => path !== null));
+    if (paths.size !== watchPaths.size || [...paths].some((path) => !watchPaths.has(path))) {
+      syncDocumentWatches(paths);
+    }
   });
 
   const pathsWithin = (path: string, parent: string) =>
@@ -1113,6 +1144,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
+      const canOpen = () =>
+        !closingWindow && epoch === workspaceEpoch && opts?.canOpen?.() !== false;
       const restored = opts?.restoredTab;
       const preview = restored?.preview ?? opts?.preview ?? false;
       const activateExisting = (doc: DocRecord) => {
@@ -1123,7 +1156,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         set({ activeId: doc.id });
       };
       for (const path of paths) {
-        if (epoch !== workspaceEpoch || opts?.canOpen?.() === false) return;
+        if (!canOpen()) return;
         const kind = fileKindForPath(path);
         if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
         if (targetIsBeingSaved(path, !!restored)) continue;
@@ -1138,7 +1171,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }
         try {
           const open = await openDocumentOnce(path);
-          if (epoch !== workspaceEpoch || opts?.canOpen?.() === false) return;
+          if (!canOpen()) return;
           if (mutatingPath && pathsWithin(open.identity.path, mutatingPath)) continue;
           if (targetIsBeingSaved(open.identity.path, !!restored)) continue;
           // Re-check duplicates AFTER the await (G02): an equivalent path
@@ -1212,7 +1245,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           }
           if (!restored) recordRecent(open.identity.path, false);
         } catch (e) {
-          if (restored || epoch !== workspaceEpoch || opts?.canOpen?.() === false) continue;
+          if (restored || !canOpen()) continue;
           get().pushToast(
             t('openNamedFailed', {
               name: path.split(/[\\/]/).pop() ?? path,
@@ -1808,6 +1841,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             state.workspaceDir !== current.workspaceDir
           )
             continue;
+          // Invalidate opens only after Hot Exit has persisted the final tabs.
+          workspaceEpoch++;
+          restoringWorkspace = false;
           await invoke('confirm_close').catch(() => undefined);
           return;
         }
@@ -2159,11 +2195,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               externalChanged: null,
             }),
           }));
-          void invoke('stat_document', { path, watch: true })
-            .then((identity) => {
-              if (identity.fileToken !== file.fileToken) void get().markExternalChange(path);
-            })
-            .catch(() => void get().markExternalChange(path));
           if (doc.kind === 'json') continue;
           await rebindDocumentRoot(doc.id, path).then(async (bound) => {
             const current = () =>

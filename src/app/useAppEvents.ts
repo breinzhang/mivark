@@ -63,15 +63,9 @@ export function useAppEvents(): void {
     const listen = (event: string, handler: (payload: unknown) => void) => {
       return import('@tauri-apps/api/event')
         .then(({ listen }) =>
-          listen<unknown>(
-            event,
-            (e) => handler(e.payload),
-            event === 'mivark://external-change'
-              ? undefined
-              : {
-                  target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
-                },
-          ).then((off) => {
+          listen<unknown>(event, (e) => handler(e.payload), {
+            target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
+          }).then((off) => {
             if (disposed) off();
             else unlisten.push(off);
           }),
@@ -82,6 +76,11 @@ export function useAppEvents(): void {
           throw error;
         });
     };
+
+    const externalChanges = listen('mivark://external-change', (payload) => {
+      const p = payload as { path?: string } | null;
+      if (p?.path) void useAppStore.getState().markExternalChange(p.path);
+    }).catch(() => undefined);
 
     // Rust marks the window ready during the drain. Register FIRST so events
     // delivered after that point cannot fall between buffering and listening.
@@ -95,6 +94,7 @@ export function useAppEvents(): void {
         .catch(() => undefined);
     })
       .then(async () => {
+        await externalChanges;
         if (disposed) return;
         const folder = await invoke('take_pending_folder').catch(() => null);
         if (disposed) return;
@@ -153,13 +153,8 @@ export function useAppEvents(): void {
       fireOnce(a, () => void runMenuAction(a));
     }).catch(() => undefined);
 
-    void listen('mivark://external-change', (payload) => {
-      const p = payload as { path?: string } | null;
-      if (p?.path) void useAppStore.getState().markExternalChange(p.path);
-    }).catch(() => undefined);
-
-    // Native close/quit request (window red X, Cmd+Q). The store flushes all
-    // editors and protects unsaved edits before letting the close through.
+    // Native close/quit request (window red X, Cmd+Q). Hot Exit persists
+    // unsaved tabs before letting the native close through.
     void listen('mivark://close-requested', () => {
       void useAppStore.getState().requestWindowClose();
     }).catch(() => undefined);

@@ -127,6 +127,7 @@ function backendWith(
         },
       });
     },
+    sync_document_watches: () => Promise.resolve([]),
     stat_document: ({ path }) =>
       Promise.resolve({
         path,

@@ -75,7 +75,8 @@ export interface IpcBackend extends Partial<DraftIpcBackend> {
     hasBom: boolean;
     overwritePolicy: OverwritePolicy;
   }): Promise<SaveAsResult>;
-  stat_document(args: { path: string; watch?: boolean }): Promise<FileIdentity>;
+  stat_document(args: { path: string }): Promise<FileIdentity>;
+  sync_document_watches(args: { paths: string[] }): Promise<string[]>;
   /**
    * Resolve a relative link against the document's directory ON THE RUST
    * side (RR08): fragment/query stripped, percent-decoded, joined and
