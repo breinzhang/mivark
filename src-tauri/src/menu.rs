@@ -1,7 +1,8 @@
 use std::{collections::HashMap, path::Path};
 
+use crate::locale::Locale;
 use serde::Deserialize;
-use tauri::menu::{MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Build the native application menu and set it as the app menu (TODO 07-01;
@@ -82,49 +83,84 @@ fn refresh_path_submenu<R: Runtime>(
     Ok(())
 }
 
-fn file_submenu(app: &AppHandle, id: &str) -> Result<Submenu<tauri::Wry>, String> {
-    app.menu()
-        .and_then(|menu| menu.get(FILE_MENU))
-        .and_then(|file| file.as_submenu().and_then(|submenu| submenu.get(id)))
-        .and_then(|item| item.as_submenu().cloned())
-        .ok_or_else(|| format!("文件子菜单不可用：{id}"))
-}
+fn refresh_submenus<R: Runtime>(
+    app: &AppHandle<R>,
+    menu: &Menu<R>,
+    locale: Locale,
+    entries: &[RecentEntry],
+    projects: Vec<String>,
+) -> tauri::Result<()> {
+    let file = menu.get(FILE_MENU);
+    let submenu = |id| {
+        file.as_ref()
+            .and_then(|item| item.as_submenu())
+            .and_then(|file| file.get(id))
+            .and_then(|item| item.as_submenu().cloned())
+    };
 
-#[tauri::command]
-pub fn sync_recent_menu(app: AppHandle, entries: Vec<RecentEntry>) -> Result<(), String> {
     for (id, directory, prefix) in [
         (RECENT_FILES, false, RECENT_FILE_ITEM),
         (RECENT_FOLDERS, true, RECENT_FOLDER_ITEM),
     ] {
-        let submenu = file_submenu(&app, id)?;
-        let paths = entries
-            .iter()
-            .filter(|entry| entry.directory == directory && !entry.path.is_empty())
-            .take(10)
-            .map(|entry| entry.path.clone())
-            .collect();
-        refresh_path_submenu(&app, &submenu, paths, prefix, "无记录")
-            .map_err(|error| error.to_string())?;
+        if let Some(submenu) = submenu(id) {
+            let paths = entries
+                .iter()
+                .filter(|entry| entry.directory == directory && !entry.path.is_empty())
+                .take(10)
+                .map(|entry| entry.path.clone())
+                .collect();
+            refresh_path_submenu(app, &submenu, paths, prefix, locale.text("noMenuHistory"))?;
+        }
     }
 
+    if let Some(submenu) = submenu(PROJECTS) {
+        let paths = projects
+            .into_iter()
+            .filter(|path| !path.is_empty())
+            .collect();
+        refresh_path_submenu(
+            app,
+            &submenu,
+            paths,
+            PROJECT_ITEM,
+            locale.text("noMenuProjects"),
+        )?;
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub fn sync_projects_menu(app: AppHandle, paths: Vec<String>) -> Result<(), String> {
-    let submenu = file_submenu(&app, PROJECTS)?;
-    let paths = paths.into_iter().filter(|path| !path.is_empty()).collect();
-    refresh_path_submenu(&app, &submenu, paths, PROJECT_ITEM, "暂无项目")
-        .map_err(|error| error.to_string())
+pub fn sync_app_menu(
+    app: AppHandle,
+    locale: Locale,
+    entries: Vec<RecentEntry>,
+    projects: Vec<String>,
+) -> Result<(), String> {
+    if locale == Locale::active() {
+        if let Some(menu) = app.menu() {
+            return refresh_submenus(&app, &menu, locale, &entries, projects)
+                .map_err(|error| error.to_string());
+        }
+    }
+
+    let update = || -> tauri::Result<()> {
+        let menu = build_menu(&app, locale)?;
+        refresh_submenus(&app, &menu, locale, &entries, projects)?;
+        app.set_menu(menu)?;
+        locale.activate();
+        Ok(())
+    };
+    update().map_err(|error| error.to_string())
 }
 
-pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+fn build_menu<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<Menu<R>> {
+    let t = |key| locale.text(key);
     // App submenu (macOS shows it as the application menu).
-    let about = MenuItemBuilder::with_id("mivark-about", "关于 Mivark").build(app)?;
-    let settings = MenuItemBuilder::with_id("mivark-settings", "设置…")
+    let about = MenuItemBuilder::with_id("mivark-about", t("about")).build(app)?;
+    let settings = MenuItemBuilder::with_id("mivark-settings", t("menuSettings"))
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
-    let quit = MenuItemBuilder::with_id("mivark-quit", "退出 Mivark")
+    let quit = MenuItemBuilder::with_id("mivark-quit", t("quit"))
         .accelerator(QUIT_ACCELERATOR)
         .build(app)?;
     let app_menu = SubmenuBuilder::new(app, "Mivark")
@@ -134,53 +170,52 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .item(&quit)
         .build()?;
 
-    let open = MenuItemBuilder::with_id("mivark-open", "打开文件…")
+    let open = MenuItemBuilder::with_id("mivark-open", t("menuOpenFile"))
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
-    let open_folder = MenuItemBuilder::with_id("mivark-open-folder", "打开文件夹…")
+    let open_folder = MenuItemBuilder::with_id("mivark-open-folder", t("menuOpenFolder"))
         // Alt-based: "Ctrl+CmdOrCtrl+O" degenerates to Ctrl+O on Windows and
         // collides with 打开文件 (N7).
         .accelerator("Alt+CmdOrCtrl+O")
         .build(app)?;
-    let new_doc = MenuItemBuilder::with_id("mivark-new", "新建文件")
+    let new_doc = MenuItemBuilder::with_id("mivark-new", t("newFile"))
         .accelerator("CmdOrCtrl+N")
         .build(app)?;
-    let new_window = MenuItemBuilder::with_id("mivark-new-window", "新窗口")
+    let new_window = MenuItemBuilder::with_id("mivark-new-window", t("newWindow"))
         .accelerator("Shift+CmdOrCtrl+N")
         .build(app)?;
-    let close_tab = MenuItemBuilder::with_id("mivark-close-tab", "关闭标签")
+    let close_tab = MenuItemBuilder::with_id("mivark-close-tab", t("menuCloseTab"))
         .accelerator("CmdOrCtrl+W")
         .build(app)?;
-    let close_folder = MenuItemBuilder::with_id("mivark-close-folder", "关闭文件夹").build(app)?;
-    let save = MenuItemBuilder::with_id("mivark-save", "保存")
+    let close_folder =
+        MenuItemBuilder::with_id("mivark-close-folder", t("closeFolder")).build(app)?;
+    let save = MenuItemBuilder::with_id("mivark-save", t("save"))
         .accelerator("CmdOrCtrl+S")
         .build(app)?;
-    let save_as = MenuItemBuilder::with_id("mivark-save-as", "另存为…")
+    let save_as = MenuItemBuilder::with_id("mivark-save-as", t("saveAs"))
         .accelerator("Shift+CmdOrCtrl+S")
         .build(app)?;
-    let save_all = MenuItemBuilder::with_id("mivark-save-all", "全部保存")
+    let save_all = MenuItemBuilder::with_id("mivark-save-all", t("saveAll"))
         .accelerator("Alt+CmdOrCtrl+S")
         .build(app)?;
 
-    let theme_light = MenuItemBuilder::with_id("mivark-theme-light", "浅色模式").build(app)?;
-    let theme_dark = MenuItemBuilder::with_id("mivark-theme-dark", "深色模式").build(app)?;
-    let welcome = MenuItemBuilder::with_id("mivark-open-welcome", "打开起始页").build(app)?;
-    let sidebar = MenuItemBuilder::with_id("mivark-toggle-sidebar", "显示或隐藏侧边栏")
+    let welcome = MenuItemBuilder::with_id("mivark-open-welcome", t("openWelcome")).build(app)?;
+    let sidebar = MenuItemBuilder::with_id("mivark-toggle-sidebar", t("toggleSidebar"))
         .accelerator("Shift+CmdOrCtrl+E")
         .build(app)?;
 
-    let recent_files = SubmenuBuilder::with_id(app, RECENT_FILES, "最近打开的文件")
-        .item(&empty_menu_item(app, "无记录")?)
+    let recent_files = SubmenuBuilder::with_id(app, RECENT_FILES, t("recentFiles"))
+        .item(&empty_menu_item(app, t("noMenuHistory"))?)
         .build()?;
-    let recent_folders = SubmenuBuilder::with_id(app, RECENT_FOLDERS, "最近打开的文件夹")
-        .item(&empty_menu_item(app, "无记录")?)
-        .build()?;
-
-    let projects = SubmenuBuilder::with_id(app, PROJECTS, "项目")
-        .item(&empty_menu_item(app, "暂无项目")?)
+    let recent_folders = SubmenuBuilder::with_id(app, RECENT_FOLDERS, t("recentFolders"))
+        .item(&empty_menu_item(app, t("noMenuHistory"))?)
         .build()?;
 
-    let file = SubmenuBuilder::with_id(app, FILE_MENU, "文件")
+    let projects = SubmenuBuilder::with_id(app, PROJECTS, t("projects"))
+        .item(&empty_menu_item(app, t("noMenuProjects"))?)
+        .build()?;
+
+    let file = SubmenuBuilder::with_id(app, FILE_MENU, t("menuFile"))
         .item(&open)
         .item(&open_folder)
         .item(&recent_files)
@@ -197,38 +232,34 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .item(&close_folder)
         .build()?;
 
-    let edit = SubmenuBuilder::new(app, "编辑")
-        .undo_with_text("撤销")
-        .redo_with_text("重做")
+    let edit = SubmenuBuilder::new(app, t("edit"))
+        .undo_with_text(t("undo"))
+        .redo_with_text(t("redo"))
         .separator()
-        .cut_with_text("剪切")
-        .copy_with_text("复制")
-        .paste_with_text("粘贴")
-        .select_all_with_text("全选")
+        .cut_with_text(t("cut"))
+        .copy_with_text(t("copyStandard"))
+        .paste_with_text(t("paste"))
+        .select_all_with_text(t("selectAll"))
         .build()?;
 
-    let view = SubmenuBuilder::new(app, "显示")
+    let view = SubmenuBuilder::new(app, t("view"))
         .item(&welcome)
         .item(&sidebar)
         .separator()
-        .fullscreen_with_text("切换全屏")
-        .minimize_with_text("最小化")
-        .separator()
-        .item(&theme_light)
-        .item(&theme_dark)
+        .fullscreen_with_text(t("toggleFullscreen"))
+        .minimize_with_text(t("minimize"))
         .build()?;
 
-    let menu = MenuBuilder::new(app)
+    MenuBuilder::new(app)
         .item(&app_menu)
         .item(&file)
         .item(&edit)
         .item(&view)
-        .build()?;
+        .build()
+}
 
-    // Without this call the default Tauri menu stays active — the exact bug
-    // reported by the user (File menu with only "Close Window").
-    app.set_menu(menu)?;
-
+pub fn setup_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    app.set_menu(build_menu(app, Locale::active())?)?;
     app.on_menu_event(move |app, event| {
         let action = event.id().as_ref();
         let project = action.strip_prefix(PROJECT_ITEM);
@@ -244,8 +275,6 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "mivark-save-all" => Some("save-all"),
             "mivark-close-tab" => Some("close-tab"),
             "mivark-close-folder" => Some("close-folder"),
-            "mivark-theme-light" => Some("theme-light"),
-            "mivark-theme-dark" => Some("theme-dark"),
             "mivark-open-welcome" => Some("open-welcome"),
             "mivark-toggle-sidebar" => Some("toggle-sidebar"),
             "mivark-about" => Some("about"),

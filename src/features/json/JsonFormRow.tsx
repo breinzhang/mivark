@@ -1,13 +1,15 @@
+import type { MessageKey } from '../../shared/i18n/messages';
+import { useLocale, useTranslation } from '../../shared/i18n/react';
 import { useId, useRef, useState } from 'react';
 import type { JsonEntry, JsonValueType } from '../../shared/types';
 
-export const TYPE_LABELS: Record<JsonValueType, string> = {
-  object: '对象',
-  array: '数组',
-  string: '字符串',
-  number: '数字',
-  boolean: '布尔值',
-  null: '空值',
+export const TYPE_LABELS: Record<JsonValueType, MessageKey> = {
+  object: 'jsonObject',
+  array: 'jsonArray',
+  string: 'jsonString',
+  number: 'jsonNumber',
+  boolean: 'jsonBoolean',
+  null: 'jsonNull',
 };
 
 export const DEFAULT_TOKENS: Record<JsonValueType, string> = {
@@ -40,6 +42,7 @@ function TextField({
   onAutoFocus?: () => void;
   onEdit(value: string): void;
 }): React.ReactElement {
+  const t = useTranslation();
   const id = useId();
   const composing = useRef(false);
   const [draft, setDraft] = useState<{ base: string; value: string; valid: boolean }>();
@@ -96,7 +99,7 @@ function TextField({
       <input {...props} type="text" inputMode="decimal" />
       {invalid ? (
         <span id={id} role="alert">
-          请输入有效的 JSON 数字。
+          {t('invalidJsonNumber')}
         </span>
       ) : null}
     </div>
@@ -114,6 +117,7 @@ export function AddJsonField({
   disabled?: boolean;
   onClick(): void;
 }): React.ReactElement {
+  const t = useTranslation();
   return (
     <button
       type="button"
@@ -132,7 +136,7 @@ export function AddJsonField({
       >
         <path d="M8 3.5v9m-4.5-4.5h9" strokeLinecap="round" strokeWidth="1.5" />
       </svg>
-      {object ? '添加字段' : '添加数组项'}
+      {object ? t('addField') : t('addArrayItem')}
     </button>
   );
 }
@@ -216,6 +220,8 @@ export function JsonFormRow({
   onRemove(): void;
   onCopy?: () => void;
 }): React.ReactElement {
+  const t = useTranslation();
+  const locale = useLocale();
   return (
     <div className="json-form-fields">
       <div className="json-form-key-cell">
@@ -224,7 +230,7 @@ export function JsonFormRow({
             type="button"
             className="json-visual-branch"
             aria-expanded={open}
-            aria-label={`${open ? '收起' : '展开'} ${label}`}
+            aria-label={t(open ? 'collapseValue' : 'expandValue', { label })}
             disabled={locked || atDepthLimit || entry.childCount === 0}
             onClick={onToggle}
           >
@@ -235,7 +241,7 @@ export function JsonFormRow({
         )}
         {entry.keyRange ? (
           <TextField
-            label={`字段名 ${label}`}
+            label={t('fieldName', { label })}
             name="key"
             value={entry.key}
             readOnly={locked}
@@ -248,7 +254,7 @@ export function JsonFormRow({
         )}
       </div>
       <FormSelect
-        aria-label={`类型 ${label}`}
+        aria-label={t('fieldType', { label })}
         name="type"
         disabled={locked}
         value={entry.type}
@@ -256,7 +262,7 @@ export function JsonFormRow({
       >
         {Object.entries(TYPE_LABELS).map(([type, name]) => (
           <option key={type} value={type}>
-            {name}
+            {t(name)}
           </option>
         ))}
       </FormSelect>
@@ -265,18 +271,20 @@ export function JsonFormRow({
           {!atDepthLimit ? (
             <AddJsonField
               object={entry.type === 'object'}
-              label={`在 ${label} 中添加`}
+              label={t('addInside', { label })}
               disabled={addDisabled}
               onClick={onAdd}
             />
           ) : null}
           <span>
-            {entry.childCount.toLocaleString()} {entry.type === 'object' ? '个字段' : '项'}
+            {t(entry.type === 'object' ? 'jsonFields' : 'jsonItems', {
+              count: entry.childCount.toLocaleString(locale),
+            })}
           </span>
         </div>
       ) : entry.type === 'boolean' ? (
         <FormSelect
-          aria-label={`值 ${label}`}
+          aria-label={t('fieldValue', { label })}
           name="value"
           disabled={locked}
           value={entry.editValue}
@@ -288,13 +296,13 @@ export function JsonFormRow({
       ) : entry.type === 'null' ? (
         <span className="json-form-null">null</span>
       ) : entry.editValue === undefined ? (
-        <span className="json-form-preview" title="值过长，请在原文中编辑">
+        <span className="json-form-preview" title={t('fieldTooLong')}>
           {entry.preview}
         </span>
       ) : (
         <TextField
           key={entry.type}
-          label={`值 ${label}`}
+          label={t('fieldValue', { label })}
           name="value"
           value={entry.editValue}
           numeric={entry.type === 'number'}
@@ -307,7 +315,7 @@ export function JsonFormRow({
       <div className="json-form-actions">
         {onCopy ? (
           <FieldAction
-            label={copied ? '已复制' : `复制路径 ${label}`}
+            label={copied ? t('copied') : t('copyFieldPath', { label })}
             path={copied ? 'm3 8 3 3 6-6' : 'M6 6h7v7H6zM3 10V3h7'}
             className="json-form-copy"
             disabled={locked}
@@ -316,7 +324,7 @@ export function JsonFormRow({
         ) : null}
         {entry.remove ? (
           <FieldAction
-            label={`移除 ${label}`}
+            label={t('removeField', { label })}
             path="m4.5 4.5 7 7m0-7-7 7"
             className="json-form-remove"
             disabled={locked}

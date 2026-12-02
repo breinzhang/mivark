@@ -1,3 +1,4 @@
+import { useTranslation } from '../shared/i18n/react';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 
@@ -8,6 +9,7 @@ export function Projects({
   pending: string | null;
   run: (key: string, action: () => Promise<void>) => Promise<void>;
 }): React.ReactElement {
+  const t = useTranslation();
   const projects = useAppStore((state) => state.projects);
   const current = useAppStore((state) => state.workspaceDir);
   const add = useAppStore((state) => state.addProject);
@@ -17,7 +19,7 @@ export function Projects({
   return (
     <section className="welcome-projects" aria-labelledby="welcome-projects-title">
       <header className="welcome-section-heading">
-        <h2 id="welcome-projects-title">项目</h2>
+        <h2 id="welcome-projects-title">{t('projects')}</h2>
         <div className="welcome-project-actions">
           {current && !projects.includes(current) ? (
             <button
@@ -26,7 +28,7 @@ export function Projects({
               onClick={() => add(current)}
               disabled={pending !== null}
             >
-              添加当前
+              {t('addCurrentFolder')}
             </button>
           ) : null}
           <button
@@ -51,7 +53,7 @@ export function Projects({
             >
               <path d="M8 3.5v9m-4.5-4.5h9" strokeLinecap="round" strokeWidth="1.5" />
             </svg>
-            添加文件夹
+            {t('addFolder')}
           </button>
         </div>
       </header>
@@ -87,7 +89,7 @@ export function Projects({
                     />
                   </svg>
                   <span>
-                    <strong>{pending === key ? '正在打开…' : name}</strong>
+                    <strong>{pending === key ? t('opening') : name}</strong>
                     <small>{path}</small>
                   </span>
                 </button>
@@ -95,8 +97,8 @@ export function Projects({
                   className="welcome-project-remove"
                   type="button"
                   disabled={pending !== null}
-                  aria-label={`移除项目 ${name}`}
-                  title="移除项目"
+                  aria-label={t('removeNamedProject', { name })}
+                  title={t('removeProject')}
                   onClick={() => remove(path)}
                 >
                   <svg
@@ -115,7 +117,7 @@ export function Projects({
           })}
         </ul>
       ) : (
-        <p className="welcome-project-empty">添加常用文件夹，之后可直接打开。</p>
+        <p className="welcome-project-empty">{t('projectsEmpty')}</p>
       )}
     </section>
   );

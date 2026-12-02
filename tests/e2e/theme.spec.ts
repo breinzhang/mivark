@@ -219,6 +219,90 @@ test('settings apply each palette immediately and sync it across windows and rel
   await expect(settingsThemePicker(reopened)).toHaveAccessibleName('主题：Mivark 浅色');
 });
 
+test('settings keep the theme picker wide and focus the other fields without a border highlight', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  await expect(statusThemeTrigger(page)).toBeVisible();
+  await page.evaluate(() => {
+    const ipc = (
+      window as unknown as { __MIVARK_MOCK_IPC__: { list_system_fonts(): Promise<string[]> } }
+    ).__MIVARK_MOCK_IPC__;
+    ipc.list_system_fonts = () =>
+      Promise.resolve([
+        'Arial',
+        'Menlo',
+        ...Array.from({ length: 16 }, (_, index) => `System Font ${index + 1}`),
+      ]);
+  });
+  const dialog = await openSettings(page);
+  const theme = settingsThemePicker(dialog);
+  const language = dialog.getByRole('combobox', { name: '界面语言' });
+  const font = dialog.getByRole('button', { name: /^字体 / });
+  const fontSize = dialog.getByRole('spinbutton', { name: '字体大小' });
+  const delay = dialog.getByRole('spinbutton', { name: '自动保存延时' });
+  const fields = [language, font, fontSize, delay];
+
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    const themeBox = (await theme.boundingBox())!;
+    const fieldBox = (await language.boundingBox())!;
+    expect(themeBox.x).toBeLessThan(fieldBox.x);
+    expect(themeBox.x + themeBox.width).toBeGreaterThan(fieldBox.x + fieldBox.width);
+    for (const field of fields) {
+      const box = (await field.boundingBox())!;
+      expect(box.x).toBeCloseTo(fieldBox.x);
+      expect(box.width).toBeCloseTo(fieldBox.width);
+      expect(box.height).toBeCloseTo(themeBox.height);
+    }
+  }
+
+  const borderColor = (field: Locator) => field.evaluate((el) => getComputedStyle(el).borderColor);
+  const fontBorder = await borderColor(font);
+  const themeBorder = await borderColor(theme);
+  await theme.focus();
+  await expect(theme).toHaveCSS('outline-style', 'solid');
+  await expect(theme).not.toHaveCSS('border-color', themeBorder);
+  for (const field of fields) {
+    const defaultBorder = await borderColor(field);
+    await field.focus();
+    await expect(field).toHaveCSS('outline-style', 'none');
+    await expect(field).toHaveCSS('border-color', defaultBorder);
+  }
+  await font.press('ArrowDown');
+  await expect(font).toHaveCSS('outline-style', 'none');
+  await expect(font).toHaveCSS('border-color', fontBorder);
+
+  const fonts = dialog.getByRole('radiogroup', { name: '字体' });
+  await expect(fonts.getByRole('radio', { checked: true })).toBeFocused();
+  await expect(fonts.getByRole('radio', { name: 'Menlo' })).toBeVisible();
+  await page.keyboard.press('m');
+  await expect(fonts.getByRole('radio', { name: 'Menlo', checked: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await expect(font).toBeFocused();
+  await expect(font).toContainText('Menlo');
+
+  await font.click();
+  await expect(font).toHaveCSS('border-color', fontBorder);
+  await fonts.getByRole('radio', { name: 'Arial' }).click();
+  await expect(font).toContainText('Arial');
+  await expect(fonts).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.documentElement.style.getPropertyValue('--document-font')),
+    )
+    .toBe('"Arial", var(--sans)');
+
+  await page.setViewportSize({ width: 640, height: 420 });
+  await font.press('ArrowDown');
+  await page.keyboard.press('End');
+  const lastFont = fonts.getByRole('radio', { name: 'System Font 16' });
+  await expect(lastFont).toBeFocused();
+  await expect(lastFont).toBeInViewport({ ratio: 1 });
+});
+
 test('startup uses the OS scheme for invalid preferences and respects a saved Mivark theme', async ({
   page,
 }) => {

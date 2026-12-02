@@ -1,3 +1,4 @@
+import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useState } from 'react';
 import { THEME_CHANGE_EVENT } from '../../shared/themes';
 import { renderMermaidSvg, sanitizeMermaidSvg } from './mermaid';
@@ -13,6 +14,7 @@ import { renderMermaidSvg, sanitizeMermaidSvg } from './mermaid';
  * receive their results from the shared queue (H02).
  */
 export function MermaidDiagram(props: { code: string }): React.ReactElement | null {
+  const t = useTranslation();
   const { code } = props;
   const [state, setState] = useState<{ svg: string | null; error: string | null }>({
     svg: null,
@@ -47,7 +49,9 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement | nu
   if (state.error) {
     return (
       <figure className="mermaid-figure" data-testid="mermaid-error">
-        <div className="mermaid-error">图表语法错误:{state.error.split('\n').pop()}</div>
+        <div className="mermaid-error">
+          {t('diagramError', { error: state.error.split('\n').pop() ?? '' })}
+        </div>
         <pre>
           <code>{code}</code>
         </pre>
@@ -57,7 +61,7 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement | nu
   if (!state.svg) {
     return (
       <div className="mermaid-diagram mermaid-loading" data-testid="mermaid-loading">
-        图表渲染中…
+        {t('diagramLoading')}
       </div>
     );
   }

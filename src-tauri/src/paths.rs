@@ -87,7 +87,7 @@ pub fn canonicalize_lenient(raw: &Path) -> Result<PathBuf, FileError> {
     if raw.as_os_str().is_empty() {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,
-            "路径为空",
+            crate::locale::text("emptyPath"),
             false,
         ));
     }
@@ -95,12 +95,20 @@ pub fn canonicalize_lenient(raw: &Path) -> Result<PathBuf, FileError> {
         Ok(p) => Ok(p),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let parent = raw.parent().ok_or_else(|| {
-                FileError::new(FileErrorCode::InvalidPath, "路径缺少父目录", false)
+                FileError::new(
+                    FileErrorCode::InvalidPath,
+                    crate::locale::text("pathParentMissing"),
+                    false,
+                )
             })?;
             let canonical_parent = std::fs::canonicalize(parent)
                 .map_err(|pe| io_error(&parent.to_string_lossy(), &pe))?;
             Ok(canonical_parent.join(raw.file_name().ok_or_else(|| {
-                FileError::new(FileErrorCode::InvalidPath, "路径缺少文件名", false)
+                FileError::new(
+                    FileErrorCode::InvalidPath,
+                    crate::locale::text("pathNameMissing"),
+                    false,
+                )
             })?))
         }
         Err(e) => Err(io_error(&raw.to_string_lossy(), &e)),
@@ -115,7 +123,7 @@ pub fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
     } else {
         Err(FileError::new(
             FileErrorCode::UnsupportedType,
-            format!("不是常规文件: {}", path.display()),
+            crate::locale::detail("notRegularFilePath", path.display()),
             false,
         ))
     }

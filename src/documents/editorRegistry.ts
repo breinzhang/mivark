@@ -1,3 +1,6 @@
+import type { StateEffect } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
+
 // Editor flush registry: heavyweight editors (CodeMirror / Milkdown) keep
 // their own in-memory state and push edits to the store debounced; before any
 // save / mode switch / close the store pulls the final text through here so
@@ -34,10 +37,17 @@ export interface CachedEditorState {
   /** CodeMirror EditorState (typed as unknown to avoid a circular import). */
   editorState: unknown;
   anchor?: number;
-  scrollTop?: number;
+  scrollSnapshot?: StateEffect<unknown>;
 }
 
 const editorStates = new Map<string, CachedEditorState>();
+export type ScrollPane = 'read' | 'split' | 'wysiwyg' | 'pdf';
+interface ScrollPosition {
+  top: number;
+  left: number;
+}
+
+const scrollPositions = new Map<string, Partial<Record<ScrollPane, ScrollPosition>>>();
 
 export function saveEditorState(docId: string, entry: CachedEditorState): void {
   editorStates.set(docId, entry);
@@ -47,6 +57,36 @@ export function loadEditorState(docId: string): CachedEditorState | null {
   return editorStates.get(docId) ?? null;
 }
 
-export function dropEditorState(docId: string): void {
+export function captureEditorScroll(
+  view: EditorView,
+  initialScroll?: StateEffect<unknown>,
+): () => StateEffect<unknown> | undefined {
+  let measured = false;
+  view.requestMeasure({
+    read: () => undefined,
+    write: () => {
+      measured = true;
+    },
+  });
+  // An immediate remount can happen before CodeMirror applies its initial scroll target.
+  return () => (measured ? view.scrollSnapshot() : initialScroll);
+}
+
+export function saveScrollPosition(
+  docId: string,
+  pane: ScrollPane,
+  position: ScrollPosition,
+): void {
+  const positions = scrollPositions.get(docId) ?? {};
+  positions[pane] = position;
+  scrollPositions.set(docId, positions);
+}
+
+export function loadScrollPosition(docId: string, pane: ScrollPane): ScrollPosition | undefined {
+  return scrollPositions.get(docId)?.[pane];
+}
+
+export function dropDocumentViewState(docId: string): void {
   editorStates.delete(docId);
+  scrollPositions.delete(docId);
 }

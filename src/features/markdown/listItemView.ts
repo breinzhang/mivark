@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/locale';
 import { listItemSchema, orderedListSchema } from '@milkdown/kit/preset/commonmark';
 import { Plugin, TextSelection, type EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -121,7 +122,7 @@ export const mivarkListItemView = $view(listItemSchema.node, () => (initial, vie
       input.type = 'checkbox';
       input.checked = node.attrs.checked;
       input.disabled = !view.editable;
-      input.setAttribute('aria-label', node.textContent || '任务');
+      input.setAttribute('aria-label', node.textContent || t('task'));
       input.addEventListener('change', () => {
         const pos = getPos();
         if (pos === undefined || !view.editable) return;

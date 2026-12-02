@@ -1,3 +1,5 @@
+import { describeGuardReasons } from '../features/markdown/guard';
+import { useTranslation } from '../shared/i18n/react';
 import { lazy, Suspense, useRef } from 'react';
 import { useAppStore } from '../documents/store';
 import type { DocRecord } from '../documents/model';
@@ -16,10 +18,12 @@ const ImageViewer = lazy(() => import('../features/image/ImageViewer'));
 const PdfViewer = lazy(() => import('../features/pdf/PdfViewer'));
 
 function Loading(): React.ReactElement {
-  return <div className="view-loading">加载视图…</div>;
+  const t = useTranslation();
+  return <div className="view-loading">{t('loadingView')}</div>;
 }
 
 export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
+  const t = useTranslation();
   const { doc } = props;
   const scrollPositions = useRef(new WeakMap<HTMLElement, number>());
   const setJsonMode = useAppStore((s) => s.setJsonMode);
@@ -35,7 +39,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
           <PagedJsonViewer
             path={doc.file?.path ?? ''}
             fileToken={doc.file?.fileToken ?? ''}
-            banner="文件超过 5 MiB,分页只读预览(非完整内容)。"
+            banner={t('pagedMarkdown')}
           />
         );
       } else {
@@ -85,8 +89,14 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
                 <RichEditor docId={doc.id} text={doc.canonicalText} />
               ) : (
                 <div className="rich-denied" data-testid="rich-denied">
-                  <p>富文本编辑被安全守卫阻止:{doc.richEligibility.reasons.join('、')}</p>
-                  <p className="muted">内容不会丢失,已回退到源码模式。</p>
+                  <p>
+                    {t('richGuardBlocked', {
+                      reasons: describeGuardReasons(doc.richEligibility.reasons, t).join(
+                        t('guardReasonSeparator'),
+                      ),
+                    })}
+                  </p>
+                  <p className="muted">{t('richGuardFallback')}</p>
                   <SourceEditor docId={doc.id} text={doc.canonicalText} />
                 </div>
               )
@@ -109,9 +119,9 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       } else if (overVisualLimit) {
         content = (
           <div className="json-visual-message" data-testid="json-visual-disabled" role="status">
-            内容超过 8 MiB，请使用原文视图编辑。
+            {t('jsonFormTooLarge')}
             <button type="button" onClick={() => setJsonMode(doc.id, 'raw')}>
-              回到原文
+              {t('backToRaw')}
             </button>
           </div>
         );

@@ -1,4 +1,8 @@
-import { useEffect } from 'react';
+import { describeGuardBanner } from '../documents/model';
+import { describeGuardReasons } from '../features/markdown/guard';
+import { t } from '../shared/i18n/locale';
+import { useLocale } from '../shared/i18n/react';
+import { useEffect, useLayoutEffect } from 'react';
 import { useAppStore } from '../documents/store';
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
 import { DocumentView } from './DocumentView';
@@ -14,6 +18,10 @@ import { useTheme } from './theme';
 import { Welcome } from './Welcome';
 
 export default function App(): React.ReactElement {
+  const locale = useLocale();
+  useLayoutEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
   const workspaceDir = useAppStore((s) => s.workspaceDir);
@@ -49,8 +57,11 @@ export default function App(): React.ReactElement {
           revision: d.revision,
           savedRevision: d.savedRevision,
           preview: d.preview,
-          guardBanner: d.guardBanner,
-          richEligibility: d.richEligibility,
+          guardBanner: describeGuardBanner(d, t),
+          richEligibility: {
+            ...d.richEligibility,
+            reasons: describeGuardReasons(d.richEligibility.reasons, t),
+          },
           externalChanged: d.externalChanged,
           canonicalText: d.canonicalText,
         };

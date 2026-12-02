@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/locale';
 // Shared mermaid rendering (WYSIWYG code-block preview + Reader).
 //
 // Security (ADR-0004): mermaid runs with securityLevel 'strict' — input is
@@ -150,7 +151,7 @@ export async function renderMermaidSvg(code: string, signal?: AbortSignal): Prom
 export function mermaidErrorHtml(message: string): string {
   const brief = message.split('\n').filter(Boolean).slice(-1)[0] ?? String(message);
   const safe = brief.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c] ?? c);
-  return `<div class="mermaid-error" role="img" aria-label="mermaid 语法错误">图表语法错误：${safe}</div>`;
+  return `<div class="mermaid-error" role="img" aria-label="${t('diagramErrorLabel')}">${t('diagramError', { error: safe })}</div>`;
 }
 
 export type CodeBlockPreviewApplier = (value: string | HTMLElement | null) => void;

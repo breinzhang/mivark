@@ -118,14 +118,14 @@ fn read_image_file(path: &Path) -> Result<OpenResult, FileError> {
     if head.is_empty() {
         return Err(FileError::new(
             FileErrorCode::UnsupportedType,
-            "空文件不是有效图片",
+            crate::locale::text("emptyImage"),
             false,
         ));
     }
     let mime = files::sniff_image_kind(&head).ok_or_else(|| {
         FileError::new(
             FileErrorCode::UnsupportedType,
-            "文件内容与图片格式不符(扩展名仅是提示)",
+            crate::locale::text("unsupportedImageContents"),
             false,
         )
     })?;
@@ -134,7 +134,7 @@ fn read_image_file(path: &Path) -> Result<OpenResult, FileError> {
     if bytes_meta.len() > files::IMAGE_INLINE_MAX {
         return Err(FileError::new(
             FileErrorCode::FileTooLarge,
-            format!("图片超过 50MiB 内嵌查看上限({} 字节)", bytes_meta.len()),
+            crate::locale::detail("imagePreviewTooLarge", bytes_meta.len()),
             true,
         ));
     }
@@ -161,7 +161,7 @@ fn open_pdf(path: &Path) -> Result<OpenResult, FileError> {
     if !is_pdf(&files::read_head(path, 1024)?) {
         return Err(FileError::new(
             FileErrorCode::UnsupportedType,
-            "文件内容与 PDF 格式不符",
+            crate::locale::text("invalidPdfContents"),
             false,
         ));
     }
@@ -191,14 +191,14 @@ pub async fn read_pdf(
         if files::kind_for_extension(&canonical) != Some(FileKind::Pdf) {
             return Err(FileError::new(
                 FileErrorCode::UnsupportedType,
-                "不是 PDF 文件",
+                crate::locale::text("notPdf"),
                 false,
             ));
         }
         let conflict = || {
             FileError::new(
                 FileErrorCode::ExternalModification,
-                "PDF 在读取期间被外部修改",
+                crate::locale::text("pdfChangedDuringRead"),
                 true,
             )
         };
@@ -206,7 +206,13 @@ pub async fn read_pdf(
             return Err(conflict());
         }
         let file = std::fs::File::open(&canonical).map_err(|err| io_error(&path, &err))?;
-        let too_large = || FileError::new(FileErrorCode::FileTooLarge, "PDF 超过 128 MiB", true);
+        let too_large = || {
+            FileError::new(
+                FileErrorCode::FileTooLarge,
+                crate::locale::text("pdfTooLarge"),
+                true,
+            )
+        };
         if file.metadata().map_err(|err| io_error(&path, &err))?.len() > files::PDF_PREVIEW_MAX {
             return Err(too_large());
         }
@@ -220,7 +226,7 @@ pub async fn read_pdf(
         if !is_pdf(&bytes) {
             return Err(FileError::new(
                 FileErrorCode::UnsupportedType,
-                "文件内容与 PDF 格式不符",
+                crate::locale::text("invalidPdfContents"),
                 false,
             ));
         }
@@ -263,7 +269,7 @@ pub async fn pick_open_files(
     .concat();
     app.dialog()
         .file()
-        .add_filter("支持的文件", &supported)
+        .add_filter(crate::locale::text("supportedFiles"), &supported)
         .pick_files(move |files| {
             let _ = tx.send(files.map(|list| {
                 list.into_iter()
@@ -273,7 +279,13 @@ pub async fn pick_open_files(
         });
     let picked = rx
         .await
-        .map_err(|_| FileError::new(FileErrorCode::Unknown, "文件对话框通道中断", true))?
+        .map_err(|_| {
+            FileError::new(
+                FileErrorCode::Unknown,
+                crate::locale::text("openDialogInterrupted"),
+                true,
+            )
+        })?
         .unwrap_or_default();
     let raws: Vec<PathBuf> = picked;
     let canonical = state.paths.authorize_all(&raws)?;
@@ -303,9 +315,13 @@ pub async fn pick_save_destination(
         .save_file(move |file| {
             let _ = tx.send(file);
         });
-    let picked = rx
-        .await
-        .map_err(|_| FileError::new(FileErrorCode::Unknown, "保存对话框通道中断", true))?;
+    let picked = rx.await.map_err(|_| {
+        FileError::new(
+            FileErrorCode::Unknown,
+            crate::locale::text("saveDialogInterrupted"),
+            true,
+        )
+    })?;
     match picked {
         None => Ok(None),
         Some(fp) => {
@@ -326,7 +342,7 @@ pub fn open_document(path: String, state: State<'_, AppState>) -> Result<OpenRes
     let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
         FileError::new(
             FileErrorCode::UnsupportedType,
-            format!("不支持的文件类型: {}", canonical.display()),
+            crate::locale::detail("unsupportedKindPath", canonical.display()),
             false,
         )
     })?;
@@ -363,7 +379,7 @@ pub fn read_file_page(
     if current != file_token {
         return Err(FileError::new(
             FileErrorCode::ExternalModification,
-            "文件内容在读取期间被外部修改",
+            crate::locale::text("fileChangedDuringRead"),
             true,
         ));
     }
@@ -405,7 +421,7 @@ pub fn read_file_page(
 fn unsupported_text_save() -> FileError {
     FileError::new(
         FileErrorCode::UnsupportedType,
-        "保存路径的扩展名须与文档类型匹配",
+        crate::locale::text("saveExtensionMismatch"),
         false,
     )
 }
@@ -440,7 +456,7 @@ pub fn save_text_document(
     if files::current_token(&canonical)? != expected_token {
         return Err(FileError::new(
             FileErrorCode::ExternalModification,
-            "文件已被外部程序修改",
+            crate::locale::text("fileChangedOnDisk"),
             true,
         ));
     }
@@ -473,7 +489,7 @@ pub fn save_text_document_as(
         Ok(_) if overwrite_policy == OverwritePolicy::FailIfExists => {
             return Err(FileError::new(
                 FileErrorCode::PathExists,
-                "目标文件已存在,需要用户确认覆盖",
+                crate::locale::text("overwriteConfirmationRequired"),
                 true,
             ));
         }
@@ -500,8 +516,13 @@ pub fn stat_document(
     state: State<'_, AppState>,
 ) -> Result<FileIdentity, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
-    let kind = files::kind_for_extension(&canonical)
-        .ok_or_else(|| FileError::new(FileErrorCode::UnsupportedType, "不支持的文件类型", false))?;
+    let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
+        FileError::new(
+            FileErrorCode::UnsupportedType,
+            crate::locale::text("unsupportedKind"),
+            false,
+        )
+    })?;
     let token = files::current_token(&canonical)?;
     if watch == Some(true)
         && let Some(watcher) = state.watcher()
@@ -614,7 +635,7 @@ pub fn open_external_url(url: String) -> Result<(), FileError> {
     if !allowed {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,
-            format!("不允许打开的 URL scheme: {url}"),
+            crate::locale::detail("disallowedScheme", url),
             false,
         ));
     }
@@ -636,8 +657,13 @@ pub fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), FileE
 }
 
 fn app_opener_open(target: &str) -> Result<(), FileError> {
-    tauri_plugin_opener::open_url(target, None::<&str>)
-        .map_err(|e| FileError::new(FileErrorCode::Unknown, format!("系统打开失败: {e}"), true))
+    tauri_plugin_opener::open_url(target, None::<&str>).map_err(|e| {
+        FileError::new(
+            FileErrorCode::Unknown,
+            crate::locale::detail("systemOpenFailed", e),
+            true,
+        )
+    })
 }
 
 /// Emit CLI/open-event file paths to the frontend after authorization.
@@ -754,9 +780,13 @@ pub async fn pick_folder(
     app.dialog().file().pick_folder(move |folder| {
         let _ = tx.send(folder);
     });
-    let picked = rx
-        .await
-        .map_err(|_| FileError::new(FileErrorCode::Unknown, "文件夹对话框通道中断", true))?;
+    let picked = rx.await.map_err(|_| {
+        FileError::new(
+            FileErrorCode::Unknown,
+            crate::locale::text("folderDialogInterrupted"),
+            true,
+        )
+    })?;
     match picked {
         None => Ok(None),
         Some(fp) => {
@@ -780,7 +810,7 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
     if !meta.is_dir() {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,
-            "不是文件夹",
+            crate::locale::text("notFolder"),
             false,
         ));
     }
@@ -1074,7 +1104,7 @@ pub async fn open_folder_window(
     if !path.is_dir() {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,
-            "不是文件夹",
+            crate::locale::text("notFolder"),
             false,
         ));
     }

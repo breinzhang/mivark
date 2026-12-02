@@ -1,0 +1,58 @@
+import { useLayoutEffect, type RefObject } from 'react';
+import { loadScrollPosition, saveScrollPosition, type ScrollPane } from './editorRegistry';
+import { useAppStore } from './store';
+
+export function useDocumentScroll(
+  docId: string,
+  pane: ScrollPane,
+  scroller: RefObject<HTMLElement | null>,
+  ready = true,
+  content?: RefObject<HTMLElement | null>,
+): void {
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element || !ready) return;
+    const generation = useAppStore.getState().docs.find((doc) => doc.id === docId)?.generation;
+    if (generation === undefined) return;
+
+    const saved = loadScrollPosition(docId, pane);
+    const inner = content?.current;
+    let observer: ResizeObserver | undefined;
+    let appliedTop = element.scrollTop;
+    let appliedLeft = element.scrollLeft;
+    const stopRestoring = () => {
+      observer?.disconnect();
+      observer = undefined;
+      element.removeEventListener('scroll', onScroll);
+    };
+    const onScroll = () => {
+      if (element.scrollTop !== appliedTop || element.scrollLeft !== appliedLeft) stopRestoring();
+    };
+    if (saved) {
+      const restore = () => {
+        element.scrollTo?.({ ...saved, behavior: 'instant' });
+        appliedTop = element.scrollTop;
+        appliedLeft = element.scrollLeft;
+        return Math.abs(appliedTop - saved.top) < 1 && Math.abs(appliedLeft - saved.left) < 1;
+      };
+      // A virtual list or an inline image can expand after the first layout.
+      // Retry a clamped position until it fits or the user scrolls elsewhere.
+      if (!restore() && inner && typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(() => {
+          if (restore()) stopRestoring();
+        });
+        observer.observe(inner);
+        element.addEventListener('scroll', onScroll);
+      }
+    }
+
+    return () => {
+      const restoring = observer !== undefined;
+      stopRestoring();
+      const current = useAppStore.getState().docs.find((doc) => doc.id === docId);
+      if (!restoring && current?.generation === generation) {
+        saveScrollPosition(docId, pane, { top: element.scrollTop, left: element.scrollLeft });
+      }
+    };
+  }, [content, docId, pane, ready, scroller]);
+}

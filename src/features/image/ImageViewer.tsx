@@ -1,3 +1,4 @@
+import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useRef, useState } from 'react';
 import { buildAssetUrl } from '../../shared/assetUrl';
 
@@ -14,6 +15,7 @@ export default function ImageViewer(props: {
   error: string | null;
   onZoomBy: (factor: number) => void;
 }): React.ReactElement {
+  const t = useTranslation();
   const { docId, assetId, zoom, fitToWindow, error, onZoomBy } = props;
   const [failed, setFailed] = useState(false);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -63,9 +65,9 @@ export default function ImageViewer(props: {
   if (error) {
     return (
       <div className="image-error" data-testid="image-error">
-        <p>图片无法显示</p>
+        <p>{t('imageDisplayFailed')}</p>
         <p className="muted">{error}</p>
-        <p className="muted">可尝试使用外部程序打开该文件。</p>
+        <p className="muted">{t('imageExternalHint')}</p>
       </div>
     );
   }
@@ -73,7 +75,7 @@ export default function ImageViewer(props: {
   if (!assetId)
     return (
       <div className="view-loading" role="status">
-        正在读取图片…
+        {t('imageLoading')}
       </div>
     );
 
@@ -91,12 +93,12 @@ export default function ImageViewer(props: {
       <div className="image-canvas">
         {failed ? (
           <div className="image-error" role="alert" data-testid="image-decode-error">
-            <p>图片解码失败(文件损坏或格式不符)。</p>
+            <p>{t('imageDecodeFailed')}</p>
           </div>
         ) : (
           <img
             src={url}
-            alt="document image"
+            alt={t('documentImage')}
             draggable={false}
             style={style}
             onError={() => setFailed(true)}

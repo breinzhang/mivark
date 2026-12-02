@@ -55,9 +55,13 @@ impl WatchService {
     }
 
     pub fn watch(&self, path: &Path) -> Result<(), FileError> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "文档缺少父目录", false))?;
+        let parent = path.parent().ok_or_else(|| {
+            FileError::new(
+                FileErrorCode::InvalidPath,
+                crate::locale::text("documentParentMissing"),
+                false,
+            )
+        })?;
         let mut watcher = self.watcher.lock().expect("watcher poisoned");
         {
             let mut paths = self.paths.lock().expect("watch paths poisoned");

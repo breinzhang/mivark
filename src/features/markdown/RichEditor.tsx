@@ -1,8 +1,10 @@
+import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useRef, useState } from 'react';
 import { createRichMarkdownAdapter, type RichMarkdownAdapterLike } from './richAdapter';
 import { registerFlush } from '../../documents/editorRegistry';
 import { stashRichEditor, takeStashedRichEditor } from './richStash';
 import { useAppStore } from '../../documents/store';
+import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { invoke } from '../../shared/ipc';
 import { buildAssetUrl } from '../../shared/assetUrl';
 import type { AssetInfo } from '../../shared/types';
@@ -26,12 +28,14 @@ import type { AssetInfo } from '../../shared/types';
 const JSDOM_ENV = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
 
 export default function RichEditor(props: { docId: string; text: string }): React.ReactElement {
+  const t = useTranslation();
   const { docId, text } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<RichMarkdownAdapterLike | null>(null);
   const [mountError, setMountError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
+  useDocumentScroll(docId, 'wysiwyg', hostRef, ready);
   const applyEdit = useAppStore((s) => s.applyEdit);
   const showSelectionToolbar = useAppStore((s) => s.prefs.showSelectionToolbar);
   const showBlockEditButtons = useAppStore((s) => s.prefs.showBlockEditButtons);
@@ -160,12 +164,7 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
             // the denial message must be written after it to stay visible.
             useAppStore.getState().setMode(docId, 'source');
             useAppStore.getState().setRichEligibility(docId, false, guard.reasons);
-            useAppStore
-              .getState()
-              .setGuardBanner(
-                docId,
-                `富文本编辑不可用：${guard.reasons.join('；')}。已切回源码模式。`,
-              );
+            useAppStore.getState().setGuardBanner(docId, 'richUnavailableBack');
             return;
           }
           subscribeAndRegister();
@@ -211,9 +210,11 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
       data-block-edit-buttons={showBlockEditButtons}
       ref={paneRef}
     >
-      {mountError ? <div className="editor-error">富文本初始化失败:{mountError}</div> : null}
+      {mountError ? (
+        <div className="editor-error">{t('richInitFailed', { error: mountError })}</div>
+      ) : null}
       {!ready && !mountError && !JSDOM_ENV ? (
-        <div className="editor-loading">正在初始化富文本编辑器…</div>
+        <div className="editor-loading">{t('richInitializing')}</div>
       ) : null}
       <div ref={hostRef} />
     </div>

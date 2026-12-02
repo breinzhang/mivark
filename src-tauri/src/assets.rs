@@ -47,7 +47,13 @@ impl AssetRegistry {
         let canonical = crate::paths::canonicalize_lenient(document_path)?;
         let root = canonical
             .parent()
-            .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "文档缺少父目录", false))?
+            .ok_or_else(|| {
+                FileError::new(
+                    FileErrorCode::InvalidPath,
+                    crate::locale::text("documentParentMissing"),
+                    false,
+                )
+            })?
             .to_path_buf();
         self.roots
             .lock()
@@ -60,14 +66,14 @@ impl AssetRegistry {
         let mime = files::sniff_image_kind(bytes).ok_or_else(|| {
             FileError::new(
                 FileErrorCode::AssetTypeDenied,
-                format!("内容不是支持的图片类型: {}", path.display()),
+                crate::locale::detail("unsupportedImagePath", path.display()),
                 false,
             )
         })?;
         if !ALLOWED_MIME.contains(&mime) {
             return Err(FileError::new(
                 FileErrorCode::AssetTypeDenied,
-                format!("MIME 不在白名单: {mime}"),
+                crate::locale::detail("imageMimeDenied", mime),
                 false,
             ));
         }
@@ -75,7 +81,7 @@ impl AssetRegistry {
         if size > files::IMAGE_INLINE_MAX {
             return Err(FileError::new(
                 FileErrorCode::FileTooLarge,
-                format!("图片超过 50MiB 上限: {size} 字节"),
+                crate::locale::detail("assetTooLarge", size),
                 true,
             ));
         }
@@ -95,7 +101,7 @@ impl AssetRegistry {
         if reference.is_empty() {
             return Err(FileError::new(
                 FileErrorCode::AssetOutsideRoot,
-                "引用为空",
+                crate::locale::text("emptyReference"),
                 false,
             ));
         }
@@ -110,7 +116,11 @@ impl AssetRegistry {
                 .get(document_id)
                 .cloned()
                 .ok_or_else(|| {
-                    FileError::new(FileErrorCode::AssetOutsideRoot, "文档未绑定根目录", false)
+                    FileError::new(
+                        FileErrorCode::AssetOutsideRoot,
+                        crate::locale::text("documentRootMissing"),
+                        false,
+                    )
                 })?;
             let joined = root.join(raw);
             let canonical = crate::paths::canonicalize_lenient(&joined)?;
@@ -118,7 +128,7 @@ impl AssetRegistry {
             if !canonical.starts_with(&root) {
                 return Err(FileError::new(
                     FileErrorCode::AssetOutsideRoot,
-                    format!("引用越界: {reference}"),
+                    crate::locale::detail("referenceOutsideRoot", reference),
                     false,
                 ));
             }
@@ -135,7 +145,7 @@ impl AssetRegistry {
         if meta.len() > files::IMAGE_INLINE_MAX {
             return Err(FileError::new(
                 FileErrorCode::FileTooLarge,
-                format!("图片超过 50MiB 上限: {} 字节", meta.len()),
+                crate::locale::detail("assetTooLarge", meta.len()),
                 true,
             ));
         }

@@ -36,6 +36,7 @@
 - **PDF Viewer (Read-Only)**
   - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
 - **Desktop Workflow**
+  - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
 
 ## Security & Privacy

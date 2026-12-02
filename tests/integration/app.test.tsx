@@ -70,8 +70,7 @@ function backendWith(
   return {
     read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
     reveal_path: () => Promise.resolve(),
-    sync_recent_menu: () => Promise.resolve(),
-    sync_projects_menu: () => Promise.resolve(),
+    sync_app_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),

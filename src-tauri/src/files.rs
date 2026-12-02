@@ -194,14 +194,14 @@ pub fn decode_text(bytes: &[u8]) -> Result<DecodedText, FileError> {
     if bytes.len() >= 2 && bytes[..2] == [0xff, 0xfe] {
         return Err(FileError::new(
             FileErrorCode::InvalidUtf8,
-            "文件是 UTF-16(LE BOM);Mivark 仅支持 UTF-8 文本,请先转码",
+            crate::locale::detail("unsupportedUtf16", "LE"),
             false,
         ));
     }
     if bytes.len() >= 2 && bytes[..2] == [0xfe, 0xff] {
         return Err(FileError::new(
             FileErrorCode::InvalidUtf8,
-            "文件是 UTF-16(BE BOM);Mivark 仅支持 UTF-8 文本,请先转码",
+            crate::locale::detail("unsupportedUtf16", "BE"),
             false,
         ));
     }
@@ -212,10 +212,7 @@ pub fn decode_text(bytes: &[u8]) -> Result<DecodedText, FileError> {
     let text = String::from_utf8(body.to_vec()).map_err(|e| {
         FileError::new(
             FileErrorCode::InvalidUtf8,
-            format!(
-                "文件不是有效 UTF-8(位置 {} 附近)",
-                e.utf8_error().valid_up_to()
-            ),
+            crate::locale::detail("invalidUtf8At", e.utf8_error().valid_up_to()),
             false,
         )
     })?;
@@ -282,12 +279,20 @@ pub fn read_head(path: &Path, n: u64) -> Result<Vec<u8>, FileError> {
 /// permissions are carried over; the temp file is removed on any failure so a
 /// failed save never truncates or corrupts the existing file.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "目标路径缺少父目录", false))?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| FileError::new(FileErrorCode::InvalidPath, "目标路径缺少文件名", false))?;
+    let dir = path.parent().ok_or_else(|| {
+        FileError::new(
+            FileErrorCode::InvalidPath,
+            crate::locale::text("targetParentMissing"),
+            false,
+        )
+    })?;
+    let file_name = path.file_name().ok_or_else(|| {
+        FileError::new(
+            FileErrorCode::InvalidPath,
+            crate::locale::text("targetNameMissing"),
+            false,
+        )
+    })?;
 
     #[cfg(unix)]
     let original_permissions = std::fs::metadata(path).ok().map(|m| m.permissions());

@@ -40,7 +40,7 @@ impl FileError {
     pub fn not_authorized(path: &str) -> Self {
         Self::new(
             FileErrorCode::NotAuthorized,
-            format!("路径未被用户授权,拒绝访问: {path}"),
+            crate::locale::detail("unauthorizedPath", path),
             false,
         )
     }

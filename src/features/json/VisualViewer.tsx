@@ -1,3 +1,6 @@
+import { getLocale, t as currentTranslation } from '../../shared/i18n/locale';
+import { useLocale, useTranslation } from '../../shared/i18n/react';
+import type { Locale, Translator } from '../../shared/i18n/messages';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChangeSet } from '@codemirror/state';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -15,6 +18,7 @@ const PAGE_SIZE = 50;
 type Branch = { result: JsonPage; offset: number } | { error: string; offset: number };
 type Snapshot = {
   text: string;
+  locale: Locale;
   branches: Map<string, Branch>;
   error?: { text: string; line?: number };
 };
@@ -40,11 +44,13 @@ type Row =
   | { kind: 'page'; id: string; depth: number; parent: string; total: number; offset: number }
   | { kind: 'loading' | 'error'; id: string; depth: number; message: string };
 
-function countLabel(type: JsonValueType, count: number): string {
-  const label = TYPE_LABELS[type];
-  if (type === 'array') return `${label} · ${count.toLocaleString()} 项`;
-  if (type === 'object') return `${label} · ${count.toLocaleString()} 个字段`;
-  return label;
+function countLabel(type: JsonValueType, count: number, locale: Locale, t: Translator): string {
+  const label = t(TYPE_LABELS[type]);
+  if (type !== 'array' && type !== 'object') return label;
+  const size = t(type === 'array' ? 'jsonItems' : 'jsonFields', {
+    count: count.toLocaleString(locale),
+  });
+  return `${label} · ${size}`;
 }
 
 function childPointer(parent: string, key: string): string {
@@ -65,7 +71,7 @@ function branchAfterRemoval(path: string, removed: string): string | null {
   return prefix + (member - 1) + (nextSlash === -1 ? '' : path.slice(nextSlash));
 }
 
-function visibleRows(branches: Map<string, Branch>, expanded: Set<string>): Row[] {
+function visibleRows(branches: Map<string, Branch>, expanded: Set<string>, t: Translator): Row[] {
   const rows: Row[] = [];
 
   const visit = (parent: string, depth: number, pointer = '') => {
@@ -75,7 +81,7 @@ function visibleRows(branches: Map<string, Branch>, expanded: Set<string>): Row[
         kind: branch ? 'error' : 'loading',
         id: `status:${parent}`,
         depth,
-        message: branch?.error ?? '正在加载…',
+        message: branch?.error ?? t('jsonLoading'),
       });
       return;
     }
@@ -102,7 +108,7 @@ function visibleRows(branches: Map<string, Branch>, expanded: Set<string>): Row[
           ? `[${key}]`
           : key.length > JSON_VISUAL_LIMITS.previewLength
             ? `${key.slice(0, JSON_VISUAL_LIMITS.previewLength)}…`
-            : key || (id ? '""' : '值');
+            : key || (id ? '""' : t('jsonValue'));
       const fieldPointer = id ? childPointer(pointer, key) : '';
       rows.push({ kind: 'value', id, parent, depth, label, entry, pointer: fieldPointer });
       if (entry.hasChildren && expanded.has(id)) visit(id, depth + 1, fieldPointer);
@@ -122,6 +128,8 @@ export default function VisualViewer({
   onEdit: () => void;
   onChange: (text: string, previous: string) => boolean;
 }): React.ReactElement {
+  const t = useTranslation();
+  const locale = useLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<{ client: JsonClient; text: string; ready: boolean } | null>(null);
@@ -161,7 +169,12 @@ export default function VisualViewer({
         try {
           client = createJsonClient();
         } catch (error) {
-          setSnapshot({ text: rawText, branches: new Map(), error: { text: String(error) } });
+          setSnapshot({
+            text: rawText,
+            locale,
+            branches: new Map(),
+            error: { text: String(error) },
+          });
           return;
         }
         const request = { client, text: rawText, ready: false };
@@ -174,9 +187,10 @@ export default function VisualViewer({
             if (!response.ok) {
               setSnapshot({
                 text: rawText,
+                locale,
                 branches: new Map(),
                 error: {
-                  text: `JSON 解析失败：${response.error}`,
+                  text: response.error,
                   line:
                     response.offset === undefined
                       ? undefined
@@ -210,14 +224,19 @@ export default function VisualViewer({
               setRemovedCount((count) => count + 1);
               pendingRemoval.current = null;
             }
-            setSnapshot({ text: rawText, branches: new Map(entries) });
+            setSnapshot({ text: rawText, locale, branches: new Map(entries) });
             for (const [parent, offset] of pages.current) {
               if (offsets.get(parent) !== offset) void loadPage(parent, offset);
             }
           })
           .catch((error: Error) => {
             if (clientRef.current === request) {
-              setSnapshot({ text: rawText, branches: new Map(), error: { text: error.message } });
+              setSnapshot({
+                text: rawText,
+                locale,
+                branches: new Map(),
+                error: { text: error.message },
+              });
             }
           });
       },
@@ -228,11 +247,11 @@ export default function VisualViewer({
       if (clientRef.current === session) clientRef.current = null;
       session?.client.dispose();
     };
-  }, [loadPage, rawText]);
+  }, [loadPage, rawText, locale]);
 
   const rows = useMemo(
-    () => (snapshot ? visibleRows(snapshot.branches, expanded) : []),
-    [snapshot, expanded],
+    () => (snapshot ? visibleRows(snapshot.branches, expanded, t) : []),
+    [snapshot, expanded, t],
   );
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -257,7 +276,7 @@ export default function VisualViewer({
           if (row.kind !== 'value') continue;
           const { entry } = row;
           const value = entry.hasChildren
-            ? countLabel(entry.type, entry.childCount)
+            ? countLabel(entry.type, entry.childCount, getLocale(), currentTranslation)
             : entry.preview;
           if (!query.getCursor(searchText(`${row.label}\n${value}`)).next().done) yield row.id;
         }
@@ -371,14 +390,14 @@ export default function VisualViewer({
   const rootPage = root && 'result' in root ? root.result : null;
   const parseError =
     snapshot?.error ?? (root && 'error' in root ? { text: root.error } : undefined);
-  const addingDisabled = locked || snapshot?.text !== rawText;
+  const addingDisabled = locked || snapshot?.text !== rawText || snapshot.locale !== locale;
 
   return (
     <div className="json-visual-viewer" data-testid="json-visual" ref={hostRef}>
       {rootPage ? (
         <div className="json-visual-header">
-          <strong>根数据</strong>
-          <span>{countLabel(rootPage.kind, rootPage.total)}</span>
+          <strong>{t('jsonRoot')}</strong>
+          <span>{countLabel(rootPage.kind, rootPage.total, locale, t)}</span>
           {rootPage.kind === 'object' || rootPage.kind === 'array' ? (
             <AddJsonField
               object={rootPage.kind === 'object'}
@@ -388,21 +407,30 @@ export default function VisualViewer({
           ) : null}
         </div>
       ) : null}
-      <div className="json-visual-scroll" ref={scrollRef} tabIndex={0} aria-label="JSON 表单字段">
+      <div
+        className="json-visual-scroll"
+        ref={scrollRef}
+        tabIndex={0}
+        aria-label={t('jsonFormFields')}
+      >
         {parseError ? (
           <div className="json-visual-message" data-testid="json-visual-error" role="alert">
-            <p>{parseError.text}</p>
-            {parseError.line !== undefined ? <p>约第 {parseError.line} 行</p> : null}
+            <p>{t('jsonParseFailed', { error: parseError.text })}</p>
+            {parseError.line !== undefined ? (
+              <p>{t('approxLine', { line: parseError.line })}</p>
+            ) : null}
             <button type="button" onClick={onEdit}>
-              回到原文
+              {t('backToRaw')}
             </button>
           </div>
         ) : !root ? (
           <p className="json-visual-empty" role="status">
-            正在解析 JSON…
+            {t('jsonParsing')}
           </p>
         ) : rootPage?.total === 0 ? (
-          <p className="json-visual-empty">{rootPage.kind === 'array' ? '空数组' : '空对象'}</p>
+          <p className="json-visual-empty">
+            {rootPage.kind === 'array' ? t('emptyArray') : t('emptyObject')}
+          </p>
         ) : (
           <div className="json-visual-list" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((item) => {
@@ -475,7 +503,7 @@ export default function VisualViewer({
                         disabled={locked || row.offset === 0}
                         onClick={() => void loadPage(row.parent, row.offset - PAGE_SIZE)}
                       >
-                        上一页
+                        {t('previousPage')}
                       </button>
                       <span>
                         {(row.offset + 1).toLocaleString()}–
@@ -487,7 +515,7 @@ export default function VisualViewer({
                         disabled={locked || row.offset + PAGE_SIZE >= row.total}
                         onClick={() => void loadPage(row.parent, row.offset + PAGE_SIZE)}
                       >
-                        下一页
+                        {t('nextPage')}
                       </button>
                     </div>
                   ) : (

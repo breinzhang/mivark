@@ -1,3 +1,4 @@
+import { subscribeLocale, t } from '../../shared/i18n/locale';
 import { SearchQuery } from '@codemirror/search';
 
 const icons = {
@@ -35,22 +36,18 @@ function icon(name: Icon): SVGSVGElement {
   return svg;
 }
 
-function button(name: Icon, label: string, run: () => void): HTMLButtonElement {
+function button(name: Icon, run: () => void): HTMLButtonElement {
   const node = element('button', 'search-button');
   node.type = 'button';
   node.name = name;
-  node.title = label;
-  node.setAttribute('aria-label', label);
   node.append(icon(name));
   node.onclick = run;
   return node;
 }
 
-function field(name: string, label: string): HTMLInputElement {
+function field(name: string): HTMLInputElement {
   const node = element('input', 'document-search-input');
   node.name = name;
-  node.placeholder = label + '…';
-  node.setAttribute('aria-label', label);
   node.autocomplete = 'off';
   node.spellcheck = false;
   return node;
@@ -74,39 +71,38 @@ export function createSearchBar({
   let query = initialQuery ?? new SearchQuery({ search: '' });
   const dom = element('div', 'document-search');
   dom.setAttribute('role', 'search');
-  dom.setAttribute('aria-label', '文档搜索');
 
   const main = element('div', 'search-row');
   const box = element('div', 'search-field');
-  const find = field('search', '查找');
+  const find = field('search');
   find.setAttribute('main-field', 'true');
   box.append(icon('find'), find);
-  const replacement = field('replace', '替换');
+  const replacement = field('replace');
   const options = {
-    caseSensitive: { icon: 'case', label: '区分大小写' },
-    wholeWord: { icon: 'word', label: '全字匹配' },
-    regexp: { icon: 'regex', label: '正则表达式' },
+    caseSensitive: { icon: 'case', label: 'caseSensitive' },
+    wholeWord: { icon: 'word', label: 'wholeWord' },
+    regexp: { icon: 'regex', label: 'regexp' },
   } as const;
   const toggles = Object.entries(options).map(([key, option]) => {
     const flag = key as keyof typeof options;
-    const control = button(option.icon, option.label, () => {
+    const control = button(option.icon, () => {
       commit({ [flag]: !query[flag] });
     });
-    return { flag, control };
+    return { flag, control, label: option.label };
   });
   box.append(...toggles.map(({ control }) => control));
-  const previous = button('previous', '上一个匹配', () => navigate(-1));
-  const next = button('next', '下一个匹配', () => navigate(1));
+  const previous = button('previous', () => navigate(-1));
+  const next = button('next', () => navigate(1));
   const count = element('output', 'search-count');
   count.setAttribute('aria-live', 'polite');
-  const select = selectAll ? button('select', '全选匹配', selectAll) : null;
-  const clear = button('close', '关闭搜索', close);
+  const select = selectAll ? button('select', selectAll) : null;
+  const clear = button('close', close);
 
   const replacementRow = element('div', 'search-row search-replace-row');
   replacementRow.hidden = true;
-  const replaceOne = button('replace', '替换', () => replace?.(false));
-  const replaceAll = button('replaceAll', '全部替换', () => replace?.(true));
-  const replaceToggle = button('replace', '显示替换', () => {
+  const replaceOne = button('replace', () => replace?.(false));
+  const replaceAll = button('replaceAll', () => replace?.(true));
+  const replaceToggle = button('replace', () => {
     setReplaceOpen(replacementRow.hidden === true);
   });
   replaceToggle.name = 'toggleReplace';
@@ -133,9 +129,13 @@ export function createSearchBar({
     for (const { flag, control } of toggles) {
       control.setAttribute('aria-pressed', String(query[flag]));
     }
+    updateValidity();
+  }
+
+  function updateValidity() {
     const invalid = !!query.search && !query.valid;
     find.setAttribute('aria-invalid', String(invalid));
-    find.title = invalid ? '无效的正则表达式' : '';
+    find.title = invalid ? t('invalidRegexp') : '';
   }
 
   function commit(patch?: Partial<SearchQuery>) {
@@ -155,9 +155,36 @@ export function createSearchBar({
     if (!open && replacementRow.contains(document.activeElement)) find.focus();
     replacementRow.hidden = !open;
     replaceToggle.setAttribute('aria-expanded', String(open));
-    const label = open ? '隐藏替换' : '显示替换';
-    replaceToggle.title = label;
-    replaceToggle.setAttribute('aria-label', label);
+    updateReplaceLabel();
+  }
+
+  function labelButton(button: HTMLButtonElement, label: string) {
+    button.title = label;
+    button.setAttribute('aria-label', label);
+  }
+
+  function updateReplaceLabel() {
+    labelButton(replaceToggle, t(replacementRow.hidden ? 'showReplace' : 'hideReplace'));
+  }
+
+  function translateLabels() {
+    dom.setAttribute('aria-label', t('documentSearch'));
+    for (const [input, label] of [
+      [find, t('find')],
+      [replacement, t('replace')],
+    ] as const) {
+      input.placeholder = label + '…';
+      input.setAttribute('aria-label', label);
+    }
+    for (const { control, label } of toggles) labelButton(control, t(label));
+    labelButton(previous, t('previousMatch'));
+    labelButton(next, t('nextMatch'));
+    labelButton(clear, t('closeSearch'));
+    if (select) labelButton(select, t('selectMatches'));
+    labelButton(replaceOne, t('replace'));
+    labelButton(replaceAll, t('replaceAll'));
+    updateReplaceLabel();
+    updateValidity();
   }
 
   function setCount(index: number, total: number, capped = false) {
@@ -185,7 +212,10 @@ export function createSearchBar({
   setQuery(query);
   setReplaceOpen(false);
   setCount(0, 0);
+  translateLabels();
+  const dispose = subscribeLocale(translateLabels);
   return {
+    dispose,
     dom,
     setQuery,
     setCount,

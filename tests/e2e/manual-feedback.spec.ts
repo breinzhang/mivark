@@ -51,6 +51,83 @@ test('B03 choosing another folder closes old tabs', async ({ page }) => {
   await expect(page.getByTestId('tab')).toHaveCount(0);
 });
 
+test('restores each open document’s scroll position after switching tabs', async ({ page }) => {
+  const markdown = (title: string) =>
+    Array.from({ length: 120 }, (_, index) => `## ${title} ${index}\n\nParagraph ${index}.`).join(
+      '\n\n',
+    );
+  await installMockIpc(page, {
+    files: {
+      '/proj/a.md': { kind: 'markdown', text: markdown('First') },
+      '/proj/b.md': { kind: 'markdown', text: markdown('Second') },
+      '/proj/data.json': {
+        kind: 'json',
+        text: JSON.stringify(
+          Array.from({ length: 300 }, (_, index) => index),
+          null,
+          2,
+        ),
+      },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+  await page.evaluate(() =>
+    (window as unknown as Harness).__mivark.openPaths([
+      '/proj/a.md',
+      '/proj/b.md',
+      '/proj/data.json',
+    ]),
+  );
+
+  const first = page.getByRole('tab', { name: 'a.md', exact: true });
+  const second = page.getByRole('tab', { name: 'b.md', exact: true });
+  const json = page.getByRole('tab', { name: 'data.json', exact: true });
+  const setScroll = (selector: string, top: number) =>
+    page.locator(selector).evaluate(async (el, offset) => {
+      el.scrollTop = offset;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return el.scrollTop;
+    }, top);
+  const scrollTop = (selector: string) => page.locator(selector).evaluate((el) => el.scrollTop);
+
+  await second.click();
+  const secondTop = await setScroll('.reader-scroll', 640);
+  expect(secondTop).toBe(640);
+
+  for (const [mode, selector] of [
+    ['read', '.reader-scroll'],
+    ['source', '.source-editor-wrap .cm-scroller'],
+    ['split', '.split-reader'],
+    ['wysiwyg', '.rich-editor-wrap > div:not([class])'],
+  ] as const) {
+    await first.click();
+    await page.getByTestId(`mode-${mode}`).click();
+    await expect
+      .poll(() => page.locator(selector).evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(2000);
+    const position = await setScroll(selector, 1600);
+    expect(position).toBeGreaterThan(1000);
+    await second.click();
+    await expect.poll(() => scrollTop('.reader-scroll')).toBe(secondTop);
+    await first.click();
+    await expect
+      .poll(async () => Math.abs((await scrollTop(selector)) - position))
+      .toBeLessThan(60);
+  }
+
+  await json.click();
+  const jsonScroller = '.raw-viewer .cm-scroller';
+  const jsonPosition = await setScroll(jsonScroller, 1200);
+  expect(jsonPosition).toBeGreaterThan(1000);
+  await first.click();
+  await json.click();
+  await expect
+    .poll(async () => Math.abs((await scrollTop(jsonScroller)) - jsonPosition))
+    .toBeLessThan(60);
+});
+
 test('find and replace highlight matches and preserve edits', async ({ page }) => {
   await open(page, '# apple\n\napple apple\n');
   await page.getByTestId('mode-source').click();
@@ -163,7 +240,11 @@ const diskText = (page: Page, path: string) =>
 test('settings persist font size and delayed autosave uses the save path', async ({ page }) => {
   await open(page, '# initial\n');
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
-  await page.getByLabel('字体', { exact: true }).selectOption('Menlo');
+  await page.getByRole('button', { name: /^字体 / }).click();
+  await page
+    .getByRole('radiogroup', { name: '字体' })
+    .getByRole('radio', { name: 'Menlo' })
+    .click();
   await page.getByLabel('字体大小', { exact: true }).fill('20');
   await page.getByLabel('自动保存已命名 Markdown').check();
   await page.getByLabel('自动保存延时', { exact: true }).fill('500');

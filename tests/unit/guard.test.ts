@@ -54,7 +54,7 @@ describe('assessRichEditEligibility (pre-mount, ADR-0002: verdict via round-trip
   it('still denies oversized files', () => {
     const guard = assessRichEditEligibility('a'.repeat(1024 * 1024 + 1));
     expect(guard.allowed).toBe(false);
-    expect(guard.reasons[0]).toContain('1 MiB');
+    expect(guard.reasons[0]?.key).toBe('richGuardSize');
   });
 });
 
@@ -180,7 +180,10 @@ describe('rich structural resource budget', () => {
     const over = boundary + 'last';
     const guard = assessRichEditEligibility(over);
     expect(guard.allowed).toBe(false);
-    expect(guard.reasons.join(' ')).toContain('结构复杂度');
+    expect(guard.reasons).toContainEqual({
+      key: 'richGuardComplexity',
+      params: { limit: MAX_RICH_NONEMPTY_LINES },
+    });
     expect(guard.markdownBody).toBe(over);
   });
   it('does not count blank lines or frontmatter as rendered body structure', () => {

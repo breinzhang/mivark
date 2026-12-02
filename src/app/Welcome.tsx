@@ -1,3 +1,5 @@
+import { t as currentTranslation } from '../shared/i18n/locale';
+import { useTranslation } from '../shared/i18n/react';
 import { useState } from 'react';
 import { Projects } from './Projects';
 import { useAppStore } from '../documents/store';
@@ -42,6 +44,7 @@ function WelcomeIcon({ kind }: { kind: Action | 'recent' }): React.ReactElement 
 }
 
 export function Welcome(): React.ReactElement {
+  const t = useTranslation();
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentFilesEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
   const runMenuAction = useAppStore((s) => s.runMenuAction);
@@ -51,8 +54,8 @@ export function Welcome(): React.ReactElement {
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
   const groups = recentFilesEnabled
     ? [
-        { label: '文件夹', entries: recentFiles.filter((entry) => entry.directory).slice(0, 4) },
-        { label: '文件', entries: recentFiles.filter((entry) => !entry.directory).slice(0, 5) },
+        { label: t('folder'), entries: recentFiles.filter((entry) => entry.directory).slice(0, 4) },
+        { label: t('file'), entries: recentFiles.filter((entry) => !entry.directory).slice(0, 5) },
       ].filter((group) => group.entries.length)
     : [];
 
@@ -62,9 +65,11 @@ export function Welcome(): React.ReactElement {
     try {
       await action();
     } catch (error) {
-      useAppStore
-        .getState()
-        .pushToast(`打开失败：${isFileError(error) ? describeFileError(error) : String(error)}`);
+      useAppStore.getState().pushToast(
+        currentTranslation('openFailed', {
+          error: isFileError(error) ? describeFileError(error) : String(error),
+        }),
+      );
     } finally {
       setPending(null);
     }
@@ -72,11 +77,7 @@ export function Welcome(): React.ReactElement {
 
   return (
     <div className="welcome-scroll">
-      <section
-        className="empty-state welcome"
-        data-testid="empty-state"
-        aria-label="欢迎使用 Mivark"
-      >
+      <section className="empty-state welcome" data-testid="empty-state" aria-label={t('welcome')}>
         <header className="welcome-header">
           <div className="welcome-mark" aria-hidden="true">
             <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
@@ -107,27 +108,27 @@ export function Welcome(): React.ReactElement {
             </svg>
           </div>
           <h1>Mivark</h1>
-          <p className="welcome-tagline">专注内容，自在书写。</p>
-          <p className="welcome-description">Markdown 编辑 · JSON、PDF 与图片查看</p>
+          <p className="welcome-tagline">{t('welcomeTagline')}</p>
+          <p className="welcome-description">{t('welcomeDescription')}</p>
         </header>
         <div className="welcome-columns">
           <section className="welcome-start" aria-labelledby="welcome-start-title">
-            <h2 id="welcome-start-title">从这里开始</h2>
+            <h2 id="welcome-start-title">{t('getStarted')}</h2>
             {(
               [
                 {
                   key: 'new',
-                  label: '新建文档',
-                  detail: '写下新的想法',
+                  label: t('newDocument'),
+                  detail: t('newDocumentDetail'),
                   shortcut: `${modifier} N`,
                 },
                 {
                   key: 'open',
-                  label: '打开文件',
-                  detail: 'Markdown、JSON、PDF 或图片',
+                  label: t('openFile'),
+                  detail: t('openFileDetail'),
                   shortcut: `${modifier} O`,
                 },
-                { key: 'open-folder', label: '打开文件夹', detail: '浏览文件，轻松切换' },
+                { key: 'open-folder', label: t('openFolder'), detail: t('openFolderDetail') },
               ] as const
             ).map(({ key, label, detail, ...rest }) => (
               <button
@@ -142,7 +143,7 @@ export function Welcome(): React.ReactElement {
                   <WelcomeIcon kind={key} />
                 </span>
                 <span className="welcome-action-copy">
-                  <strong>{pending === key ? '正在打开…' : label}</strong>
+                  <strong>{pending === key ? t('opening') : label}</strong>
                   <span>{detail}</span>
                 </span>
                 {'shortcut' in rest ? <kbd>{rest.shortcut}</kbd> : null}
@@ -152,10 +153,10 @@ export function Welcome(): React.ReactElement {
           </section>
           <section className="welcome-recent" aria-labelledby="welcome-recent-title">
             <div className="welcome-section-heading">
-              <h2 id="welcome-recent-title">最近打开</h2>
+              <h2 id="welcome-recent-title">{t('recent')}</h2>
               {groups.length ? (
                 <button type="button" className="welcome-clear" onClick={clearRecentFiles}>
-                  清空记录
+                  {t('clearRecent')}
                 </button>
               ) : null}
             </div>
@@ -180,7 +181,7 @@ export function Welcome(): React.ReactElement {
                           >
                             <WelcomeIcon kind={directory ? 'open-folder' : 'open'} />
                             <span>
-                              <strong>{pending === path ? '正在打开…' : name}</strong>
+                              <strong>{pending === path ? t('opening') : name}</strong>
                               <small>{parent}</small>
                             </span>
                           </button>
@@ -193,19 +194,15 @@ export function Welcome(): React.ReactElement {
             ) : (
               <div className="welcome-recent-empty">
                 <WelcomeIcon kind="recent" />
-                <p>{recentFilesEnabled ? '还没有最近打开的记录' : '最近打开记录已关闭'}</p>
-                <span>
-                  {recentFilesEnabled
-                    ? '打开过的文件和文件夹会显示在这里。'
-                    : '仍可通过左侧入口打开本地文件。'}
-                </span>
+                <p>{recentFilesEnabled ? t('noRecent') : t('recentDisabled')}</p>
+                <span>{recentFilesEnabled ? t('recentEmptyHint') : t('recentDisabledHint')}</span>
               </div>
             )}
           </section>
         </div>
         <footer className="welcome-footer">
-          也可以将文件或文件夹拖入窗口
-          <span>本地优先 · 无需账号</span>
+          {t('dropFilesHint')}
+          <span>{t('localOnly')}</span>
         </footer>
       </section>
     </div>

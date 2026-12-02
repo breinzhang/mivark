@@ -1,3 +1,4 @@
+import { useTranslation } from '../shared/i18n/react';
 import {
   createContext,
   useContext,
@@ -17,7 +18,7 @@ import { ContextMenu, type MenuItem } from './ContextMenu';
 import {
   copyText,
   isMac,
-  revealLabel,
+  revealLabelKey,
   revealPath,
   absolutePath,
   relativePath,
@@ -115,6 +116,7 @@ const useTree = () => useContext(Tree)!;
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
 function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
+  const t = useTranslation();
   const tree = useTree();
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
@@ -135,7 +137,7 @@ function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
     <input
       ref={input}
       className="explorer-rename"
-      aria-label="项目名称"
+      aria-label={t('projectName')}
       defaultValue={entry.name}
       readOnly={tree.pending}
       onBlur={() => cancel(null)}
@@ -267,9 +269,10 @@ function TreeRow({
 }
 
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
+  const t = useTranslation();
   const { version, editing, newFolder } = useTree();
   const [listing, setListing] = useState<DirListing | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
@@ -281,7 +284,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
         }
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setError(isFileError(reason) ? describeFileError(reason) : String(reason));
+        if (!cancelled) setError(reason);
       });
     return () => {
       cancelled = true;
@@ -291,8 +294,8 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
   if (error) {
     return (
       <div className="explorer-message explorer-error" role="alert">
-        <strong>无法读取文件夹</strong>
-        <span>{error}</span>
+        <strong>{t('folderReadError')}</strong>
+        <span>{isFileError(error) ? describeFileError(error) : String(error)}</span>
         <button
           type="button"
           onClick={() => {
@@ -300,7 +303,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
             setAttempt((value) => value + 1);
           }}
         >
-          重试
+          {t('retry')}
         </button>
       </div>
     );
@@ -308,7 +311,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
   if (!listing)
     return (
       <div className="explorer-message muted" role="status">
-        加载中…
+        {t('loading')}
       </div>
     );
   // A new empty folder needs a row long enough for the inline rename.
@@ -327,12 +330,15 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
         .map((entry) => (
           <TreeRow key={entry.path} entry={entry} parent={path} depth={depth} />
         ))}
-      {listing.truncated ? <div className="explorer-message muted">仅显示前 2000 项。</div> : null}
+      {listing.truncated ? (
+        <div className="explorer-message muted">{t('explorerLimit')}</div>
+      ) : null}
     </>
   );
 }
 
 export default function Explorer({ root }: { root: string }): React.ReactElement {
+  const t = useTranslation();
   const visible = useAppStore((s) => s.explorerVisible);
   const workspaceAction = useAppStore((s) => s.workspaceAction);
   const openPaths = useAppStore((s) => s.openPaths);
@@ -453,44 +459,44 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     };
     if (entry.isDir)
       items.push(
-        { label: '新建文件', run: () => create(false) },
-        { label: '新建文件夹', run: () => create(true) },
+        { label: t('newFile'), run: () => create(false) },
+        { label: t('newFolder'), run: () => create(true) },
       );
     if (isRoot)
       items.push({
-        label: isProject ? '已添加到项目' : '添加到项目',
+        label: isProject ? t('projectAdded') : t('addProject'),
         disabled: isProject,
         run: () => addProject(root),
       });
     if (!isRoot)
       items.push(
-        { label: '重命名', run: () => setEditing(entry.path) },
+        { label: t('rename'), run: () => setEditing(entry.path) },
         {
-          label: '复制一份',
+          label: t('duplicate'),
           run: () =>
             void perform({ kind: 'transfer', path: entry.path, parent, cut: false }, setSelected),
         },
-        { label: '拷贝', run: () => setClipboard({ path: entry.path, cut: false }) },
-        { label: '剪切', run: () => setClipboard({ path: entry.path, cut: true }) },
+        { label: t('copy'), run: () => setClipboard({ path: entry.path, cut: false }) },
+        { label: t('cut'), run: () => setClipboard({ path: entry.path, cut: true }) },
       );
     items.push(
-      { label: '粘贴', disabled: !clipboard, run: paste },
+      { label: t('paste'), disabled: !clipboard, run: paste },
       {
-        label: revealLabel,
+        label: t(revealLabelKey),
         run: () => void revealPath(entry.path).catch(showError),
       },
       {
-        label: '拷贝相对路径',
+        label: t('copyRelativePath'),
         run: () => void copyText(relativePath(entry.path, root) ?? entry.name).catch(showError),
       },
       {
-        label: '拷贝绝对路径',
+        label: t('copyAbsolutePath'),
         run: () => void copyText(absolutePath(entry.path)).catch(showError),
       },
     );
     if (!isRoot)
       items.push({
-        label: '删除',
+        label: t('delete'),
         danger: true,
         run: () =>
           void perform({ kind: 'trash', path: entry.path }, () => {
@@ -507,7 +513,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       className="explorer"
       id="workspace-explorer"
       data-testid="explorer"
-      aria-label="文件浏览器"
+      aria-label={t('fileExplorer')}
       hidden={!visible}
       style={{ width }}
     >
@@ -553,7 +559,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         className="explorer-resize"
         role="separator"
         aria-orientation="vertical"
-        aria-label="侧边栏宽度"
+        aria-label={t('sidebarWidth')}
         aria-valuemin={160}
         aria-valuemax={Math.min(580, window.innerWidth - 280)}
         aria-valuenow={width}

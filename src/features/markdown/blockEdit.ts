@@ -1,3 +1,4 @@
+import { subscribeLocale, t } from '../../shared/i18n/locale';
 import { Plugin, TextSelection } from '@milkdown/kit/prose/state';
 import type { Node as MarkdownNode } from '@milkdown/kit/prose/model';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -45,8 +46,12 @@ export function blockEditPlugin(
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'mivark-block-edit icon-button';
-      button.title = '编辑段落，按住可拖动';
-      button.setAttribute('aria-label', '编辑段落');
+      const translateButton = () => {
+        button.title = t('editParagraphDrag');
+        button.setAttribute('aria-label', t('editParagraph'));
+      };
+      translateButton();
+      const offLocale = subscribeLocale(translateButton);
       button.textContent = '⋮';
       button.hidden = true;
       const guide = document.createElement('div');
@@ -157,6 +162,7 @@ export function blockEditPlugin(
           }
         },
         destroy() {
+          offLocale();
           host.removeEventListener('pointermove', move);
           host.removeEventListener('pointerleave', leave);
           button.remove();

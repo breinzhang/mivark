@@ -1,3 +1,4 @@
+import { createTranslator, defaultLocale, type Translator } from '../../shared/i18n/messages';
 // Pure JSON browsing logic shared by the worker and the test suite.
 // Parsing happens inside the worker; this module never touches the DOM.
 import { parser } from '@lezer/json';
@@ -51,11 +52,16 @@ export function tryParseJson(text: string): { ok: true; value: unknown } | Parse
 type JsonNode = NonNullable<ReturnType<typeof parser.parse>['topNode']['firstChild']>;
 type JsonDocument = { text: string; root: JsonNode };
 
-export function parseJsonDocument(text: string): { ok: true; document: JsonDocument } | ParsedErr {
+const defaultTranslation = createTranslator(defaultLocale);
+
+export function parseJsonDocument(
+  text: string,
+  t: Translator = defaultTranslation,
+): { ok: true; document: JsonDocument } | ParsedErr {
   const result = tryParseJson(text);
   if (!result.ok) return result;
   const root = parser.parse(text).topNode.firstChild;
-  if (!root) return { ok: false, error: '空 JSON 文档' };
+  if (!root) return { ok: false, error: t('emptyJson') };
   return { ok: true, document: { text, root } };
 }
 
@@ -92,48 +98,54 @@ function memberValue(node: JsonNode): JsonNode {
   return node.name === 'Property' ? node.lastChild! : node;
 }
 
-const NEW_FIELD = '新字段';
-
 function propertyName(text: string, node: JsonNode): string {
   return JSON.parse(text.slice(node.from, node.to)) as string;
 }
 
-function countNewField(text: string, keyNode: JsonNode | null): number {
+function countNewField(text: string, keyNode: JsonNode | null, baseName: string): number {
   if (!keyNode) return 0;
   const token = text.slice(keyNode.from, keyNode.to);
-  if (!token.startsWith(`"${NEW_FIELD}`) && !token.includes('\\')) return 0;
+  if (!token.startsWith(`"${baseName}`) && !token.includes('\\')) return 0;
   const key = propertyName(text, keyNode);
-  const suffix = /^新字段(?: ([1-9]\d*))?$/.exec(key);
-  if (!suffix) return 0;
-  const number = Number(suffix[1] ?? 1);
+  if (key === baseName) return 1;
+  if (!key.startsWith(baseName)) return 0;
+  const suffix = key.slice(baseName.length);
+  if (!/^ [1-9]\d*$/.test(suffix)) return 0;
+  const number = Number(suffix);
   return Number.isSafeInteger(number) ? number : 0;
 }
 
-function nextFieldName(used: Set<number>): string {
+function nextFieldName(used: Set<number>, baseName: string): string {
   let next = 1;
   while (used.has(next)) next++;
-  return next === 1 ? NEW_FIELD : `${NEW_FIELD} ${next}`;
+  return next === 1 ? baseName : `${baseName} ${next}`;
 }
 
-function summarizeMembers(text: string, node: JsonNode) {
+function summarizeMembers(text: string, node: JsonNode, baseName: string) {
   let total = 0;
   const object = node.name === 'Object';
   const used = new Set<number>();
   for (let member = firstMember(node); member; member = nextMember(member)) {
     total++;
     if (object) {
-      const fieldNumber = countNewField(text, member.getChild('PropertyName'));
+      const fieldNumber = countNewField(text, member.getChild('PropertyName'), baseName);
       if (fieldNumber) used.add(fieldNumber);
     }
   }
-  return { total, nextKey: object ? nextFieldName(used) : undefined };
+  return { total, nextKey: object ? nextFieldName(used, baseName) : undefined };
 }
 
-function describeEntry(text: string, member: JsonNode, index: number, root = false): JsonEntry {
+function describeEntry(
+  text: string,
+  member: JsonNode,
+  index: number,
+  baseName: string,
+  root = false,
+): JsonEntry {
   const value = memberValue(member);
   const type = nodeType(value);
   const hasChildren = type === 'object' || type === 'array';
-  const summary = hasChildren ? summarizeMembers(text, value) : null;
+  const summary = hasChildren ? summarizeMembers(text, value, baseName) : null;
   const display: string = hasChildren
     ? ''
     : type === 'string'
@@ -173,17 +185,19 @@ export function getChildren(
   branch: string,
   offset: number,
   limit: number,
+  t: Translator = defaultTranslation,
 ): JsonPage {
+  const baseName = t('newFieldName');
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) {
-    throw new Error('非法分页参数');
+    throw new Error(t('invalidPagination'));
   }
   const indices = branch === '' ? [] : branch.split('/').slice(1).map(Number);
-  if (indices.length > JSON_VISUAL_LIMITS.maxDepth) throw new Error('超出安全深度');
+  if (indices.length > JSON_VISUAL_LIMITS.maxDepth) throw new Error(t('jsonDepthExceeded'));
   let node = document.root;
   for (const index of indices) {
     let child = firstMember(node);
     for (let i = 0; child && i < index; i++) child = nextMember(child);
-    if (!child || !Number.isSafeInteger(index) || index < 0) throw new Error('字段已不存在');
+    if (!child || !Number.isSafeInteger(index) || index < 0) throw new Error(t('jsonFieldMissing'));
     node = memberValue(child);
   }
 
@@ -198,7 +212,7 @@ export function getChildren(
       to,
       nodes:
         branch === '' && offset === 0 && count > 0
-          ? [describeEntry(document.text, node, 0, true)]
+          ? [describeEntry(document.text, node, 0, baseName, true)]
           : [],
       total: branch === '' ? 1 : 0,
     };
@@ -208,11 +222,11 @@ export function getChildren(
   const used = new Set<number>();
   for (let member = firstMember(node); member; member = nextMember(member), total++) {
     if (kind === 'object') {
-      const fieldNumber = countNewField(document.text, member.getChild('PropertyName'));
+      const fieldNumber = countNewField(document.text, member.getChild('PropertyName'), baseName);
       if (fieldNumber) used.add(fieldNumber);
     }
     if (total >= offset && nodes.length < count) {
-      nodes.push(describeEntry(document.text, member, total));
+      nodes.push(describeEntry(document.text, member, total, baseName));
     }
   }
   return {
@@ -221,19 +235,19 @@ export function getChildren(
     to,
     nodes,
     total,
-    nextKey: kind === 'object' ? nextFieldName(used) : undefined,
+    nextKey: kind === 'object' ? nextFieldName(used, baseName) : undefined,
   };
 }
 
 const FORMAT_MAX_BYTES = 32 * 1024 * 1024;
 
 /** Format whitespace only. JSON.parse/stringify would round numbers and drop duplicate keys. */
-export function formatJson(text: string): string {
+export function formatJson(text: string, t: Translator = defaultTranslation): string {
   if (text.length > FORMAT_MAX_BYTES || new TextEncoder().encode(text).length > FORMAT_MAX_BYTES) {
-    throw new Error('JSON 内容超过 32 MiB，无法格式化。');
+    throw new Error(t('jsonFormatTooLarge'));
   }
   const result = tryParseJson(text);
-  if (!result.ok) throw new Error(`JSON 解析失败：${result.error}`);
+  if (!result.ok) throw new Error(t('jsonParseFailed', { error: result.error }));
   let formatted = '';
   let depth = 0;
   let previous = '';
@@ -249,7 +263,7 @@ export function formatJson(text: string): string {
       if ((opened && !closing) || (closing && !opened) || previous === ',') {
         const indent = depth * 2;
         if (formatted.length + indent + token.length > FORMAT_MAX_BYTES) {
-          throw new Error('格式化结果超过 32 MiB。');
+          throw new Error(t('jsonFormattedTooLarge'));
         }
         formatted += '\n' + ' '.repeat(indent);
       }
@@ -260,7 +274,7 @@ export function formatJson(text: string): string {
     });
   formatted += '\n';
   if (new TextEncoder().encode(formatted).length > FORMAT_MAX_BYTES) {
-    throw new Error('格式化结果超过 32 MiB。');
+    throw new Error(t('jsonFormattedTooLarge'));
   }
   return formatted;
 }

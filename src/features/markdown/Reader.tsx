@@ -1,3 +1,4 @@
+import { useTranslation } from '../../shared/i18n/react';
 import {
   createElement,
   useEffect,
@@ -12,6 +13,7 @@ import remarkGfm from 'remark-gfm';
 import { invoke } from '../../shared/ipc';
 import { buildAssetUrl } from '../../shared/assetUrl';
 import { useAppStore } from '../../documents/store';
+import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
@@ -77,6 +79,7 @@ export function SafeLink(props: {
   href: string | undefined;
   children?: ReactNode;
 }): React.ReactElement {
+  const t = useTranslation();
   const { documentId, href, children } = props;
   const external = !!href && SAFE_URL.test(href);
   const anchor = !!href && href.length > 1 && href.startsWith('#');
@@ -134,7 +137,7 @@ export function SafeLink(props: {
   return (
     <a
       href={blocked ? undefined : href}
-      title={blocked ? `已阻止的链接:${href ?? '(空)'}` : undefined}
+      title={blocked ? t('blockedLink', { link: href ?? t('emptyLink') }) : undefined}
       onClick={onClick}
     >
       {children}
@@ -149,6 +152,7 @@ export function SafeImage(props: {
   src: string | undefined;
   alt?: string;
 }): React.ReactElement {
+  const t = useTranslation();
   const { documentId, src, alt } = props;
   // Asset-root version (RR09): when the document moves to another directory
   // (saveAs), a previously resolved id points into the OLD root — reset and
@@ -160,26 +164,29 @@ export function SafeImage(props: {
   // Deterministic rejection is computed during render — no network, no state.
   const embedded = !!src && isEmbeddedImage(src);
   const blocked = !src
-    ? '空图片引用'
+    ? 'emptyImageReference'
     : /^(https?:|data:|blob:|javascript:)/i.test(src.trim())
-      ? '远程/内嵌图片已按安全策略阻止'
+      ? 'blockedImage'
       : null;
 
   const [state, setState] = useState<{
     resolved: string | null;
-    failed: string | null;
+    failed: boolean;
     src: string | undefined;
     rootRev: number;
-  }>({ resolved: null, failed: null, src, rootRev: assetRootRevision });
+  }>({ resolved: null, failed: false, src, rootRev: assetRootRevision });
   if (state.src !== src || state.rootRev !== assetRootRevision) {
     // Reset derived state when the reference or the asset root changes
     // (during render).
-    setState({ resolved: null, failed: null, src, rootRev: assetRootRevision });
+    setState({ resolved: null, failed: false, src, rootRev: assetRootRevision });
   }
   const resolved =
     !blocked && state.src === src && state.rootRev === assetRootRevision ? state.resolved : null;
-  const failed =
-    blocked ?? (state.src === src && state.rootRev === assetRootRevision ? state.failed : null);
+  const failed = blocked
+    ? t(blocked)
+    : state.src === src && state.rootRev === assetRootRevision && state.failed
+      ? t('imagePathUnavailable')
+      : null;
 
   useEffect(() => {
     if (embedded || blocked || state.src !== src || state.resolved || state.failed) return;
@@ -189,7 +196,7 @@ export function SafeImage(props: {
         if (!cancelled)
           setState({
             resolved: buildAssetUrl(documentId, asset.assetId),
-            failed: null,
+            failed: false,
             src,
             rootRev: assetRootRevision,
           });
@@ -198,7 +205,7 @@ export function SafeImage(props: {
         if (!cancelled)
           setState({
             resolved: null,
-            failed: '图片不可用(路径越界或不存在)',
+            failed: true,
             src,
             rootRev: assetRootRevision,
           });
@@ -221,13 +228,13 @@ export function SafeImage(props: {
   if (embedded) return <img src={src} alt={alt ?? ''} loading="lazy" />;
   if (failed) {
     return (
-      <span className="img-placeholder" role="img" aria-label={alt ?? 'image'}>
-        [图片不可用:{failed}]
+      <span className="img-placeholder" role="img" aria-label={alt ?? t('image')}>
+        {t('imageUnavailable', { reason: failed })}
       </span>
     );
   }
   if (!resolved) {
-    return <span className="img-placeholder">[图片加载中…]</span>;
+    return <span className="img-placeholder">{t('inlineImageLoading')}</span>;
   }
   return <img src={resolved} alt={alt ?? ''} loading="lazy" />;
 }
@@ -238,15 +245,26 @@ export function SafeImage(props: {
  */
 export { buildAssetUrl } from '../../shared/assetUrl';
 
+function ScrollableTable({ children }: { children?: ReactNode }): React.ReactElement {
+  const t = useTranslation();
+  return (
+    <div className="table-scroll" tabIndex={0} aria-label={t('scrollableTable')}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
 export default function Reader(props: {
   documentId: string;
   text: string;
   split?: boolean;
 }): React.ReactElement {
+  const t = useTranslation();
   const { documentId, text, split } = props;
   const paneRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
+  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, true, readerRef);
   useEffect(() => {
     const pane = paneRef.current;
     const scroller = scrollerRef.current;
@@ -283,11 +301,7 @@ export default function Reader(props: {
       img: (p: { src?: string; alt?: string }) => (
         <SafeImage documentId={documentId} src={p.src} alt={p.alt} />
       ),
-      table: ({ children }) => (
-        <div className="table-scroll" tabIndex={0} aria-label="表格，可横向滚动">
-          <table>{children}</table>
-        </div>
-      ),
+      table: ScrollableTable,
       ul: ({ className, children }) => (
         <ul className={className} role="list">
           {children}
@@ -327,7 +341,7 @@ export default function Reader(props: {
         className={split ? 'reader-scroll split-reader' : 'reader-scroll'}
         ref={scrollerRef}
         tabIndex={0}
-        aria-label="Markdown 阅读区"
+        aria-label={t('markdownReadingArea')}
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
           <ReactMarkdown

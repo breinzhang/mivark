@@ -1,3 +1,5 @@
+import { describeFileError } from '../../shared/errors';
+import { useTranslation } from '../../shared/i18n/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import './pdfCompatibility';
@@ -10,6 +12,7 @@ import {
 import { invoke } from '../../shared/ipc';
 import { isFileError } from '../../shared/types';
 import { useAppStore } from '../../documents/store';
+import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { pageRatio, PdfCanvas } from './PdfCanvas';
 import { PdfNavigation, type OutlineNode } from './PdfNavigation';
 
@@ -19,7 +22,11 @@ const assets = new URL(
 );
 const assetDirectory = (directory: string) => new URL(`${directory}/`, assets).href;
 const describeError = (error: unknown) =>
-  isFileError(error) || error instanceof Error ? error.message : String(error);
+  isFileError(error)
+    ? describeFileError(error)
+    : error instanceof Error
+      ? error.message
+      : String(error);
 
 const PAGE_GAP = 16;
 
@@ -40,8 +47,10 @@ function PdfPages({
   zoom: number;
   navigationOpen: boolean;
 }): React.ReactElement {
+  const t = useTranslation();
   const { pdf, ratio, outline } = loaded;
   const scroll = useRef<HTMLDivElement>(null);
+  const pageList = useRef<HTMLDivElement>(null);
   const viewer = useRef<HTMLElement>(null);
   const ratios = useRef(new Map<number, number>());
   const previousWidth = useRef(0);
@@ -83,6 +92,8 @@ function PdfPages({
     return () => cancelAnimationFrame(frame);
   }, [pages, pageWidth]);
 
+  useDocumentScroll(docId, 'pdf', scroll, availableWidth > 0, pageList);
+
   useEffect(() => {
     const element = viewer.current;
     if (!element) return;
@@ -105,18 +116,24 @@ function PdfPages({
   );
 
   return (
-    <section className="pdf-viewer" aria-label="PDF 阅读器" data-testid="pdf-viewer" ref={viewer}>
+    <section
+      className="pdf-viewer"
+      aria-label={t('pdfReader')}
+      data-testid="pdf-viewer"
+      ref={viewer}
+    >
       {navigationOpen ? (
         <PdfNavigation
           pdf={pdf}
           outline={outline}
           jump={(index) => pages.scrollToIndex(index, { align: 'start' })}
-          reportError={() => pushToast('无法定位该目录项')}
+          reportError={() => pushToast(t('pdfOutlineFailed'))}
         />
       ) : null}
-      <div className="pdf-scroll" ref={scroll} tabIndex={0} aria-label="PDF 页面">
+      <div className="pdf-scroll" ref={scroll} tabIndex={0} aria-label={t('pdfPages')}>
         <div
           className="pdf-virtual-list pdf-pages"
+          ref={pageList}
           style={{ height: pages.getTotalSize(), minWidth: pageWidth + 32 }}
         >
           {availableWidth > 0
@@ -149,8 +166,9 @@ export default function PdfViewer({
   zoom: number;
   navigationOpen: boolean;
 }): React.ReactElement {
+  const t = useTranslation();
   const [loaded, setLoaded] = useState<LoadedPdf | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     let active = true;
     let port: Worker | undefined;
@@ -191,11 +209,7 @@ export default function PdfViewer({
       })
       .catch((reason: unknown) => {
         if (!active) return;
-        setError(
-          reason instanceof Error && reason.name === 'PasswordException'
-            ? '此 PDF 需要密码，可使用外部程序打开。'
-            : describeError(reason),
-        );
+        setError(reason);
       });
 
     return () => {
@@ -212,17 +226,17 @@ export default function PdfViewer({
   if (error)
     return (
       <div className="pdf-notice" role="alert">
-        <strong>无法显示 PDF</strong>
-        <span>{error}</span>
+        <strong>{t('pdfDisplayFailed')}</strong>
+        <span>
+          {error instanceof Error && error.name === 'PasswordException'
+            ? t('pdfPasswordRequired')
+            : describeError(error)}
+        </span>
         <button
           type="button"
-          onClick={() =>
-            void invoke('open_external_file', { path }).catch((reason: unknown) =>
-              setError(describeError(reason)),
-            )
-          }
+          onClick={() => void invoke('open_external_file', { path }).catch(setError)}
         >
-          在外部程序打开
+          {t('openExternal')}
         </button>
       </div>
     );
@@ -230,7 +244,7 @@ export default function PdfViewer({
   if (!loaded)
     return (
       <div className="pdf-notice" role="status">
-        正在读取 PDF…
+        {t('pdfLoading')}
       </div>
     );
 

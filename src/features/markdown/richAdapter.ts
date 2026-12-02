@@ -1,3 +1,7 @@
+import { subscribeLocale } from '../../shared/i18n/locale';
+import type { MessageKey } from '../../shared/i18n/messages';
+import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
+import { richText as t } from './richLocale';
 // RichMarkdownAdapter over Milkdown Crepe (04-INTERFACES §3).
 // Isolates all Milkdown/ProseMirror specifics from app code.
 import { Crepe } from '@milkdown/crepe';
@@ -14,7 +18,9 @@ import {
 } from '@milkdown/kit/preset/commonmark';
 import { lift, wrapIn } from '@milkdown/kit/prose/commands';
 import { uploadConfig } from '@milkdown/kit/plugin/upload';
-import { imageBlockSchema } from '@milkdown/kit/component/image-block';
+import { imageBlockConfig, imageBlockSchema } from '@milkdown/kit/component/image-block';
+import { inlineImageConfig } from '@milkdown/kit/component/image-inline';
+import { linkTooltipConfig } from '@milkdown/kit/component/link-tooltip';
 import { embedImage } from './embeddedImage';
 import { listener } from '@milkdown/kit/plugin/listener';
 import { mivarkHeadingIds, mivarkHeadingView } from './headingView';
@@ -85,18 +91,19 @@ function selectionGesturePlugin(host: HTMLElement): Plugin {
   });
 }
 
-const LINK_TOOLTIP_LABELS: Array<[string, string]> = [
-  ['.link-preview > .link-icon', '复制链接'],
-  ['.link-preview > .link-edit-button', '编辑链接'],
-  ['.link-preview > .link-remove-button', '移除链接'],
-  ['.link-edit > .button.confirm', '确认链接'],
+const LINK_TOOLTIP_LABELS: Array<[string, MessageKey]> = [
+  ['.link-preview > .link-icon', 'copyLink'],
+  ['.link-preview > .link-edit-button', 'editLink'],
+  ['.link-preview > .link-remove-button', 'removeLink'],
+  ['.link-edit > .button.confirm', 'confirmLink'],
 ];
 
 function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
   return new Plugin({
     view() {
       const decorate = () => {
-        for (const [selector, label] of LINK_TOOLTIP_LABELS) {
+        for (const [selector, key] of LINK_TOOLTIP_LABELS) {
+          const label = t(key);
           for (const el of host.querySelectorAll<HTMLElement>(selector)) {
             if (el.getAttribute('role') !== 'button') el.setAttribute('role', 'button');
             if (el.tabIndex !== 0) el.tabIndex = 0;
@@ -107,10 +114,12 @@ function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
         for (const link of host.querySelectorAll<HTMLAnchorElement>(
           '.link-preview > .link-display',
         )) {
-          if (link.getAttribute('title') !== '打开链接') link.setAttribute('title', '打开链接');
+          if (link.getAttribute('title') !== t('openLink'))
+            link.setAttribute('title', t('openLink'));
         }
       };
       decorate();
+      const offLocale = subscribeLocale(decorate);
       const observer = new MutationObserver(decorate);
       observer.observe(host, { childList: true, subtree: true });
 
@@ -139,6 +148,7 @@ function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
       host.addEventListener('click', onClick);
       return {
         destroy() {
+          offLocale();
           observer.disconnect();
           host.removeEventListener('keydown', onKeyDown);
           host.removeEventListener('click', onClick);
@@ -266,15 +276,22 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         // (ADR-0002).
       },
       featureConfigs: {
-        [Crepe.Feature.LinkTooltip]: {
-          inputPlaceholder: '粘贴链接…',
-        },
         [Crepe.Feature.Toolbar]: {
-          boldLabel: '加粗',
-          italicLabel: '斜体',
-          codeLabel: '行内代码',
-          linkLabel: '链接',
-          strikethroughLabel: '删除线',
+          get boldLabel() {
+            return t('bold');
+          },
+          get italicLabel() {
+            return t('italic');
+          },
+          get codeLabel() {
+            return t('inlineCode');
+          },
+          get linkLabel() {
+            return t('link');
+          },
+          get strikethroughLabel() {
+            return t('strikethrough');
+          },
           buildToolbar: (builder) => {
             const formatting = builder.getGroup('formatting').group.items;
             const fn = builder.getGroup('function').group.items;
@@ -301,7 +318,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
             }
             unified.addItem('underline', {
               icon: UNDERLINE_ICON,
-              label: '下划线',
+              label: t('underline'),
               keymap: {
                 slice: underlineKeymap.key as never,
                 entry: 'ToggleUnderline',
@@ -316,7 +333,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
             if (codeItem) unified.addItem('code', codeItem);
             unified.addItem('blockquote', {
               icon: QUOTE_ICON,
-              label: '引用',
+              label: t('quote'),
               active: (ctx) => isInBlockquote(ctx.get(editorViewCtx), blockquoteSchema.type(ctx)),
               onRun: (ctx) => {
                 const view = ctx.get(editorViewCtx);
@@ -335,7 +352,6 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         },
         [Crepe.Feature.ImageBlock]: { onUpload: uploadImage },
         [Crepe.Feature.Placeholder]: {
-          text: '输入 Markdown,或键入 / 唤起指令菜单…',
           mode: 'doc' as const,
         },
         // Mermaid WYSIWYG (ADR-0004): mermaid code blocks render a live
@@ -349,16 +365,11 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         // token, so a render that waited in the queue applies only while its
         // block is still current (H03 + round-7 I01).
         [Crepe.Feature.CodeMirror]: {
-          extensions: richCodeHighlighting,
+          extensions: [...richCodeHighlighting, localizedCodeMirror()],
           previewOnlyByDefault: true,
           previewToggleIcon: (previewOnlyMode) =>
             previewOnlyMode ? PREVIEW_EDIT_ICON : PREVIEW_ONLY_ICON,
-          previewToggleText: (previewOnlyMode) => (previewOnlyMode ? '编辑' : '隐藏代码'),
-          previewLabel: '预览',
-          previewLoading: '图表渲染中…',
-          searchPlaceholder: '搜索语言…',
-          noResultText: '无匹配语言',
-          copyText: '复制',
+          previewToggleText: (previewOnlyMode) => (previewOnlyMode ? t('edit') : t('hideCode')),
         },
       },
     });
@@ -384,6 +395,46 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // true until create() + the round-trip check finished, so the initial
     // parse and our own setup transactions never count as user edits.
     crepe.editor.config((ctx) => {
+      // Crepe bundles this slice in its main entry point. Resolve it by name.
+      ctx.update<{ text: string; mode: 'doc' | 'block' }, 'placeholderConfigCtx'>(
+        'placeholderConfigCtx',
+        (config) => ({
+          ...config,
+          get text() {
+            return t('markdownPlaceholder');
+          },
+        }),
+      );
+      ctx.update(linkTooltipConfig.key, (config) => ({
+        ...config,
+        get inputPlaceholder() {
+          return t('pasteLink');
+        },
+      }));
+      ctx.update(inlineImageConfig.key, (config) => ({
+        ...config,
+        get uploadButton() {
+          return t('upload');
+        },
+        get uploadPlaceholderText() {
+          return t('pasteImageLink');
+        },
+      }));
+      ctx.update(imageBlockConfig.key, (config) => ({
+        ...config,
+        get uploadButton() {
+          return t('uploadFile');
+        },
+        get uploadPlaceholderText() {
+          return t('pasteImageLink');
+        },
+        get captionPlaceholderText() {
+          return t('imageCaption');
+        },
+        get confirmButton() {
+          return t('confirm');
+        },
+      }));
       ctx.update(remarkStringifyOptionsCtx, (options) => ({
         ...options,
         handlers: {
@@ -406,6 +457,12 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       ctx.update(prosePluginsCtx, (plugins) => [
         ...plugins,
         richSearchPlugin(),
+        new Plugin({
+          view: (view) => ({
+            // Update placeholder decorations without changing the document.
+            destroy: subscribeLocale(() => view.updateState(view.state)),
+          }),
+        }),
         listGutterSelectionPlugin(),
         selectionGesturePlugin(host),
         linkTooltipEnhancerPlugin(host),

@@ -1,3 +1,4 @@
+import { useTranslation } from '../../shared/i18n/react';
 import { useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -38,6 +39,7 @@ function Thumbnails({
   pdf: PDFDocumentProxy;
   jump(index: number): void;
 }): React.ReactElement {
+  const t = useTranslation();
   const scroll = useRef<HTMLDivElement>(null);
   const thumbnails = useVirtualizer({
     count: pdf.numPages,
@@ -54,7 +56,7 @@ function Thumbnails({
             type="button"
             className="pdf-thumbnail"
             style={{ top: start, height: size }}
-            aria-label={`跳到第 ${index + 1} 页`}
+            aria-label={t('pdfGoToPage', { page: index + 1 })}
             onClick={() => jump(index)}
           >
             <div className="pdf-thumbnail-image">
@@ -79,6 +81,7 @@ export function PdfNavigation({
   jump(index: number): void;
   reportError(): void;
 }): React.ReactElement {
+  const t = useTranslation();
   const follow = async (destination: OutlineNode['dest']) => {
     try {
       const target =
@@ -93,7 +96,10 @@ export function PdfNavigation({
   };
 
   return (
-    <aside className="pdf-navigation" aria-label={outline.length ? 'PDF 目录' : 'PDF 缩略图'}>
+    <aside
+      className="pdf-navigation"
+      aria-label={outline.length ? t('pdfOutline') : t('pdfThumbnails')}
+    >
       {outline.length ? (
         <Outline nodes={outline} follow={(destination) => void follow(destination)} />
       ) : (

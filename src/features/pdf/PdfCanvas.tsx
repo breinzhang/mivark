@@ -1,3 +1,4 @@
+import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
@@ -17,6 +18,7 @@ export function PdfCanvas({
   thumbnail?: boolean;
   onSize?: (index: number, ratio: number) => void;
 }): React.ReactElement {
+  const t = useTranslation();
   const ref = useRef<HTMLCanvasElement>(null);
   const [result, setResult] = useState<'loading' | 'ready' | 'error'>('loading');
 
@@ -60,12 +62,14 @@ export function PdfCanvas({
 
   return (
     <>
-      {result === 'error' && !thumbnail ? <span role="alert">此页无法显示</span> : null}
+      {result === 'error' && !thumbnail ? (
+        <span role="alert">{t('pdfPageUnavailable')}</span>
+      ) : null}
       <canvas
         ref={ref}
         hidden={result === 'error'}
         aria-hidden={thumbnail || undefined}
-        aria-label={thumbnail ? undefined : `第 ${index + 1} 页`}
+        aria-label={thumbnail ? undefined : t('pdfPage', { page: index + 1 })}
         data-ready={result === 'ready'}
       />
     </>

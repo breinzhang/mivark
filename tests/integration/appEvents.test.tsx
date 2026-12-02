@@ -1,3 +1,4 @@
+import { syncLocale } from '../../src/shared/i18n/locale';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { useAppEvents } from '../../src/app/useAppEvents';
@@ -131,6 +132,7 @@ it.each([
 it('syncs saved projects and opens menu selections independently of recent history', async () => {
   const initial = useAppStore.getState();
   const storedProjects = localStorage.getItem(PROJECTS_KEY);
+  const storedLocale = localStorage.getItem('mivark.locale');
   const openRecent = vi.fn(() => Promise.resolve());
   const callbacks: Array<(event: { payload: unknown }) => void> = [];
   let menuCallback: ((event: { payload: unknown }) => void) | undefined;
@@ -161,8 +163,11 @@ it('syncs saved projects and opens menu selections independently of recent histo
   try {
     const view = renderHook(() => useAppEvents());
     await waitFor(() => expect(menuCallback).toBeDefined());
-    expect(invoke).toHaveBeenCalledWith('sync_projects_menu', { paths: [project, removedProject] });
-    expect(invoke).toHaveBeenCalledWith('sync_recent_menu', { entries: [] });
+    expect(invoke).toHaveBeenCalledWith('sync_app_menu', {
+      locale: 'zh-CN',
+      entries: [],
+      projects: [project, removedProject],
+    });
 
     const select = (path: string) =>
       menuCallback!({ payload: { action: 'open-project', project: path } });
@@ -175,11 +180,32 @@ it('syncs saved projects and opens menu selections independently of recent histo
       localStorage.setItem(PROJECTS_KEY, '[]');
       window.dispatchEvent(new StorageEvent('storage', { key: PROJECTS_KEY }));
     });
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sync_projects_menu', { paths: [] }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('sync_app_menu', {
+        locale: 'zh-CN',
+        entries: [],
+        projects: [],
+      }),
+    );
     act(() => select(removedProject));
     expect(openRecent).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      localStorage.setItem('mivark.locale', 'ja');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mivark.locale' }));
+    });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('sync_app_menu', {
+        locale: 'ja',
+        entries: [],
+        projects: [],
+      }),
+    );
     view.unmount();
   } finally {
+    if (storedLocale === null) localStorage.removeItem('mivark.locale');
+    else localStorage.setItem('mivark.locale', storedLocale);
+    syncLocale(new StorageEvent('storage', { key: 'mivark.locale' }));
     if (storedProjects === null) localStorage.removeItem(PROJECTS_KEY);
     else localStorage.setItem(PROJECTS_KEY, storedProjects);
     useAppStore.setState({

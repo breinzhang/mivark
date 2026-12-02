@@ -1,7 +1,6 @@
 // Shared CodeMirror 6 theme for the source editor and JSON raw viewer.
 // CSS variables let the editor change palette without reconfiguring its state.
 import { EditorView } from '@codemirror/view';
-import { EditorState } from '@codemirror/state';
 import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 
@@ -83,11 +82,4 @@ export const richCodeHighlighting = [
 ];
 
 /** One extension array: theme + syntax highlighting for both editors. */
-export const mivarkCodeMirror = [
-  mivarkCmTheme,
-  syntaxHighlighting(mivarkHighlightStyle),
-  EditorState.phrases.of({
-    'No matches': '没有匹配项',
-    '$ matches': '$ 处匹配',
-  }),
-];
+export const mivarkCodeMirror = [mivarkCmTheme, syntaxHighlighting(mivarkHighlightStyle)];

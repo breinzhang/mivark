@@ -2440,6 +2440,7 @@
   }
 
   .settings {
+    --settings-field-width: min(224px, 63%);
     width: min(460px, calc(100vw - 32px));
     max-height: 90vh;
     overflow: auto;
@@ -2452,29 +2453,24 @@
     border: 0;
   }
 
-  .theme-picker {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 12px;
-    margin: 0 0 14px;
-  }
-
-  .theme-picker-control {
+  .picker-control {
     position: relative;
-    min-inline-size: 0;
   }
 
-  .theme-picker-trigger {
-    display: grid;
+  .picker-trigger {
+    display: flex;
     inline-size: 100%;
-    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 7px;
-    min-block-size: 40px;
-    padding: 6px 10px;
     text-align: start;
-    cursor: pointer;
+  }
+
+  .picker-trigger .picker-label {
+    flex: 1;
+  }
+
+  .picker-trigger > svg {
+    flex: none;
   }
 
   .settings-rich-tools legend {
@@ -2487,7 +2483,7 @@
     margin-top: 0;
   }
 
-  .theme-options {
+  .picker-options {
     position: absolute;
     inset: calc(100% + 6px) 0 auto;
     z-index: 20;
@@ -2505,14 +2501,14 @@
     box-shadow: var(--shadow-lg);
   }
 
-  .theme-options-up {
+  .picker-options-up {
     inset: auto 0 calc(100% + 6px) auto;
     z-index: 60;
     inline-size: min(216px, calc(100vw - 20px));
     max-block-size: min(340px, calc(100vh - 56px));
   }
 
-  .theme-option {
+  .picker-option {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -2530,40 +2526,40 @@
     cursor: pointer;
   }
 
-  .theme-option > span:last-child {
-    min-width: 0;
+  .picker-label {
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .theme-option:hover:not(:disabled) {
+  .picker-option:hover:not(:disabled) {
     background: var(--bg-hover);
     border-color: transparent;
   }
 
-  .theme-option:active:not(:disabled) {
+  .picker-option:active:not(:disabled) {
     transform: none;
   }
 
-  .theme-option[aria-checked='true'] {
+  .picker-option[aria-checked='true'] {
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 550;
   }
 
-  .theme-option[aria-checked='true']:hover:not(:disabled) {
+  .picker-option[aria-checked='true']:hover:not(:disabled) {
     background: var(--accent-soft);
   }
 
-  .theme-option:focus-visible {
+  .picker-option:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
   }
 
   @supports not (scrollbar-width: none) {
     .tab-bar::-webkit-scrollbar,
-    .theme-options::-webkit-scrollbar {
+    .picker-options::-webkit-scrollbar {
       display: none;
     }
   }
@@ -2594,12 +2590,12 @@
   }
 
   @media (forced-colors: active) {
-    .theme-option[aria-checked='true'] {
+    .picker-option[aria-checked='true'] {
       outline: 1px solid Highlight;
       outline-offset: -1px;
     }
 
-    .theme-option:focus-visible {
+    .picker-option:focus-visible {
       outline-color: Highlight;
     }
   }
@@ -2611,7 +2607,6 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--bg-chrome);
-    overflow: hidden;
   }
 
   .settings-row {
@@ -2630,6 +2625,15 @@
     border-bottom: 1px solid var(--border);
   }
 
+  .settings .theme-picker {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 12px;
+    margin-block-end: 14px;
+    padding: 0;
+    border: 0;
+  }
+
   .settings-checkbox {
     justify-content: flex-start;
     gap: 10px;
@@ -2643,18 +2647,48 @@
     cursor: pointer;
   }
 
-  .settings select,
-  .settings input[type='number'] {
-    min-block-size: 32px;
-    inline-size: 152px;
-    max-width: 210px;
+  .picker-control,
+  .settings-row > .settings-control {
+    flex: none;
+    min-inline-size: 0;
+    inline-size: var(--settings-field-width);
+  }
+
+  .settings-control {
+    block-size: 40px;
+    padding: 6px 10px;
     color: var(--fg);
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    padding: 4px 10px;
     border-radius: var(--radius-sm);
     font: inherit;
+  }
+
+  .settings-control:where(input, select) {
     font-variant-numeric: tabular-nums;
+  }
+
+  .theme-picker > .picker-control {
+    inline-size: auto;
+  }
+
+  .theme-picker .picker-trigger:is(:focus, [aria-expanded='true']) {
+    border-color: var(--accent);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .settings-row:not(.theme-picker) .picker-trigger:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  .settings-row:not(.theme-picker) .settings-control:focus-visible {
+    outline: none;
+  }
+
+  .settings-row:not(.theme-picker):has(.settings-control:focus-visible) > :is(label, span) {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
 
   .settings-hint {

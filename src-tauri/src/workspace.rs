@@ -42,14 +42,14 @@ fn checked_path(registry: &PathRegistry, root: &Path, raw: &str) -> Result<PathB
     }
     let meta = fs::symlink_metadata(path).map_err(|err| io_error(raw, &err))?;
     if !meta.is_file() && !meta.is_dir() {
-        return Err(invalid("仅支持操作常规文件和文件夹"));
+        return Err(invalid(crate::locale::text("regularEntriesOnly")));
     }
     Ok(canonical)
 }
 
 fn directory(path: PathBuf) -> Result<PathBuf, FileError> {
     if !path.is_dir() {
-        return Err(invalid("不是文件夹"));
+        return Err(invalid(crate::locale::text("notFolder")));
     }
     Ok(path)
 }
@@ -61,11 +61,11 @@ fn new_name(name: &str) -> Result<&str, FileError> {
         || name.contains(['/', '\\', '\0'])
         || !matches!((path.components().next(), path.file_name()), (Some(Component::Normal(_)), Some(leaf)) if leaf == name)
     {
-        return Err(invalid("请输入有效的文件或文件夹名称"));
+        return Err(invalid(crate::locale::text("invalidEntryName")));
     }
     #[cfg(windows)]
     if name.ends_with([' ', '.']) || name.contains([':', '*', '?', '"', '<', '>', '|']) {
-        return Err(invalid("名称包含 Windows 不支持的字符"));
+        return Err(invalid(crate::locale::text("invalidWindowsName")));
     }
     Ok(name)
 }
@@ -73,7 +73,7 @@ fn new_name(name: &str) -> Result<&str, FileError> {
 fn exists(path: &Path) -> FileError {
     FileError::new(
         FileErrorCode::PathExists,
-        format!("已存在同名项目：{}", path.display()),
+        crate::locale::detail("entryNameExists", path.display()),
         true,
     )
 }
@@ -128,7 +128,7 @@ fn copy_into(source: &Path, destination: &Path) -> io::Result<()> {
             if !kind.is_file() && !kind.is_dir() {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "文件夹包含链接或特殊文件",
+                    crate::locale::text("specialEntriesInFolder"),
                 ));
             }
             let target = destination.join(entry.file_name());
@@ -139,7 +139,10 @@ fn copy_into(source: &Path, destination: &Path) -> io::Result<()> {
     } else if meta.is_file() {
         fs::copy(source, destination).map(|_| ())
     } else {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "不是常规文件"))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            crate::locale::text("notRegularFile"),
+        ))
     }
 }
 
@@ -247,7 +250,7 @@ fn apply_action(
     let child = |path: &str| {
         let path = get(path)?;
         if path == root {
-            return Err(invalid("不能对工作区根目录执行此操作"));
+            return Err(invalid(crate::locale::text("workspaceRootActionDenied")));
         }
         Ok(path)
     };
@@ -260,9 +263,9 @@ fn apply_action(
             Some(unique_entry(
                 &parent,
                 if is_dir {
-                    "新建文件夹"
+                    crate::locale::text("newFolder")
                 } else {
-                    "未命名.md"
+                    crate::locale::text("untitledFile")
                 },
                 is_dir,
             )?)
@@ -277,12 +280,12 @@ fn apply_action(
             let source = child(&path)?;
             let parent = directory(get(&parent)?)?;
             if parent.starts_with(&source) {
-                return Err(invalid("不能将文件夹放入自身或其子文件夹"));
+                return Err(invalid(crate::locale::text("transferIntoSelfDenied")));
             }
             let name = source
                 .file_name()
                 .and_then(|value| value.to_str())
-                .ok_or_else(|| invalid("无法读取项目名称"))?;
+                .ok_or_else(|| invalid(crate::locale::text("entryNameReadFailed")))?;
             if cut {
                 let destination = parent.join(name);
                 move_entry(&source, &destination)?;

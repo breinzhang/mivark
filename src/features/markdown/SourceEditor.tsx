@@ -1,6 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { EditorState } from '@codemirror/state';
-import { createSourceMarkdownAdapter } from './sourceAdapter';
+import {
+  createSourceMarkdownAdapter,
+  type SourceMarkdownAdapterLike,
+  type SourceViewState,
+} from './sourceAdapter';
 import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
 import { alignTabNavigationWithGutter } from '../../shared/cmLineNumbers';
@@ -15,7 +19,17 @@ import { registerSearchTarget } from '../search/searchRouting';
 export default function SourceEditor(props: { docId: string; text: string }): React.ReactElement {
   const { docId, text } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const adapterRef = useRef<SourceMarkdownAdapterLike | null>(null);
+  const viewState = useRef<SourceViewState | undefined>(undefined);
   const applyEdit = useAppStore((s) => s.applyEdit);
+
+  useLayoutEffect(
+    () => () => {
+      // The scroller still has layout here. The passive cleanup runs after detach.
+      viewState.current = adapterRef.current?.getViewState();
+    },
+    [docId],
+  );
 
   useEffect(() => {
     const host = hostRef.current;
@@ -27,12 +41,8 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
       () => adapter.closeSearch(),
     );
     const cached = loadEditorState(docId);
-    adapter.mount(
-      host,
-      text,
-      cached ? { anchor: cached.anchor, scrollTop: cached.scrollTop } : undefined,
-      cached?.editorState as EditorState | undefined,
-    );
+    adapter.mount(host, text, cached ?? undefined, cached?.editorState as EditorState | undefined);
+    adapterRef.current = adapter;
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
 
     // Track what has already been pushed to the store: on unmount only
@@ -70,10 +80,10 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
         push(final);
       }
       // Keep undo history / view state for the next mount of this document.
-      const vs = adapter.getViewState();
       const st = adapter.exportState();
-      if (st && !isStale())
-        saveEditorState(docId, { editorState: st, anchor: vs.anchor, scrollTop: vs.scrollTop });
+      if (st && !isStale()) saveEditorState(docId, { editorState: st, ...viewState.current });
+      adapterRef.current = null;
+      viewState.current = undefined;
       off();
       unregisterFlush();
       stopGutterAlignment?.();

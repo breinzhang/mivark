@@ -89,6 +89,7 @@ export const codeMirrorSearch = search({
         updateCount();
       },
       destroy() {
+        bar.dispose();
         panels.delete(view);
       },
     };

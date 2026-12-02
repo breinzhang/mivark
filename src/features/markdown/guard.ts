@@ -1,8 +1,9 @@
+import type { Translator } from '../../shared/i18n/messages';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import type { Root, RootContent, Table } from 'mdast';
-import type { RichEditGuardResult } from '../../shared/types';
+import type { GuardReason, RichEditGuardResult } from '../../shared/types';
 
 /**
  * Rich-edit fidelity guard (02-ARCHITECTURE.md §4.2, 04-INTERFACES §3.1).
@@ -179,13 +180,13 @@ export function assessRichEditEligibility(
   options: AssessOptions = {},
 ): RichEditGuardResult {
   const { headerRaw, body } = splitFrontmatter(fullMarkdown);
-  const reasons: string[] = [];
+  const reasons: GuardReason[] = [];
 
   if (new TextEncoder().encode(fullMarkdown).byteLength > 1024 * 1024) {
-    reasons.push('文件超过 1 MiB,富文本编辑已禁用');
+    reasons.push({ key: 'richGuardSize' });
   }
   if (exceedsRichStructureBudget(body)) {
-    reasons.push(`正文超过 ${MAX_RICH_NONEMPTY_LINES} 个非空行，结构复杂度保护已禁用富文本编辑`);
+    reasons.push({ key: 'richGuardComplexity', params: { limit: MAX_RICH_NONEMPTY_LINES } });
   }
   // Frontmatter is preserved verbatim and never re-serialized, so its mere
   // presence does not block WYSIWYG (T-005). Syntax-level verdicts come from
@@ -198,10 +199,10 @@ export function assessRichEditEligibility(
     try {
       const diff = structuralEqual(parseToAst(body), parseToAst(options.serializedBody));
       semanticEquivalent = diff === null;
-      if (!semanticEquivalent) reasons.push(`富文本往返后结构不一致(${diff ?? '未知差异'})`);
+      if (diff !== null) reasons.push({ key: 'richGuardMismatch', params: { difference: diff } });
     } catch (e) {
       semanticEquivalent = false;
-      reasons.push(`往返解析失败:${String(e)}`);
+      reasons.push({ key: 'richGuardParseFailed', params: { error: String(e) } });
     }
   }
 
@@ -212,4 +213,8 @@ export function assessRichEditEligibility(
     headerRaw,
     semanticEquivalent,
   };
+}
+
+export function describeGuardReasons(reasons: readonly GuardReason[], t: Translator): string[] {
+  return reasons.map(({ key, params }) => t(key, params));
 }

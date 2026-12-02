@@ -1,47 +1,48 @@
-import { useEffect, useState } from 'react';
+import { useLocale, useTranslation } from '../shared/i18n/react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
 import { isMac } from '../shared/fileActions';
 import { ThemePicker } from './ThemePicker';
 
-const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', image: '图片', pdf: 'PDF' };
-const clock = new Intl.DateTimeFormat('zh-CN', {
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
+const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', pdf: 'PDF' };
 function Clock(): React.ReactElement {
-  const [time, setTime] = useState(() => clock.format());
+  const locale = useLocale();
+  const [time, setTime] = useState(() => new Date());
+  const clock = useMemo(
+    () => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+    [locale],
+  );
   useEffect(() => {
-    const timer = window.setInterval(() => setTime(clock.format()), 1000);
+    const timer = window.setInterval(() => setTime(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  return <time className="status-clock">{time}</time>;
+  return <time className="status-clock">{clock.format(time)}</time>;
 }
 
 export function StatusBar(): React.ReactElement {
+  const t = useTranslation();
   const doc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId));
   const hasWorkspace = useAppStore((s) => s.workspaceDir !== null);
   const explorerVisible = useAppStore((s) => s.explorerVisible);
   const runMenuAction = useAppStore((s) => s.runMenuAction);
   const theme = useAppStore((s) => s.prefs.theme);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
-  const sidebarLabel = hasWorkspace && explorerVisible ? '隐藏侧边栏' : '显示侧边栏';
+  const sidebarLabel = hasWorkspace && explorerVisible ? t('hideSidebar') : t('showSidebar');
   const details = doc
     ? [
-        KIND_LABEL[doc.kind],
+        doc.kind === 'image' ? t('image') : KIND_LABEL[doc.kind],
         isTextDocument(doc) && !doc.paged ? 'UTF-8' : null,
         isTextDocument(doc) && !doc.paged ? doc.eol.toUpperCase() : null,
-        isTextDocument(doc) && !doc.paged ? (isDirty(doc) ? '● 修改未保存' : '已保存') : null,
-        isTextDocument(doc) && doc.mixedEol ? '⚠ 混合换行' : null,
+        isTextDocument(doc) && !doc.paged ? (isDirty(doc) ? t('unsavedStatus') : t('saved')) : null,
+        isTextDocument(doc) && doc.mixedEol ? t('mixedLineEndingsStatus') : null,
         doc.kind === 'pdf' || (doc.kind === 'image' && !doc.fitToWindow)
           ? `${Math.round(doc.zoom * 100)}%`
           : null,
       ]
         .filter(Boolean)
         .join(' · ')
-    : '无打开文档';
+    : t('noDocument');
 
   return (
     <footer className="status-bar" data-testid="status-bar">

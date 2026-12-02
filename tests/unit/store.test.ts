@@ -42,8 +42,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
   return {
     read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
     reveal_path: () => Promise.resolve(),
-    sync_recent_menu: () => Promise.resolve(),
-    sync_projects_menu: () => Promise.resolve(),
+    sync_app_menu: () => Promise.resolve(),
     list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
     path_is_directory: () => Promise.resolve(false),
     open_folder_window: () => Promise.resolve(),
@@ -1409,7 +1408,9 @@ describe('dense Markdown source fallback', () => {
     await setupDoc(original);
     const doc = useAppStore.getState().docs[0]!;
     expect(doc.mode).toBe('read');
-    expect(doc.richEligibility.reasons.join(' ')).toContain('结构复杂度');
+    expect(doc.richEligibility.reasons.map((reason) => reason.key)).toContain(
+      'richGuardComplexity',
+    );
     expect(doc.canonicalText).toBe(original);
     expect(isDirty(doc)).toBe(false);
     expect(useAppStore.getState().setMode(doc.id, 'wysiwyg').ok).toBe(false);

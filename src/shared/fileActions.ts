@@ -1,7 +1,8 @@
+import { t } from './i18n/locale';
 import { invoke } from './ipc';
 
 export const isMac = /Mac/.test(navigator.platform);
-export const revealLabel = isMac ? '在 Finder 中显示' : '在文件夹中打开';
+export const revealLabelKey = isMac ? 'revealFinder' : 'revealFolder';
 
 export const revealPath = (path: string) => invoke('reveal_path', { path });
 
@@ -21,7 +22,7 @@ export async function copyText(text: string): Promise<void> {
   document.body.append(field);
   try {
     field.select();
-    if (!document.execCommand('copy')) throw new Error('无法写入剪贴板');
+    if (!document.execCommand('copy')) throw new Error(t('clipboardWriteFailed'));
   } finally {
     field.remove();
     if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });

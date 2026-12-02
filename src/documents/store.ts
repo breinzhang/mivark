@@ -1,8 +1,10 @@
+import { t } from '../shared/i18n/locale';
 import { create } from 'zustand';
 import { invoke, type WorkspaceAction } from '../shared/ipc';
 import {
   isFileError,
   type JsonMode,
+  type GuardReason,
   type MarkdownMode,
   type OpenResult,
   type OverwritePolicy,
@@ -11,10 +13,10 @@ import {
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { getTheme, type ThemeId } from '../shared/themes';
-import { assessRichEditEligibility } from '../features/markdown/guard';
+import { assessRichEditEligibility, describeGuardReasons } from '../features/markdown/guard';
 import { createJsonClient } from '../features/json/jsonClient';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
-import { dropEditorState, flushDoc as flushEditor } from './editorRegistry';
+import { dropDocumentViewState, flushDoc as flushEditor } from './editorRegistry';
 import {
   loadLastOpen,
   loadWorkspaceSession,
@@ -31,6 +33,7 @@ import {
   PDF_MIN_ZOOM,
   PDF_MAX_ZOOM,
   type DocRecord,
+  type GuardBannerKey,
 } from './model';
 
 export interface ModalState {
@@ -245,8 +248,8 @@ export interface AppStore {
   closeWelcome(): void;
   applyEdit(id: string, text: string): void;
   setMode(id: string, mode: MarkdownMode): { ok: boolean; reasons?: string[] };
-  setRichEligibility(id: string, allowed: boolean, reasons: string[]): void;
-  setGuardBanner(id: string, message: string | null): void;
+  setRichEligibility(id: string, allowed: boolean, reasons: GuardReason[]): void;
+  setGuardBanner(id: string, message: GuardBannerKey | null): void;
   setJsonMode(id: string, mode: JsonMode): void;
   formatJson(id: string): Promise<void>;
   restoreJsonFormat(id: string): void;
@@ -383,7 +386,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
   const releaseDoc = (id: string) => {
     void invoke('release_document_assets', { documentId: id }).catch(() => undefined);
-    dropEditorState(id);
+    dropDocumentViewState(id);
     dropStashedRichEditor(id);
   };
 
@@ -434,7 +437,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       localStorage.setItem(PROJECTS_KEY, JSON.stringify(paths));
       set({ projects: paths });
     } catch {
-      get().pushToast('无法保存项目列表。');
+      get().pushToast(t('saveProjectsFailed'));
     }
   };
 
@@ -492,7 +495,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
       const current = findCurrent();
       if (!current) return;
-      dropEditorState(id);
+      dropDocumentViewState(id);
       dropStashedRichEditor(id);
       const keepMode =
         current.mode !== 'wysiwyg' ||
@@ -527,7 +530,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     // (partial/empty) canonicalText would produce truncated or empty files
     // (RR03). Reject at EVERY write entry point.
     if (doc.paged) {
-      get().pushToast('分页预览为只读，无法保存。');
+      get().pushToast(t('pagedSaveDenied'));
       return false;
     }
     if (!doc.file || doc.file.path.startsWith('virtual:')) return performSaveAs(id);
@@ -568,7 +571,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         get().pushToast(describeFileError(e));
         return false;
       }
-      get().pushToast(`保存失败:${String(e)}`);
+      get().pushToast(t('saveFailed', { error: String(e) }));
       return false;
     }
   };
@@ -600,7 +603,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }),
       modal: null,
     }));
-    if (!bound) get().pushToast('图片根目录绑定失败,相对图片引用可能无法解析。');
+    if (!bound) get().pushToast(t('imageRootFailed'));
   };
 
   const performSaveAs = async (id: string, destination?: string): Promise<boolean> => {
@@ -612,7 +615,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     // copy would be empty/partial, and overwriting the source path would
     // destroy the original content.
     if (doc.paged) {
-      get().pushToast('分页预览为只读，无法另存为。');
+      get().pushToast(t('pagedSaveAsDenied'));
       return false;
     }
     let target = destination ?? null;
@@ -634,7 +637,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       doc = acquireWritableSnapshot(id);
       if (!doc || !isTextDocument(doc)) return false;
       if (doc.paged) {
-        get().pushToast('分页预览为只读，无法另存为。');
+        get().pushToast(t('pagedSaveAsDenied'));
         return false;
       }
       await writeCopy(doc, target, 'failIfExists');
@@ -650,7 +653,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         get().pushToast(describeFileError(e));
         return false;
       }
-      get().pushToast(`另存为失败:${String(e)}`);
+      get().pushToast(t('saveAsFailed', { error: String(e) }));
       return false;
     }
   };
@@ -690,7 +693,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         const kind = fileKindForPath(path);
         if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
         if (!kind) {
-          get().pushToast(`不支持的文件类型:${path}`);
+          get().pushToast(t('unsupportedPath', { path }));
           continue;
         }
         const existing = get().docs.find((d) => d.file?.path === path);
@@ -775,7 +778,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         } catch (e) {
           if (restored || epoch !== workspaceEpoch || opts?.canOpen?.() === false) continue;
           get().pushToast(
-            `打开「${path.split(/[\\/]/).pop() ?? path}」失败：${isFileError(e) ? describeFileError(e) : String(e)}`,
+            t('openNamedFailed', {
+              name: path.split(/[\\/]/).pop() ?? path,
+              error: isFileError(e) ? describeFileError(e) : String(e),
+            }),
           );
         }
       }
@@ -803,7 +809,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       doc.richEligibility = { allowed: guard.allowed, reasons: guard.reasons };
       if (!guard.allowed) {
         doc.mode = 'source';
-        doc.guardBanner = `富文本编辑不可用：${guard.reasons.join('；')}。已使用源码模式。`;
+        doc.guardBanner = 'richUnavailableSource';
       }
       set((s) => ({ docs: [...s.docs, doc], activeId: id }));
       return id;
@@ -968,7 +974,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             ? {
                 mode: 'source',
                 richEligibility: { allowed: false, reasons: guard.reasons },
-                guardBanner: `富文本编辑不可用：${guard.reasons.join('；')}。已使用源码模式，修改已保留。`,
+                guardBanner: 'richUnavailableEdits',
               }
             : {};
         return {
@@ -982,25 +988,22 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     setMode: (id, mode) => {
       let doc = get().docs.find((d) => d.id === id);
-      if (!doc || doc.kind !== 'markdown') return { ok: false, reasons: ['不是 Markdown 文档'] };
+      if (!doc || doc.kind !== 'markdown') return { ok: false, reasons: [t('notMarkdown')] };
       if (doc.mode === mode) return { ok: true };
       // Flush any pending editor text BEFORE switching so no mode can observe
       // stale canonicalText (02-ARCHITECTURE.md §4.2).
       const flushed = flushEditor(id);
       if (flushed !== null) get().applyEdit(id, flushed);
       doc = get().docs.find((d) => d.id === id);
-      if (!doc || doc.kind !== 'markdown') return { ok: false, reasons: ['不是 Markdown 文档'] };
+      if (!doc || doc.kind !== 'markdown') return { ok: false, reasons: [t('notMarkdown')] };
       if (mode === 'wysiwyg') {
         if (doc.paged) {
-          get().setGuardBanner(id, '文件过大(>5 MiB),WYSIWYG 已禁用;请使用源码模式。');
-          return { ok: false, reasons: ['文件过大'] };
+          get().setGuardBanner(id, 'richPagedDenied');
+          return { ok: false, reasons: [t('fileTooLarge')] };
         }
         if (doc.mixedEol) {
-          get().setGuardBanner(
-            id,
-            '文件包含混合换行符(LF/CRLF 混用),WYSIWYG 已禁用以避免规范化丢失;请使用源码模式。',
-          );
-          return { ok: false, reasons: ['混合换行符'] };
+          get().setGuardBanner(id, 'richMixedEolDenied');
+          return { ok: false, reasons: [t('mixedLineEndings')] };
         }
         // Re-assess on every entry so source edits that removed unsafe syntax
         // re-enable WYSIWYG (fixture-driven allowlist, 04-03).
@@ -1011,11 +1014,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           }),
         }));
         if (!guard.allowed) {
-          get().setGuardBanner(
-            id,
-            `富文本编辑不可用：${guard.reasons.join('；')}。请使用源码模式。`,
-          );
-          return { ok: false, reasons: guard.reasons };
+          get().setGuardBanner(id, 'richUnavailableUseSource');
+          return { ok: false, reasons: describeGuardReasons(guard.reasons, t) };
         }
       }
       set((s) => ({ docs: updateDoc(s.docs, id, { mode, guardBanner: null }) }));
@@ -1048,7 +1048,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           current.generation !== doc.generation ||
           current.revision !== doc.revision
         ) {
-          get().pushToast('格式化期间文档已更改，请重试。');
+          get().pushToast(t('formatChanged'));
           return;
         }
         if (formatted === doc.canonicalText) return;
@@ -1180,7 +1180,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           try {
             await invoke('open_folder_window', { path: modal.targetPath });
           } catch (e) {
-            get().pushToast(`新窗口打开失败:${isFileError(e) ? describeFileError(e) : String(e)}`);
+            get().pushToast(
+              t('openWindowFailed', { error: isFileError(e) ? describeFileError(e) : String(e) }),
+            );
             return;
           }
         }
@@ -1220,7 +1222,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           const current = acquireWritableSnapshot(docId);
           if (!current) return;
           if (isDirty(current)) {
-            get().pushToast('保存期间有新的输入,标签页已保留;请再次保存。');
+            get().pushToast(t('saveTabChanged'));
             return; // confirm-close stays up for another round
           }
           get().closeDoc(docId);
@@ -1246,14 +1248,16 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             // Defensive (RR03): paged docs can no longer reach the overwrite
             // dialog, but the write entry stays guarded anyway.
             if (doc.paged) {
-              get().pushToast('分页预览为只读，无法覆盖保存。');
+              get().pushToast(t('pagedOverwriteDenied'));
               set({ modal: null });
               return;
             }
             try {
               await writeCopy(doc, target, 'overwrite');
             } catch (e) {
-              get().pushToast(isFileError(e) ? describeFileError(e) : `保存失败:${String(e)}`);
+              get().pushToast(
+                isFileError(e) ? describeFileError(e) : t('saveFailed', { error: String(e) }),
+              );
               set({ modal: null });
             }
           });
@@ -1288,7 +1292,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           if (!stillDirty) {
             await invoke('confirm_close').catch(() => undefined);
           } else {
-            get().pushToast('保存期间有新的输入,窗口已保留;请再次保存。');
+            get().pushToast(t('saveWindowChanged'));
           }
         }
       }
@@ -1423,7 +1427,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         await get().openPaths([path]);
         return;
       }
-      if (!(await invoke('path_is_directory', { path }))) throw new Error('不是文件夹');
+      if (!(await invoke('path_is_directory', { path }))) throw new Error(t('notFolder'));
       await get().switchFolder(path);
     },
 
@@ -1439,7 +1443,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         action.kind === 'rename' &&
         doc.file?.path === source &&
         fileKindForPath(action.name) !== doc.kind;
-      if (mutatingPath) throw new Error('正在处理另一项文件操作');
+      if (mutatingPath) throw new Error(t('fileActionBusy'));
       mutatingPath = source;
       try {
         await Promise.all(affected().map((doc) => saveQueues.get(doc.id)?.catch(() => undefined)));
@@ -1447,9 +1451,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (
           affected().some((doc) => isDirty(doc) && (action.kind === 'trash' || changesKind(doc)))
         ) {
-          throw new Error('请先保存相关文档的修改');
+          throw new Error(t('saveAffectedDocuments'));
         }
-        if (get().workspaceDir !== root) throw new Error('工作区已切换');
+        if (get().workspaceDir !== root) throw new Error(t('workspaceChanged'));
         const destination = await invoke('workspace_file_action', { root, action });
         flushAllEditors();
         for (const doc of affected()) {
@@ -1491,7 +1495,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               }));
             } else {
               try {
-                if (!bound) throw new Error('无法读取移动后的图片');
+                if (!bound) throw new Error(t('movedImageReadFailed'));
                 const asset = await invoke('register_asset', {
                   documentId: doc.id,
                   reference: path,

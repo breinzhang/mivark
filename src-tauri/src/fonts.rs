@@ -79,7 +79,11 @@ fn system_fonts() -> Result<Vec<String>, FileError> {
             .GetSystemFontCollection(&mut collection, true)
             .map_err(file_error)?;
         let collection = collection.ok_or_else(|| {
-            FileError::new(FileErrorCode::Unknown, "无法读取 Windows 字体列表", true)
+            FileError::new(
+                FileErrorCode::Unknown,
+                crate::locale::text("windowsFontsUnavailable"),
+                true,
+            )
         })?;
 
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];

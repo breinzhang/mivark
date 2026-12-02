@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
+import { t as currentTranslation } from '../../shared/i18n/locale';
+import { isFileError } from '../../shared/types';
+import { describeFileError } from '../../shared/errors';
+import { useTranslation } from '../../shared/i18n/react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EditorState, StateEffect, type Extension } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { EditorView, drawSelection, keymap } from '@codemirror/view';
@@ -14,7 +19,12 @@ import { json } from '@codemirror/lang-json';
 import { invoke } from '../../shared/ipc';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
 import { alignTabNavigationWithGutter, selectableLineNumbers } from '../../shared/cmLineNumbers';
-import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
+import {
+  captureEditorScroll,
+  loadEditorState,
+  registerFlush,
+  saveEditorState,
+} from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
 import type { PageResult } from '../../shared/types';
 
@@ -45,6 +55,15 @@ const textExtensions: Extension = [
 /** Edit raw text directly, including incomplete or invalid JSON. */
 export default function RawViewer({ docId }: { docId: string }): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const captureScroll = useRef<(() => StateEffect<unknown> | undefined) | null>(null);
+  const scrollSnapshot = useRef<StateEffect<unknown> | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      scrollSnapshot.current = captureScroll.current?.();
+    },
+    [docId],
+  );
+
   useEffect(() => {
     const host = hostRef.current;
     const app = useAppStore.getState;
@@ -72,7 +91,7 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
         ...defaultKeymap.filter((binding) => binding.mac !== 'Ctrl-k'),
         ...historyKeymap,
       ]),
-      EditorView.contentAttributes.of({ 'aria-label': 'JSON 原文' }),
+      localizedCodeMirror('jsonRaw'),
       EditorView.updateListener.of(({ view, docChanged }) => {
         if (!docChanged) return;
         clearTimeout(timer);
@@ -85,9 +104,14 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
     const state = reuse
       ? previous.update({ effects: StateEffect.reconfigure.of(extensions) }).state
       : EditorState.create({ doc: doc.canonicalText, extensions });
-    const view = new EditorView({ state, parent: host });
+    const initialScroll = reuse ? cached?.scrollSnapshot : undefined;
+    const view = new EditorView({
+      state,
+      parent: host,
+      scrollTo: initialScroll,
+    });
+    captureScroll.current = captureEditorScroll(view, initialScroll);
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
-    if (reuse && cached?.scrollTop) view.scrollDOM.scrollTop = cached.scrollTop;
 
     const offText = useAppStore.subscribe((current, previous) => {
       const next = current.docs.find((entry) => entry.id === docId);
@@ -114,8 +138,10 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
       if (isCurrent()) {
         sync(view);
         closeCodeMirrorSearch(view);
-        saveEditorState(docId, { editorState: view.state, scrollTop: view.scrollDOM.scrollTop });
+        saveEditorState(docId, { editorState: view.state, scrollSnapshot: scrollSnapshot.current });
       }
+      captureScroll.current = null;
+      scrollSnapshot.current = undefined;
       stopGutterAlignment?.();
       view.destroy();
     };
@@ -134,11 +160,13 @@ export function PagedJsonViewer(props: {
   fileToken: string;
   banner?: string;
 }): React.ReactElement {
+  const t = useTranslation();
   const { path, fileToken, banner } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const loadRef = useRef<(() => Promise<void>) | null>(null);
   const [eof, setEof] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [previewLimit, setPreviewLimit] = useState(false);
   const [loading, setLoading] = useState(true);
   const [totalShown, setTotalShown] = useState(0);
 
@@ -151,6 +179,7 @@ export function PagedJsonViewer(props: {
       parent: host,
       extensions: [
         textExtensions,
+        localizedCodeMirror(),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({ tabindex: '0' }),
@@ -165,6 +194,7 @@ export function PagedJsonViewer(props: {
     setTotalShown(0);
     setEof(false);
     setError(null);
+    setPreviewLimit(false);
     const loadMore = async () => {
       if (!alive || busy || done) return;
       busy = true;
@@ -177,17 +207,18 @@ export function PagedJsonViewer(props: {
           maxBytes: Math.min(PAGE_BYTES, MAX_PAGED_PREVIEW_BYTES - offset),
         });
         if (!alive) return;
-        if (page.nextByteOffset <= offset && !page.eof) throw new Error('分页读取未前进');
+        if (page.nextByteOffset <= offset && !page.eof)
+          throw new Error(currentTranslation('pagingStalled'));
         view.dispatch({ changes: { from: view.state.doc.length, insert: page.text } });
         offset = page.nextByteOffset;
         done = page.eof || offset >= MAX_PAGED_PREVIEW_BYTES;
         setEof(done);
         setTotalShown(offset);
-        if (!page.eof && done) setError('预览达到上限，完整内容请使用外部程序打开');
+        if (!page.eof && done) setPreviewLimit(true);
       } catch (e) {
         if (!alive) return;
         done = true;
-        setError(e instanceof Error ? e.message : String(e));
+        setError(e);
       } finally {
         busy = false;
         if (alive) setLoading(false);
@@ -207,16 +238,16 @@ export function PagedJsonViewer(props: {
 
   return (
     <div className="paged-viewer" data-testid="paged-viewer">
-      <div className="paged-banner">{banner ?? '文件超过 32 MiB，分页只读预览。'}</div>
+      <div className="paged-banner">{banner ?? t('pagedJson')}</div>
       <div className="raw-viewer" ref={hostRef} />
       <div className="paged-controls">
-        <span>已显示 {Math.round(totalShown / 1024)} KiB</span>
+        <span>{t('shownKiB', { size: Math.round(totalShown / 1024) })}</span>
         <button
           type="button"
           onClick={() => void loadRef.current?.()}
           disabled={loading || eof || !!error}
         >
-          {loading ? '加载中…' : eof ? '已到文件末尾' : '加载更多'}
+          {loading ? t('loading') : eof ? t('endOfFile') : t('loadMore')}
         </button>
         {path ? (
           <button
@@ -225,10 +256,19 @@ export function PagedJsonViewer(props: {
               void invoke('open_external_file', { path }).catch(() => undefined);
             }}
           >
-            在外部程序打开
+            {t('openExternal')}
           </button>
         ) : null}
-        {error ? <span className="error-text">{error}</span> : null}
+        {previewLimit ? <span className="error-text">{t('previewLimit')}</span> : null}
+        {error ? (
+          <span className="error-text">
+            {isFileError(error)
+              ? describeFileError(error)
+              : error instanceof Error
+                ? error.message
+                : String(error)}
+          </span>
+        ) : null}
       </div>
     </div>
   );

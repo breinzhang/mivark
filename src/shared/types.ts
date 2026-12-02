@@ -1,3 +1,5 @@
+import type { MessageParams } from './i18n/messages';
+
 // Canonical frontend type definitions (04-INTERFACES-AND-DATA.md).
 // Keep in sync with src-tauri/src/types.rs / error.rs; both sides serialize
 // with camelCase / SCREAMING_SNAKE_CASE respectively.
@@ -115,9 +117,14 @@ export type JsonWorkerResponse =
 
 // ---------- rich-edit guard (04-INTERFACES §3.1) ----------
 
+export type GuardReason = {
+  key: 'richGuardSize' | 'richGuardComplexity' | 'richGuardMismatch' | 'richGuardParseFailed';
+  params?: MessageParams;
+};
+
 export interface RichEditGuardResult {
   allowed: boolean;
-  reasons: string[];
+  reasons: GuardReason[];
   markdownBody: string;
   headerRaw: string;
   semanticEquivalent: boolean;

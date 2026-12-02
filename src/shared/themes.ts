@@ -1,6 +1,6 @@
 export const themes = [
-  { id: 'light', name: 'Mivark 浅色', scheme: 'light' },
-  { id: 'dark', name: 'Mivark 深色', scheme: 'dark' },
+  { id: 'light', name: 'lightTheme', scheme: 'light' },
+  { id: 'dark', name: 'darkTheme', scheme: 'dark' },
   { id: 'catppuccin-latte', name: 'Catppuccin Latte', scheme: 'light' },
   { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', scheme: 'dark' },
   { id: 'catppuccin-macchiato', name: 'Catppuccin Macchiato', scheme: 'dark' },

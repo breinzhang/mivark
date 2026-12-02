@@ -1,3 +1,5 @@
+import type { Translator } from '../shared/i18n/messages';
+import { useTranslation } from '../shared/i18n/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty } from '../documents/model';
@@ -5,15 +7,15 @@ import {
   absolutePath,
   copyText,
   relativePath,
-  revealLabel,
+  revealLabelKey,
   revealPath,
 } from '../shared/fileActions';
 import { describeFileError } from '../shared/errors';
 import { isFileError } from '../shared/types';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 
-const tabTitle = (doc: { file: { displayName: string } | null }) =>
-  doc.file?.displayName ?? '未命名';
+const tabTitle = (doc: { file: { displayName: string } | null }, t: Translator) =>
+  doc.file?.displayName ?? t('untitled');
 
 interface TabDrag {
   id: string;
@@ -51,6 +53,7 @@ function getDropTarget(list: HTMLElement, { id, x, y }: TabDrag): DropTarget | n
 }
 
 export function TabBar(): React.ReactElement {
+  const t = useTranslation();
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
   const workspace = useAppStore((s) => s.workspaceDir);
@@ -183,28 +186,28 @@ export function TabBar(): React.ReactElement {
       const left = tabs[menuIndex - 1];
       const right = tabs[menuIndex + 1];
       actions.push(
-        { label: target.pinned ? '取消固定' : '固定', run: () => togglePinned(target.id) },
+        { label: target.pinned ? t('unpinTab') : t('pinTab'), run: () => togglePinned(target.id) },
         {
-          label: '向左移动',
+          label: t('moveLeft'),
           disabled: left?.pinned !== target.pinned,
           run: () => left && moveTab(target.id, left.id),
         },
         {
-          label: '向右移动',
+          label: t('moveRight'),
           disabled: right?.pinned !== target.pinned,
           run: () => right && moveTab(target.id, right.id),
         },
       );
     }
     actions.push(
-      { label: '关闭当前页', run: () => closeTabs([menu.id]) },
+      { label: t('closeTab'), run: () => closeTabs([menu.id]) },
       {
-        label: '关闭其他',
+        label: t('closeOtherTabs'),
         disabled: !others.length,
         run: () => closeTabs(others.map((doc) => doc?.id ?? null)),
       },
       {
-        label: '关闭右侧所有',
+        label: t('closeTabsToRight'),
         disabled: menuIndex === tabs.length - 1,
         run: () => closeTabs(tabs.slice(menuIndex + 1).map((doc) => doc?.id ?? null)),
       },
@@ -214,12 +217,15 @@ export function TabBar(): React.ReactElement {
       const relative = relativePath(path, workspace);
       actions.push(
         {
-          label: '拷贝相对路径',
+          label: t('copyRelativePath'),
           disabled: relative === null,
           run: () => relative && void copyText(relative).catch(showError),
         },
-        { label: '拷贝绝对路径', run: () => void copyText(absolutePath(path)).catch(showError) },
-        { label: revealLabel, run: () => void revealPath(path).catch(showError) },
+        {
+          label: t('copyAbsolutePath'),
+          run: () => void copyText(absolutePath(path)).catch(showError),
+        },
+        { label: t(revealLabelKey), run: () => void revealPath(path).catch(showError) },
       );
     }
   }
@@ -227,7 +233,7 @@ export function TabBar(): React.ReactElement {
   const renderTab = (doc: (typeof docs)[number] | null) => {
     const id = doc?.id ?? null;
     const dirty = doc ? isDirty(doc) : false;
-    const title = doc ? tabTitle(doc) : '起始页';
+    const title = doc ? tabTitle(doc, t) : t('welcomeTab');
     const tinted = id === activeId ? ' active' : '';
     return (
       <div
@@ -303,13 +309,13 @@ export function TabBar(): React.ReactElement {
             </svg>
           ) : null}
           <span className="tab-name">{title}</span>
-          {dirty ? <span className="dirty-dot" title="修改未保存" /> : null}
+          {dirty ? <span className="dirty-dot" title={t('unsaved')} /> : null}
         </button>
         <button
           type="button"
           className="tab-close"
           data-testid={doc ? 'tab-close' : undefined}
-          aria-label={doc ? `关闭 ${title}` : '关闭起始页'}
+          aria-label={doc ? t('closeNamedTab', { title }) : t('closeWelcomeTab')}
           onClick={(event) => {
             event.stopPropagation();
             closeTabs([id]);
@@ -410,7 +416,7 @@ export function TabBar(): React.ReactElement {
       {menu && actions.length ? (
         <ContextMenu
           target={menu}
-          label={target ? tabTitle(target) : '起始页'}
+          label={target ? tabTitle(target, t) : t('welcomeTab')}
           items={actions}
           close={(restoreFocus) => {
             setMenu(null);
@@ -426,7 +432,7 @@ export function TabBar(): React.ReactElement {
       <div className="tab-navigation">
         {([-1, 1] as const).map((step) => {
           const index = activeIndex + step;
-          const label = step < 0 ? '上一个标签页' : '下一个标签页';
+          const label = step < 0 ? t('previousTab') : t('nextTab');
           return (
             <button
               className="icon-button"

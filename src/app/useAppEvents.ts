@@ -1,3 +1,5 @@
+import { useLocale } from '../shared/i18n/react';
+import { syncLocale, t } from '../shared/i18n/locale';
 import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauriRuntime } from '../shared/ipc';
@@ -16,19 +18,19 @@ export function useAppEvents(): void {
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
   const projects = useAppStore((s) => s.projects);
+  const locale = useLocale();
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    void invoke('sync_recent_menu', { entries: recentEnabled ? recentFiles : [] }).catch(
-      console.error,
-    );
-  }, [recentFiles, recentEnabled]);
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    void invoke('sync_projects_menu', { paths: projects }).catch(console.error);
-  }, [projects]);
+    void invoke('sync_app_menu', {
+      locale,
+      entries: recentEnabled ? recentFiles : [],
+      projects,
+    }).catch(console.error);
+  }, [locale, recentFiles, recentEnabled, projects]);
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
+      syncLocale(e);
       if (e.key === 'mivark.prefs') useAppStore.getState().syncPrefsFromStorage();
       if (e.key === 'mivark.recentFiles') useAppStore.getState().syncRecentFiles();
       if (e.key === PROJECTS_KEY) useAppStore.getState().syncProjects();
@@ -56,7 +58,8 @@ export function useAppEvents(): void {
           }),
         )
         .catch((error: unknown) => {
-          if (!disposed) useAppStore.getState().pushToast(`事件监听失败:${String(error)}`);
+          if (!disposed)
+            useAppStore.getState().pushToast(t('eventListenerFailed', { error: String(error) }));
           throw error;
         });
     };
@@ -89,10 +92,6 @@ export function useAppEvents(): void {
       const p = payload as { action?: string; recent?: RecentEntry; project?: string } | null;
       const action = p?.action;
       if (!action) return;
-      if (action === 'theme-light' || action === 'theme-dark') {
-        useAppStore.getState().updatePrefs({ theme: action === 'theme-light' ? 'light' : 'dark' });
-        return;
-      }
       if (action === 'open-recent' || action === 'open-project') {
         const store = useAppStore.getState();
         const recent = p?.recent;
@@ -109,13 +108,13 @@ export function useAppEvents(): void {
               : undefined;
         if (entry) {
           void fireOnce(`${action}:${entry.path}`, () =>
-            store
-              .openRecent(entry)
-              .catch((error: unknown) =>
-                store.pushToast(
-                  `打开失败：${isFileError(error) ? describeFileError(error) : String(error)}`,
-                ),
+            store.openRecent(entry).catch((error: unknown) =>
+              store.pushToast(
+                t('openFailed', {
+                  error: isFileError(error) ? describeFileError(error) : String(error),
+                }),
               ),
+            ),
           );
         }
         return;

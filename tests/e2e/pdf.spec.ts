@@ -91,6 +91,20 @@ test('uses an embedded PDF outline to jump to the destination page', async ({ pa
   await expect(viewer.getByRole('complementary', { name: 'PDF 缩略图' })).toHaveCount(0);
 });
 
+test('restores the PDF reading position after switching tabs', async ({ page }) => {
+  await openPdf(page);
+  const pages = page.getByTestId('pdf-viewer').getByLabel('PDF 页面');
+  await expect(pages.getByLabel('第 1 页', { exact: true })).toHaveAttribute('data-ready', 'true');
+  await pages.evaluate((element) => (element.scrollTop = 1400));
+  const position = await pages.evaluate((element) => element.scrollTop);
+  expect(position).toBeGreaterThan(1000);
+
+  await page.getByRole('tab', { name: '起始页' }).click();
+  await expect(pages).toHaveCount(0);
+  await page.getByRole('tab', { name: 'example.pdf', exact: true }).click();
+  await expect.poll(() => pages.evaluate((element) => element.scrollTop)).toBe(position);
+});
+
 test('renders a PDF when the viewer runtime lacks Promise.withResolvers', async ({ page }) => {
   await page.addInitScript(() => {
     Reflect.deleteProperty(Promise, 'withResolvers');

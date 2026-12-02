@@ -42,6 +42,7 @@ import {
   type CodeBlockPreviewApplier,
   type MermaidPreviewBlockToken,
 } from './mermaid';
+import { richText as t } from './richLocale';
 
 function unwatchTheme(token: MermaidPreviewBlockToken): void {
   if (!token.themeListener) return;
@@ -188,7 +189,24 @@ export const mermaidPreviewCodeBlockView = $view(codeBlockSchema.node, (ctx) => 
       view,
       getPos,
       loader,
-      bindPreviewToken(previewConfig, token),
+      {
+        ...bindPreviewToken(previewConfig, token),
+        get previewLabel() {
+          return t('preview');
+        },
+        get previewLoading() {
+          return t('diagramLoading');
+        },
+        get searchPlaceholder() {
+          return t('searchCodeLanguage');
+        },
+        get noResultText() {
+          return t('noCodeLanguages');
+        },
+        get copyText() {
+          return t('copyStandard');
+        },
+      },
       (watcher) => configSlice.on(watcher),
       token,
     );

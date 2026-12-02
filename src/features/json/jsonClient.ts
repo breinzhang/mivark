@@ -1,3 +1,4 @@
+import { getLocale, t } from '../../shared/i18n/locale';
 // Per-document JSON worker client: promise correlation by requestId,
 // structured round-trip with the protocol in 04-INTERFACES §4.
 import type { JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
@@ -39,7 +40,7 @@ export function createJsonClient(): JsonClient {
   };
 
   worker.onerror = (event) => {
-    const message = event.message || 'worker 崩溃';
+    const message = event.message || t('jsonWorkerCrash');
     for (const [, entry] of pending) {
       clearTimeout(entry.timer);
       entry.reject(new Error(message));
@@ -51,10 +52,10 @@ export function createJsonClient(): JsonClient {
     new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(req.requestId);
-        reject(new Error(`JSON worker 响应超时(${timeoutMs}ms)`));
+        reject(new Error(t('jsonWorkerTimeout', { timeout: timeoutMs })));
       }, timeoutMs);
       pending.set(req.requestId, { resolve, reject, timer });
-      worker.postMessage(req);
+      worker.postMessage({ ...req, locale: getLocale() });
     });
 
   return {
@@ -72,7 +73,7 @@ export function createJsonClient(): JsonClient {
         { type: 'format', requestId: nextRequestId++, text },
         DEFAULT_TIMEOUT,
       );
-      if (response.type !== 'format') throw new Error('无法格式化 JSON。');
+      if (response.type !== 'format') throw new Error(t('jsonFormatFailed'));
       return response.text;
     },
     dispose: () => {
@@ -86,7 +87,7 @@ export function createJsonClient(): JsonClient {
       }
       for (const [, entry] of pending) {
         clearTimeout(entry.timer);
-        entry.reject(new Error('JSON 可视化已关闭'));
+        entry.reject(new Error(t('jsonViewerClosed')));
       }
       pending.clear();
       worker.terminate();

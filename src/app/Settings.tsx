@@ -1,30 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useLocale, useTranslation } from '../shared/i18n/react';
+import { useEffect, useId, useState } from 'react';
 import { isDirty, isTextDocument } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
+import { setLocale } from '../shared/i18n/locale';
+import { isLocale, locales } from '../shared/i18n/messages';
+import { PreferencePicker } from './PreferencePicker';
 import { ThemePicker } from './ThemePicker';
 
 export function Settings(): React.ReactElement | null {
+  const t = useTranslation();
   const open = useAppStore((s) => s.settingsOpen);
   const prefs = useAppStore((s) => s.prefs);
   const update = useAppStore((s) => s.updatePrefs);
   const [fonts, setFonts] = useState<string[]>([]);
-  const [error, setError] = useState('');
+  const [fontsUnavailable, setFontsUnavailable] = useState(false);
+  const locale = useLocale();
+  const languageId = useId();
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     void invoke('list_system_fonts')
       .then((list) => {
-        if (!cancelled) setFonts(list);
+        if (!cancelled) {
+          setFonts(list);
+          setFontsUnavailable(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setError('系统字体列表暂不可用，仍可使用内置 Geist。');
+        if (!cancelled) setFontsUnavailable(true);
       });
     return () => {
       cancelled = true;
     };
   }, [open]);
   if (!open) return null;
+  const systemFonts = new Set([...fonts.filter((font) => font !== 'Geist'), prefs.fontFamily]);
+  systemFonts.delete('');
+  systemFonts.delete('Geist Mono');
   return (
     <div
       className="modal-backdrop"
@@ -36,29 +49,42 @@ export function Settings(): React.ReactElement | null {
       }}
     >
       <section className="modal settings">
-        <h2 id="settings-title">设置</h2>
+        <h2 id="settings-title">{t('settings')}</h2>
         <ThemePicker value={prefs.theme} onChange={(theme) => update({ theme })} />
         <div className="settings-group">
-          <label className="settings-row">
-            字体
+          <div className="settings-row">
+            <label htmlFor={languageId}>{t('language')}</label>
             <select
-              aria-label="字体"
-              value={prefs.fontFamily}
-              onChange={(e) => update({ fontFamily: e.target.value })}
+              className="settings-control"
+              id={languageId}
+              value={locale}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                if (isLocale(next)) setLocale(next);
+              }}
             >
-              <option value="">Geist（内置默认）</option>
-              <option value="Geist Mono">Geist Mono（内置）</option>
-              {fonts
-                .filter((font) => font !== 'Geist' && font !== 'Geist Mono')
-                .map((font) => (
-                  <option key={font}>{font}</option>
-                ))}
+              {Object.entries(locales).map(([value, name]) => (
+                <option key={value} value={value} lang={value}>
+                  {name}
+                </option>
+              ))}
             </select>
-          </label>
+          </div>
+          <PreferencePicker
+            label={t('font')}
+            value={prefs.fontFamily}
+            choices={[
+              { value: '', label: t('defaultFont') },
+              { value: 'Geist Mono', label: t('monoFont') },
+              ...Array.from(systemFonts, (font) => ({ value: font, label: font })),
+            ]}
+            onChange={(fontFamily) => update({ fontFamily })}
+          />
           <label className="settings-row">
-            字体大小
+            <span>{t('fontSize')}</span>
             <input
-              aria-label="字体大小"
+              className="settings-control"
+              aria-label={t('fontSize')}
               type="number"
               min="10"
               max="40"
@@ -72,12 +98,13 @@ export function Settings(): React.ReactElement | null {
               checked={prefs.autoSave}
               onChange={(e) => update({ autoSave: e.target.checked })}
             />
-            自动保存已命名 Markdown
+            {t('autoSave')}
           </label>
           <label className="settings-row">
-            自动保存延时（毫秒）
+            <span>{t('autoSaveDelayMs')}</span>
             <input
-              aria-label="自动保存延时"
+              className="settings-control"
+              aria-label={t('autoSaveDelay')}
               type="number"
               min="500"
               max="60000"
@@ -88,7 +115,7 @@ export function Settings(): React.ReactElement | null {
           </label>
         </div>
         <fieldset className="settings-rich-tools">
-          <legend>富文本编辑</legend>
+          <legend>{t('richEditing')}</legend>
           <div className="settings-group">
             <label className="settings-row settings-checkbox">
               <input
@@ -96,7 +123,7 @@ export function Settings(): React.ReactElement | null {
                 checked={prefs.showSelectionToolbar}
                 onChange={(e) => update({ showSelectionToolbar: e.target.checked })}
               />
-              选中文字时显示工具栏
+              {t('selectionToolbar')}
             </label>
             <label className="settings-row settings-checkbox">
               <input
@@ -104,14 +131,12 @@ export function Settings(): React.ReactElement | null {
                 checked={prefs.showBlockEditButtons}
                 onChange={(e) => update({ showBlockEditButtons: e.target.checked })}
               />
-              鼠标划过段落时显示编辑按钮
+              {t('blockEditButtons')}
             </label>
           </div>
         </fieldset>
-        {error ? <p className="muted settings-hint">{error}</p> : null}
-        <p className="muted settings-hint">
-          ⌘/Ctrl + 加减号或滚轮调整字体，⌘/Ctrl + 0 复位。发生磁盘冲突时自动保存暂停。
-        </p>
+        {fontsUnavailable ? <p className="muted settings-hint">{t('fontsUnavailable')}</p> : null}
+        <p className="muted settings-hint">{t('preferencesHint')}</p>
         <div className="modal-actions">
           <button
             type="button"
@@ -119,7 +144,7 @@ export function Settings(): React.ReactElement | null {
             autoFocus
             onClick={() => useAppStore.setState({ settingsOpen: false })}
           >
-            完成
+            {t('done')}
           </button>
         </div>
       </section>

@@ -1,11 +1,7 @@
+import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
+import { captureEditorScroll } from '../../documents/editorRegistry';
 // SourceMarkdownAdapter over CodeMirror 6 (04-INTERFACES §3).
-import {
-  Annotation,
-  Compartment,
-  EditorState,
-  StateEffect,
-  type Extension,
-} from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, type Extension } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
@@ -22,10 +18,8 @@ import { selectableLineNumbers } from '../../shared/cmLineNumbers';
 
 export interface SourceViewState {
   anchor?: number;
-  scrollTop?: number;
+  scrollSnapshot?: StateEffect<unknown>;
 }
-
-const ExternalText = Annotation.define<boolean>();
 
 export interface SourceMarkdownAdapterLike {
   mount(el: HTMLElement, text: string, viewState?: SourceViewState, reuseState?: EditorState): void;
@@ -45,12 +39,12 @@ export interface SourceMarkdownAdapterLike {
 
 export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   private view: EditorView | null = null;
+  private captureScroll?: () => StateEffect<unknown> | undefined;
   private cbs: Array<(text: string) => void> = [];
   private el: HTMLElement | null = null;
   private initialText = '';
   private lineNumbersOn = true;
   private readonly lineNumComp = new Compartment();
-  private lastViewState: SourceViewState = {};
 
   mount(
     el: HTMLElement,
@@ -73,7 +67,8 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
       history(),
       drawSelection(),
       EditorView.lineWrapping,
-      ...mivarkCodeMirror,
+      mivarkCodeMirror,
+      localizedCodeMirror('sourceEditor'),
       codeMirrorSearch,
       foldGutter({ openText: '▾', closedText: '▸' }),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
@@ -89,43 +84,24 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
           const doc = update.state.doc.toString();
           for (const cb of this.cbs) cb(doc);
         }
-        if (update.geometryChanged || update.docChanged || update.selectionSet) {
-          this.lastViewState = this.readViewState();
-        }
       }),
     ];
-    let state: EditorState;
-    if (reuseState && reuseState.doc.toString() === text) {
-      // Keep the undo history across mode/tab switches (R13). The extensions
-      // are rebound via a full reconfigure so listeners point at THIS adapter
-      // instance; history/selection live in StateFields and survive it.
-      state = reuseState.update({ effects: StateEffect.reconfigure.of(extensions) }).state;
-    } else {
-      state = EditorState.create({ doc: text, extensions });
-    }
+    const reuse = reuseState?.doc.toString() === text;
+    const anchor = viewState?.anchor;
+    const selection = anchor === undefined ? undefined : { anchor: Math.min(anchor, text.length) };
+    // Reconfigure the same state to retain undo history and selection when the text matches.
+    const state = reuse
+      ? reuseState.update({ effects: StateEffect.reconfigure.of(extensions) }).state
+      : EditorState.create({ doc: text, extensions, selection });
+    const scrollTo = reuse
+      ? viewState?.scrollSnapshot
+      : selection && EditorView.scrollIntoView(selection.anchor, { y: 'center' });
     this.view = new EditorView({
       state,
       parent: host,
+      scrollTo,
     });
-    if (viewState?.scrollTop) {
-      this.view.scrollDOM.scrollTop = viewState.scrollTop;
-    }
-    if (typeof viewState?.anchor === 'number') {
-      const pos = Math.min(viewState.anchor, this.view.state.doc.length);
-      this.view.dispatch({
-        selection: { anchor: pos },
-        annotations: [ExternalText.of(true)],
-        effects: EditorView.scrollIntoView(pos, { y: 'center' }),
-      });
-    }
-  }
-
-  private readViewState(): SourceViewState {
-    if (!this.view) return {};
-    return {
-      anchor: this.view.state.selection.main.head,
-      scrollTop: this.view.scrollDOM.scrollTop,
-    };
+    this.captureScroll = captureEditorScroll(this.view, scrollTo);
   }
 
   onTransaction(cb: (text: string) => void): () => void {
@@ -140,7 +116,11 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   }
 
   getViewState(): SourceViewState {
-    return this.view ? this.readViewState() : this.lastViewState;
+    if (!this.view) return {};
+    return {
+      anchor: this.view.state.selection.main.head,
+      scrollSnapshot: this.captureScroll?.(),
+    };
   }
 
   exportState(): EditorState | null {
@@ -174,10 +154,10 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
 
   dispose(): void {
     if (this.view) {
-      this.lastViewState = this.readViewState();
       this.view.destroy();
       this.view = null;
     }
+    this.captureScroll = undefined;
     if (this.el) {
       this.el.innerHTML = '';
       this.el = null;

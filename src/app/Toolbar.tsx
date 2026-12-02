@@ -1,3 +1,5 @@
+import { useTranslation } from '../shared/i18n/react';
+import type { MessageKey } from '../shared/i18n/messages';
 import { useAppStore } from '../documents/store';
 import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from '../documents/model';
 import type { MarkdownMode } from '../shared/types';
@@ -10,12 +12,12 @@ import { requestDocumentSearch } from '../features/search/searchRouting';
  */
 const MD_MODES: Array<{
   mode: MarkdownMode;
-  title: string;
+  title: MessageKey;
   icon: React.ReactNode;
 }> = [
   {
     mode: 'split',
-    title: '左右分屏',
+    title: 'splitView',
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -35,7 +37,7 @@ const MD_MODES: Array<{
   },
   {
     mode: 'wysiwyg',
-    title: 'WYSIWYG 编辑',
+    title: 'richMode',
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -56,7 +58,7 @@ const MD_MODES: Array<{
   },
   {
     mode: 'read',
-    title: '阅读模式',
+    title: 'readMode',
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -77,7 +79,7 @@ const MD_MODES: Array<{
   },
   {
     mode: 'source',
-    title: '源码模式',
+    title: 'sourceMode',
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -157,23 +159,24 @@ function ToolbarIcon({ path }: { path: string }): React.ReactElement {
 const JSON_MODES = [
   {
     mode: 'raw',
-    label: '原文',
+    label: 'rawView',
     path: 'M9 3H8a2 2 0 0 0-2 2v4a3 3 0 0 1-3 3 3 3 0 0 1 3 3v4a2 2 0 0 0 2 2h1m6-18h1a2 2 0 0 1 2 2v4a3 3 0 0 0 3 3 3 3 0 0 0-3 3v4a2 2 0 0 1-2 2h-1',
   },
   {
     mode: 'visual',
-    label: '表单',
+    label: 'formView',
     path: 'M3 4h6v6H3zM12 4h9v6h-9zM3 14h6v6H3zM12 14h9v6h-9zM15 17h3',
   },
 ] as const;
 
 function SearchButton(): React.ReactElement {
+  const t = useTranslation();
   return (
     <button
       type="button"
       className="icon-button"
-      aria-label="搜索文档"
-      title="搜索文档 (⌘/Ctrl+F)"
+      aria-label={t('searchDocument')}
+      title={t('searchDocumentShortcut')}
       onClick={() => requestDocumentSearch()}
     >
       <svg
@@ -193,6 +196,7 @@ function SearchButton(): React.ReactElement {
 }
 
 export function Toolbar(): React.ReactElement | null {
+  const t = useTranslation();
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
   const setMode = useAppStore((s) => s.setMode);
@@ -214,8 +218,8 @@ export function Toolbar(): React.ReactElement | null {
             type="button"
             className={doc.mode === mode ? 'icon-button active' : 'icon-button'}
             aria-pressed={doc.mode === mode}
-            aria-label={title}
-            title={title}
+            aria-label={t(title)}
+            title={t(title)}
             data-testid={`mode-${mode}`}
             data-mode={mode}
             onClick={() => {
@@ -242,8 +246,8 @@ export function Toolbar(): React.ReactElement | null {
             type="button"
             className={doc.jsonMode === mode ? 'icon-button active' : 'icon-button'}
             aria-pressed={doc.jsonMode === mode}
-            aria-label={label}
-            title={label}
+            aria-label={t(label)}
+            title={t(label)}
             data-testid={`json-mode-${mode}`}
             onClick={() => setJsonMode(doc.id, mode)}
           >
@@ -256,8 +260,8 @@ export function Toolbar(): React.ReactElement | null {
             <button
               type="button"
               className={`icon-button json-format-command${formatted ? ' active' : ''}`}
-              aria-label="格式化"
-              title="格式化"
+              aria-label={t('format')}
+              title={t('format')}
               onClick={() => void formatJson(doc.id)}
             >
               <ToolbarIcon path="M3 5h18M8 10h13M8 15h13M3 20h18M3 11l2 2-2 2" />
@@ -265,8 +269,8 @@ export function Toolbar(): React.ReactElement | null {
             <button
               type="button"
               className="icon-button json-format-command"
-              aria-label="还原格式化"
-              title="还原格式化"
+              aria-label={t('undoFormatting')}
+              title={t('undoFormatting')}
               disabled={!formatted}
               onClick={() => restoreJsonFormat(doc.id)}
             >
@@ -293,13 +297,13 @@ export function Toolbar(): React.ReactElement | null {
     const buttons: ViewerButton[] = image
       ? [
           {
-            label: '适应窗口',
+            label: t('fitWindow'),
             path: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 8h8v8H8z',
             active: doc.fitToWindow,
             run: () => setZoom(doc.id, 1, true),
           },
           {
-            label: '实际大小（100%）',
+            label: t('actualSize'),
             path: 'M3 5h18v14H3zM9 10l2-1v6m4-6h2m-2 6h2',
             active: !doc.fitToWindow && doc.zoom === 1,
             run: () => setZoom(doc.id, 1, false),
@@ -307,7 +311,7 @@ export function Toolbar(): React.ReactElement | null {
         ]
       : [
           {
-            label: '显示或隐藏 PDF 导航',
+            label: t('togglePdfNavigation'),
             path: 'M2 4h20v16H2zM9 4v16M5 8h1m-1 4h1m-1 4h1',
             active: doc.pdfNavigationOpen,
             run: () => togglePdfNavigation(doc.id),
@@ -315,19 +319,21 @@ export function Toolbar(): React.ReactElement | null {
         ];
     buttons.push(
       {
-        label: '缩小',
+        label: t('zoomOut'),
         path: ZOOM_OUT,
         disabled: doc.zoom <= (image ? 0.05 : PDF_MIN_ZOOM),
         run: () => zoomBy(doc.id, 1 / 1.25),
       },
       {
-        label: '放大',
+        label: t('zoomIn'),
         path: ZOOM_IN,
         disabled: doc.zoom >= (image ? 8 : PDF_MAX_ZOOM),
         run: () => zoomBy(doc.id, 1.25),
       },
     );
-    return <ViewerControls label={image ? '图片控制' : 'PDF 控制'} buttons={buttons} />;
+    return (
+      <ViewerControls label={image ? t('imageControls') : t('pdfControls')} buttons={buttons} />
+    );
   }
 
   return null;

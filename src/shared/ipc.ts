@@ -1,3 +1,4 @@
+import { t } from './i18n/locale';
 // Typed IPC layer. In the packaged Tauri app this forwards to
 // window.__TAURI_INTERNALS__.invoke. In plain-browser mode (vite dev without
 // Tauri, Playwright E2E, unit tests) a pluggable backend implementing the
@@ -14,6 +15,8 @@ import type {
   TextFileKind,
 } from './types';
 
+import type { Locale } from './i18n/messages';
+
 export type WorkspaceAction =
   | { kind: 'create'; parent: string; directory: boolean }
   | { kind: 'rename'; path: string; name: string }
@@ -22,8 +25,11 @@ export type WorkspaceAction =
 
 export interface IpcBackend {
   list_system_fonts(): Promise<string[]>;
-  sync_recent_menu(args: { entries: RecentEntry[] }): Promise<void>;
-  sync_projects_menu(args: { paths: string[] }): Promise<void>;
+  sync_app_menu(args: {
+    locale: Locale;
+    entries: RecentEntry[];
+    projects: string[];
+  }): Promise<void>;
   path_is_directory(args: { path: string }): Promise<boolean>;
   open_folder_window(args: { path: string }): Promise<void>;
   take_pending_folder(): Promise<string | null>;
@@ -120,5 +126,5 @@ export async function invoke<C extends IpcCommand>(
     ).__TAURI_INTERNALS__;
     return internals.invoke(cmd, args[0]) as Awaited<ReturnType<IpcBackend[C]>>;
   }
-  throw new Error('IPC 不可用:既非 Tauri 运行时也未注入测试后端');
+  throw new Error(t('ipcUnavailable'));
 }

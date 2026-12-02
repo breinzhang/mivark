@@ -127,6 +127,7 @@ export function installIndexedSearch<T>(
     destroy() {
       unregister();
       target.highlight([]);
+      bar.dispose();
       bar.dom.remove();
     },
   };

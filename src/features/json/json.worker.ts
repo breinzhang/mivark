@@ -1,3 +1,4 @@
+import { createTranslator, defaultLocale, type Locale } from '../../shared/i18n/messages';
 /// <reference lib="webworker" />
 // Keep the parsed document off the main thread and send one page at a time.
 import type { JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
@@ -9,12 +10,13 @@ function respond(response: JsonWorkerResponse): void {
   self.postMessage(response);
 }
 
-self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
+self.onmessage = (event: MessageEvent<JsonWorkerRequest & { locale?: Locale }>) => {
   const req = event.data;
+  const t = createTranslator(req.locale ?? defaultLocale);
   try {
     switch (req.type) {
       case 'parse': {
-        const result = parseJsonDocument(req.text);
+        const result = parseJsonDocument(req.text, t);
         if (result.ok) {
           current = result.document;
           respond({ type: 'parsed', requestId: req.requestId, ok: true });
@@ -32,15 +34,15 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
       }
       case 'children': {
         if (current === undefined) {
-          respond({ type: 'error', requestId: req.requestId, message: '文档未解析或已释放' });
+          respond({ type: 'error', requestId: req.requestId, message: t('jsonDocumentReleased') });
           break;
         }
-        const page = getChildren(current, req.branch, req.offset, req.limit);
+        const page = getChildren(current, req.branch, req.offset, req.limit, t);
         respond({ type: 'children', requestId: req.requestId, ...page });
         break;
       }
       case 'format':
-        respond({ type: 'format', requestId: req.requestId, text: formatJson(req.text) });
+        respond({ type: 'format', requestId: req.requestId, text: formatJson(req.text, t) });
         break;
       case 'dispose': {
         current = undefined;
@@ -50,7 +52,7 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest>) => {
         respond({
           type: 'error',
           requestId: (req as { requestId: number }).requestId,
-          message: '未知请求',
+          message: t('jsonUnknownRequest'),
         });
       }
     }

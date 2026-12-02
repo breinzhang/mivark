@@ -1,13 +1,23 @@
-import { assessRichEditEligibility } from '../features/markdown/guard';
+import type { Translator } from '../shared/i18n/messages';
+import { assessRichEditEligibility, describeGuardReasons } from '../features/markdown/guard';
 import type {
   Eol,
   FileError,
   FileIdentity,
   FileKind,
+  GuardReason,
   JsonMode,
   MarkdownMode,
   TextFileKind,
 } from '../shared/types';
+
+export type GuardBannerKey =
+  | 'richUnavailableSource'
+  | 'richUnavailableEdits'
+  | 'richUnavailableUseSource'
+  | 'richUnavailableBack'
+  | 'richPagedDenied'
+  | 'richMixedEolDenied';
 
 /** Markdown editor views and the JSON raw editor share one buffer per document. */
 export interface DocRecord {
@@ -29,7 +39,7 @@ export interface DocRecord {
 
   // ---- markdown ----
   mode: MarkdownMode;
-  richEligibility: { allowed: boolean; reasons: string[] };
+  richEligibility: { allowed: boolean; reasons: GuardReason[] };
 
   // ---- json ----
   jsonMode: JsonMode;
@@ -60,7 +70,7 @@ export interface DocRecord {
   pinned: boolean;
   /** The disk version could not be read. Suspend autosave until it is available. */
   externalChanged: boolean;
-  guardBanner: string | null;
+  guardBanner: GuardBannerKey | null;
   assetError: string | null;
 }
 
@@ -165,4 +175,15 @@ export function docFromOpenResult(
 
 export function describeLoadError(err: FileError): string {
   return err.message;
+}
+
+export function describeGuardBanner(doc: DocRecord, t: Translator): string | null {
+  if (!doc.guardBanner) return null;
+  if (doc.guardBanner === 'richPagedDenied' || doc.guardBanner === 'richMixedEolDenied') {
+    return t(doc.guardBanner);
+  }
+  const reasons = describeGuardReasons(doc.richEligibility.reasons, t).join(
+    t('guardReasonSeparator'),
+  );
+  return t(doc.guardBanner, { reasons });
 }

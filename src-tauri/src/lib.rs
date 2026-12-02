@@ -4,6 +4,7 @@ mod commands;
 mod error;
 mod files;
 mod fonts;
+mod locale;
 mod menu;
 mod paths;
 mod types;
@@ -147,8 +148,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             fonts::list_system_fonts,
-            menu::sync_recent_menu,
-            menu::sync_projects_menu,
+            menu::sync_app_menu,
             commands::path_is_directory,
             commands::open_folder_window,
             commands::take_pending_folder,
@@ -176,7 +176,7 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            if let Err(e) = menu::build_app_menu(&handle) {
+            if let Err(e) = menu::setup_app_menu(&handle) {
                 eprintln!("menu build failed: {e}");
             }
             let state: State<AppState> = app.state();

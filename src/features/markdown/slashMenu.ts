@@ -1,3 +1,4 @@
+import { subscribeLocale, t } from '../../shared/i18n/locale';
 // Typora-style slash command menu (user goal 2026-11-04): typing "/" at the
 // start of a paragraph/heading pops a floating filterable menu ("/code"
 // inserts a code block, "/mermaid" a diagram block, ...). Built directly on
@@ -90,10 +91,10 @@ export function defaultSlashItems(): SlashMenuItem[] {
     4: ICONS.h4,
     5: ICONS.h5,
   };
-  const heading = (level: 1 | 2 | 3 | 4 | 5, label: string, kw: string): SlashMenuItem => ({
+  const heading = (level: 1 | 2 | 3 | 4 | 5): SlashMenuItem => ({
     key: `h${level}`,
-    label,
-    keywords: [kw, `h${level}`, `heading${level}`, 'biaoti'],
+    label: t('heading', { level }),
+    keywords: [`h${level}`, `heading${level}`, 'biaoti'],
     icon: headingIcons[level],
     onRun: (ctx) => {
       const commands = ctx.get(commandsCtx);
@@ -104,14 +105,14 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
   });
   return [
-    heading(1, '标题 1', 'h1'),
-    heading(2, '标题 2', 'h2'),
-    heading(3, '标题 3', 'h3'),
-    heading(4, '标题 4', 'h4'),
-    heading(5, '标题 5', 'h5'),
+    heading(1),
+    heading(2),
+    heading(3),
+    heading(4),
+    heading(5),
     {
       key: 'quote',
-      label: '引用块',
+      label: t('quoteBlock'),
       keywords: ['quote', 'blockquote', 'yin yong', 'yinYong'],
       icon: ICONS.quote,
       onRun: (ctx) => {
@@ -121,7 +122,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'code',
-      label: '代码块',
+      label: t('codeBlock'),
       keywords: ['code', 'codeblock', 'daima'],
       icon: ICONS.code,
       onRun: (ctx) => {
@@ -131,7 +132,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'mermaid',
-      label: 'Mermaid 图表',
+      label: t('mermaidDiagram'),
       keywords: ['mermaid', 'diagram', 'chart', 'tubiao'],
       icon: ICONS.mermaid,
       onRun: (ctx) => {
@@ -144,7 +145,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'math',
-      label: '数学公式块',
+      label: t('mathBlock'),
       keywords: ['math', 'latex', 'gongshi'],
       icon: ICONS.math,
       // 'LaTeX'-labeled code blocks are rendered as math by the Crepe Latex
@@ -159,7 +160,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'bullet-list',
-      label: '无序列表',
+      label: t('bulletList'),
       keywords: ['bullet', 'list', 'ul', 'liebiao'],
       icon: ICONS.bullet,
       onRun: (ctx) => {
@@ -169,7 +170,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'ordered-list',
-      label: '有序列表',
+      label: t('numberedList'),
       keywords: ['ordered', 'ol', 'numbered', 'youxu'],
       icon: ICONS.ordered,
       onRun: (ctx) => {
@@ -179,7 +180,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'task-list',
-      label: '任务列表',
+      label: t('taskList'),
       keywords: ['task', 'todo', 'checkbox', 'renwu'],
       icon: ICONS.task,
       onRun: (ctx) => {
@@ -192,7 +193,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'table',
-      label: '表格',
+      label: t('table'),
       keywords: ['table', 'biaoge'],
       icon: ICONS.table,
       onRun: (ctx) => {
@@ -205,7 +206,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'divider',
-      label: '分割线',
+      label: t('divider'),
       keywords: ['hr', 'divider', 'fengexian'],
       icon: ICONS.divider,
       onRun: (ctx) => {
@@ -215,7 +216,7 @@ export function defaultSlashItems(): SlashMenuItem[] {
     },
     {
       key: 'image',
-      label: '图片',
+      label: t('image'),
       keywords: ['image', 'img', 'picture', 'tupian'],
       icon: ICONS.image,
       onRun: (ctx) => {
@@ -269,7 +270,8 @@ class MivarkSlashView implements SlashMenuHandle {
   private readonly content: HTMLElement;
   private readonly provider: SlashProvider;
   private readonly view: EditorView;
-  private readonly items: SlashMenuItem[];
+  private items: SlashMenuItem[];
+  private readonly offLocale: () => void;
   private filtered: SlashMenuItem[] = [];
   private hover = 0;
   private visible = false;
@@ -329,10 +331,13 @@ class MivarkSlashView implements SlashMenuHandle {
     private readonly ctx: Ctx,
     view: EditorView,
     root: HTMLElement,
-    items: SlashMenuItem[],
     onCreate?: (handle: SlashMenuHandle) => void,
   ) {
-    this.items = items;
+    this.items = defaultSlashItems();
+    this.offLocale = subscribeLocale(() => {
+      this.items = defaultSlashItems();
+      if (this.content.dataset.show === 'true') this.render();
+    });
     this.view = view;
     const content = document.createElement('div');
     content.className = 'mivark-slash-menu';
@@ -418,6 +423,7 @@ class MivarkSlashView implements SlashMenuHandle {
   };
 
   destroy = (): void => {
+    this.offLocale();
     window.removeEventListener('keydown', this.onKeydown, {
       capture: true,
     } as EventListenerOptions);
@@ -434,7 +440,7 @@ class MivarkSlashView implements SlashMenuHandle {
     if (this.filtered.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'mivark-slash-empty';
-      empty.textContent = `无匹配指令:${this.filter}`;
+      empty.textContent = t('noCommands', { filter: this.filter });
       this.content.appendChild(empty);
     } else {
       const list = document.createElement('ul');
@@ -531,6 +537,6 @@ export function configureSlashMenu(
   onCreate?: (handle: SlashMenuHandle) => void,
 ): void {
   ctx.set(mivarkSlashMenu.key, {
-    view: (view: EditorView) => new MivarkSlashView(ctx, view, root, defaultSlashItems(), onCreate),
+    view: (view: EditorView) => new MivarkSlashView(ctx, view, root, onCreate),
   });
 }
