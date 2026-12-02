@@ -1,0 +1,43 @@
+{
+  "node": "22.23.5",
+  "fixtures": [
+    {
+      "name": "small.md",
+      "bytes": 102400,
+      "sha256": "b1d4eb03335f10c42265e52b94e901122724ef9701fb70331da28ac33cc2ca34",
+      "nonemptyLines": 161
+    },
+    {
+      "name": "near.md",
+      "bytes": 1048576,
+      "sha256": "f93ef47419b84ea42547dc72cdd8a10e95070d8b9740eab5f4ea6f46c4739f5d",
+      "nonemptyLines": 1201
+    },
+    {
+      "name": "dense.md",
+      "bytes": 1048576,
+      "sha256": "3fb664be86664227024014e7f93dc3d539a4699a7bba1033dab80312902fe98f",
+      "nonemptyLines": 4201
+    },
+    {
+      "name": "worker.json",
+      "bytes": 8388608,
+      "sha256": "6edce4785e93ccea414c5f9cb2bd7f3353f0aad1991be94c26647b3e31850240",
+      "records": 100000
+    },
+    {
+      "name": "scroll.pdf",
+      "bytes": 351379,
+      "sha256": "9b4ba8e65409eac1865019f7a0c217decabf5e79454d2d686da058fffc3c0751",
+      "pages": 180,
+      "contents": "text and 60 vector lines per page"
+    },
+    {
+      "name": "repeat.bmp",
+      "bytes": 5760054,
+      "sha256": "fd7e0bb4532e2d234b5714c91ad4c29cedf7674b2a3ca41d14895f8faa2dbf3c",
+      "width": 1600,
+      "height": 1200
+    }
+  ]
+}
