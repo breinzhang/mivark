@@ -72,6 +72,49 @@ test('markdown opens, three modes switch, reader renders', async ({ page }) => {
   await expect(page.locator('.cm-content')).toContainText('# Hello Mivark');
 });
 
+test('large Markdown Reader preserves rendering and asset rules after Worker parsing', async ({
+  page,
+}) => {
+  const path = '/docs/readme.md';
+  const text =
+    '# From the Worker\n\n' +
+    ('Filler paragraph '.repeat(68) + '\n\n').repeat(260) +
+    '## Final section\n\n| Head |\n| --- |\n| ~~old~~ and <u>underlined</u> |\n\n' +
+    '![remote](https://example.test/remote.png)\n\n<script>document.title = "unexpected"</script>\n';
+  const remoteRequests: string[] = [];
+  page.on('request', (request) => {
+    if (request.url() === 'https://example.test/remote.png') remoteRequests.push(request.url());
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await externalWrite(page, path, text);
+  const worker = page.waitForEvent('worker', {
+    predicate: (candidate) => candidate.url().includes('reader.worker'),
+  });
+  await page.evaluate(
+    (file) =>
+      (
+        window as unknown as { __mivark: { openPaths: (paths: string[]) => Promise<void> } }
+      ).__mivark.openPaths([file]),
+    path,
+  );
+  await worker;
+  const reader = page.getByLabel('Markdown 阅读区');
+  await expect(reader.getByRole('heading', { name: 'From the Worker' })).toBeVisible();
+  await expect(reader.getByRole('heading', { name: 'Final section' })).toHaveAttribute(
+    'id',
+    'reader-h-final-section',
+  );
+  await expect(reader.getByRole('table').locator('del')).toHaveText('old');
+  await expect(reader.getByRole('table').locator('u')).toHaveText('underlined');
+  await expect(reader.getByRole('img', { name: 'remote' })).toContainText('已按安全策略阻止');
+  await expect(reader.locator('script')).toHaveCount(0);
+  expect(remoteRequests).toEqual([]);
+  await page.getByTestId('mode-source').click();
+  await expect(page.locator('.cm-content')).toContainText('# From the Worker');
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+});
+
 test('source edit → save clears dirty (T-002 shape)', async ({ page }) => {
   await page.goto('/');
   await page.waitForFunction(() => '__mivark' in window);

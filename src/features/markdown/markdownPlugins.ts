@@ -1,3 +1,6 @@
+import remarkGfm from 'remark-gfm';
+import type { PluggableList } from 'unified';
+
 const PHRASING_CONTAINERS = new Set([
   'paragraph',
   'heading',
@@ -135,3 +138,9 @@ export function remarkEmptyLinePlaceholder() {
     transformEmptyLineNode(tree as MdastLikeNode);
   };
 }
+
+export const readerRemarkPlugins: PluggableList = [
+  remarkGfm,
+  remarkUnderline,
+  remarkEmptyLinePlaceholder,
+];

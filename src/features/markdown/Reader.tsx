@@ -1,6 +1,7 @@
 import { useTranslation } from '../../shared/i18n/react';
 import {
   createElement,
+  startTransition,
   useEffect,
   useMemo,
   useRef,
@@ -9,7 +10,8 @@ import {
   type ReactNode,
 } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import type { Root } from 'mdast';
+import type { PluggableList } from 'unified';
 import { invoke } from '../../shared/ipc';
 import { buildAssetUrl } from '../../shared/assetUrl';
 import { useAppStore } from '../../documents/store';
@@ -17,7 +19,7 @@ import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
-import { remarkEmptyLinePlaceholder, remarkUnderline } from './markdownPlugins';
+import { readerRemarkPlugins } from './markdownPlugins';
 import { installRenderedSearch } from '../search/renderedSearch';
 
 /**
@@ -254,6 +256,46 @@ function ScrollableTable({ children }: { children?: ReactNode }): React.ReactEle
   );
 }
 
+// Keep short files synchronous. In Reader, parsing a large document must not
+// keep the mode toolbar from responding while the user switches to editing.
+const OFF_THREAD_MIN_LENGTH = 256 * 1024;
+
+function usePreparedMarkdown(text: string | null): Root | null | undefined {
+  const [prepared, setPrepared] = useState<{ text: string; tree: Root | null }>();
+
+  useEffect(() => {
+    if (text === null) return;
+
+    let worker: Worker | undefined;
+    let active = true;
+    const finish = (tree: Root | null) => {
+      worker?.terminate();
+      if (active) startTransition(() => setPrepared({ text, tree }));
+    };
+    try {
+      worker = new Worker(new URL('./reader.worker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = ({ data }: MessageEvent<string | null>) => {
+        try {
+          finish(data === null ? null : (JSON.parse(data) as Root));
+        } catch {
+          finish(null);
+        }
+      };
+      worker.onerror = () => finish(null);
+      worker.onmessageerror = () => finish(null);
+      worker.postMessage(text);
+    } catch {
+      queueMicrotask(() => finish(null));
+    }
+    return () => {
+      active = false;
+      worker?.terminate();
+    };
+  }, [text]);
+
+  return prepared?.text === text ? prepared.tree : undefined;
+}
+
 export default function Reader(props: {
   documentId: string;
   text: string;
@@ -261,10 +303,17 @@ export default function Reader(props: {
 }): React.ReactElement {
   const t = useTranslation();
   const { documentId, text, split } = props;
+  const offThread = !split && text.length >= OFF_THREAD_MIN_LENGTH && typeof Worker !== 'undefined';
+  const prepared = usePreparedMarkdown(offThread ? text : null);
+  const preparing = offThread && prepared === undefined;
+  const remarkPlugins = useMemo<PluggableList>(
+    () => (prepared ? [() => () => prepared] : readerRemarkPlugins),
+    [prepared],
+  );
   const paneRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
-  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, true, readerRef);
+  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, !preparing, readerRef);
   useEffect(() => {
     const pane = paneRef.current;
     const scroller = scrollerRef.current;
@@ -344,17 +393,21 @@ export default function Reader(props: {
         aria-label={t('markdownReadingArea')}
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkUnderline, remarkEmptyLinePlaceholder]}
-            components={components}
-            urlTransform={(value, key, node) =>
-              key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)
-                ? value
-                : defaultUrlTransform(value)
-            }
-          >
-            {text}
-          </ReactMarkdown>
+          {preparing ? (
+            <p role="status">{t('loading')}</p>
+          ) : (
+            <ReactMarkdown
+              remarkPlugins={remarkPlugins}
+              components={components}
+              urlTransform={(value, key, node) =>
+                key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)
+                  ? value
+                  : defaultUrlTransform(value)
+              }
+            >
+              {prepared ? '' : text}
+            </ReactMarkdown>
+          )}
         </div>
       </div>
     </div>
