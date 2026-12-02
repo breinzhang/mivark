@@ -151,6 +151,29 @@ export interface DirListing {
   truncated: boolean;
 }
 
+export interface UnsavedTabSnapshot {
+  kind: TextFileKind;
+  path: string | null;
+  displayName: string | null;
+  fileToken: string | null;
+  sizeBytes: number | null;
+  modifiedAtMs: number | null;
+  text: string;
+  eol: Eol;
+  hasBom: boolean;
+  mixedEol: boolean;
+  mode: MarkdownMode;
+  jsonMode: JsonMode;
+  pinned: boolean;
+  active: boolean;
+}
+
+export interface UnsavedSessionSnapshot {
+  version: number;
+  workspaceDir: string | null;
+  tabs: UnsavedTabSnapshot[];
+}
+
 export const JSON_VISUAL_LIMITS = {
   /** Larger files can still be opened in the raw view. */
   parseMaxBytes: 8 * 1024 * 1024,

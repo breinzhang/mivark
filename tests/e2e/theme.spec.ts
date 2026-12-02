@@ -219,7 +219,7 @@ test('settings apply each palette immediately and sync it across windows and rel
   await expect(settingsThemePicker(reopened)).toHaveAccessibleName('主题：Mivark 浅色');
 });
 
-test('settings keep the theme picker wide and focus the other fields without a border highlight', async ({
+test('settings place theme in the group, align all controls at a 2:1 ratio, and match custom dropdown styles', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -237,44 +237,69 @@ test('settings keep the theme picker wide and focus the other fields without a b
       ]);
   });
   const dialog = await openSettings(page);
+  const group = dialog.locator('.settings-group').first();
+  await expect(group.locator('.theme-picker')).toBeVisible();
   const theme = settingsThemePicker(dialog);
-  const language = dialog.getByRole('combobox', { name: '界面语言' });
+  const language = dialog.getByRole('button', { name: /^界面语言 / });
   const font = dialog.getByRole('button', { name: /^字体 / });
   const fontSize = dialog.getByRole('spinbutton', { name: '字体大小' });
   const delay = dialog.getByRole('spinbutton', { name: '自动保存延时' });
-  const fields = [language, font, fontSize, delay];
+  const standardFields = [language, font, fontSize, delay];
 
   for (const width of [1280, 360]) {
     await page.setViewportSize({ width, height: 800 });
+    const themeLabelBox = (await group.locator('.theme-picker > span').boundingBox())!;
+    const languageLabelBox = (await group
+      .locator('.settings-row')
+      .nth(1)
+      .locator('> span')
+      .boundingBox())!;
+    expect(themeLabelBox.x).toBeCloseTo(languageLabelBox.x, 0);
+
     const themeBox = (await theme.boundingBox())!;
     const fieldBox = (await language.boundingBox())!;
-    expect(themeBox.x).toBeLessThan(fieldBox.x);
-    expect(themeBox.x + themeBox.width).toBeGreaterThan(fieldBox.x + fieldBox.width);
-    for (const field of fields) {
+    expect(fieldBox.width * 2).toBeCloseTo(themeBox.width, 0);
+    expect(fieldBox.x + fieldBox.width).toBeCloseTo(themeBox.x + themeBox.width, 0);
+    for (const field of standardFields) {
       const box = (await field.boundingBox())!;
-      expect(box.x).toBeCloseTo(fieldBox.x);
-      expect(box.width).toBeCloseTo(fieldBox.width);
+      expect(box.x).toBeCloseTo(fieldBox.x, 0);
+      expect(box.width).toBeCloseTo(fieldBox.width, 0);
       expect(box.height).toBeCloseTo(themeBox.height);
     }
   }
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   const borderColor = (field: Locator) => field.evaluate((el) => getComputedStyle(el).borderColor);
-  const fontBorder = await borderColor(font);
-  const themeBorder = await borderColor(theme);
-  await theme.focus();
-  await expect(theme).toHaveCSS('outline-style', 'solid');
-  await expect(theme).not.toHaveCSS('border-color', themeBorder);
-  for (const field of fields) {
+  await theme.click();
+  await expect(theme).toHaveCSS('outline-style', 'none');
+  const expandedBorder = await borderColor(theme);
+  await page.keyboard.press('Escape');
+  for (const field of [theme, ...standardFields]) {
     const defaultBorder = await borderColor(field);
     await field.focus();
     await expect(field).toHaveCSS('outline-style', 'none');
     await expect(field).toHaveCSS('border-color', defaultBorder);
   }
+
+  await language.click();
+  await expect(language).toHaveCSS('outline-style', 'none');
+  await expect(language).toHaveCSS('border-color', expandedBorder);
+  const languageMenu = dialog.getByRole('radiogroup', { name: '界面语言' });
+  const languageTriggerBox = (await language.boundingBox())!;
+  const languageMenuBox = (await languageMenu.boundingBox())!;
+  expect(languageMenuBox.x).toBeCloseTo(languageTriggerBox.x, 0);
+  expect(languageMenuBox.width).toBeCloseTo(languageTriggerBox.width, 0);
+  await page.keyboard.press('Escape');
+
   await font.press('ArrowDown');
   await expect(font).toHaveCSS('outline-style', 'none');
-  await expect(font).toHaveCSS('border-color', fontBorder);
+  await expect(font).toHaveCSS('border-color', expandedBorder);
 
   const fonts = dialog.getByRole('radiogroup', { name: '字体' });
+  const fontTriggerBox = (await font.boundingBox())!;
+  const fontsMenuBox = (await fonts.boundingBox())!;
+  expect(fontsMenuBox.x).toBeCloseTo(fontTriggerBox.x, 0);
+  expect(fontsMenuBox.width).toBeCloseTo(fontTriggerBox.width, 0);
   await expect(fonts.getByRole('radio', { checked: true })).toBeFocused();
   await expect(fonts.getByRole('radio', { name: 'Menlo' })).toBeVisible();
   await page.keyboard.press('m');
@@ -285,7 +310,8 @@ test('settings keep the theme picker wide and focus the other fields without a b
   await expect(font).toContainText('Menlo');
 
   await font.click();
-  await expect(font).toHaveCSS('border-color', fontBorder);
+  await expect(font).toHaveCSS('outline-style', 'none');
+  await expect(font).toHaveCSS('border-color', expandedBorder);
   await fonts.getByRole('radio', { name: 'Arial' }).click();
   await expect(font).toContainText('Arial');
   await expect(fonts).toBeHidden();

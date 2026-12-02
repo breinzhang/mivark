@@ -71,6 +71,8 @@ export default function App(): React.ReactElement {
         const { runMenuAction } = useAppStore.getState();
         return runMenuAction(action as Parameters<typeof runMenuAction>[0]);
       },
+      requestWindowClose: () => useAppStore.getState().requestWindowClose(),
+      restoreLastSession: () => useAppStore.getState().restoreLastSession(() => true),
       setPref: updatePrefs,
     };
     return () => {

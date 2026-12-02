@@ -118,38 +118,6 @@ export function Modals(): React.ReactElement | null {
             </div>
           </>
         ) : null}
-        {modal.kind === 'confirm-quit' ? (
-          <>
-            <h2>{t('unsavedChanges')}</h2>
-            <p>{t('confirmWindowDescription')}</p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                data-testid="modal-save"
-                onClick={() => void resolve('save')}
-              >
-                {t('saveAllAndClose')}
-              </button>
-              <button
-                type="button"
-                className="btn-danger"
-                data-testid="modal-discard"
-                onClick={() => void resolve('discard')}
-              >
-                {t('discardAndClose')}
-              </button>
-              <button
-                type="button"
-                data-testid="modal-cancel"
-                onClick={() => void resolve('cancel')}
-                autoFocus
-              >
-                {t('cancel')}
-              </button>
-            </div>
-          </>
-        ) : null}
         {modal.kind === 'overwrite' ? (
           <>
             <h2>{t('targetExists')}</h2>

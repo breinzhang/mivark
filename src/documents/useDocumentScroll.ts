@@ -2,6 +2,11 @@ import { useLayoutEffect, type RefObject } from 'react';
 import { loadScrollPosition, saveScrollPosition, type ScrollPane } from './editorRegistry';
 import { useAppStore } from './store';
 
+function applyScrollOffset(target: HTMLElement, top: number, left: number): void {
+  target.scrollTop = top;
+  target.scrollLeft = left;
+}
+
 export function useDocumentScroll(
   docId: string,
   pane: ScrollPane,
@@ -16,7 +21,9 @@ export function useDocumentScroll(
     if (generation === undefined) return;
 
     const saved = loadScrollPosition(docId, pane);
-    const inner = content?.current;
+    const inner =
+      content?.current ??
+      (element.firstElementChild instanceof HTMLElement ? element.firstElementChild : null);
     let observer: ResizeObserver | undefined;
     let appliedTop = element.scrollTop;
     let appliedLeft = element.scrollLeft;
@@ -30,7 +37,7 @@ export function useDocumentScroll(
     };
     if (saved) {
       const restore = () => {
-        element.scrollTo?.({ ...saved, behavior: 'instant' });
+        applyScrollOffset(element, saved.top, saved.left);
         appliedTop = element.scrollTop;
         appliedLeft = element.scrollLeft;
         return Math.abs(appliedTop - saved.top) < 1 && Math.abs(appliedLeft - saved.left) < 1;

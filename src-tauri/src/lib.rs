@@ -7,6 +7,7 @@ mod fonts;
 mod locale;
 mod menu;
 mod paths;
+mod session;
 mod types;
 mod watch;
 mod workspace;
@@ -170,6 +171,8 @@ pub fn run() {
             commands::open_external_file,
             commands::take_pending_open_paths,
             commands::confirm_close,
+            session::save_unsaved_session,
+            session::load_unsaved_session,
             commands::pick_folder,
             commands::list_directory,
             workspace::workspace_file_action,

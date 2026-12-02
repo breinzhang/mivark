@@ -86,9 +86,14 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
       return { path: dir, entries, truncated: false };
     };
     const attempts: string[] = [];
-    const calls: { register_asset: number; release_document_assets: number } = {
+    const calls: {
+      register_asset: number;
+      release_document_assets: number;
+      confirm_close: number;
+    } = {
       register_asset: 0,
       release_document_assets: 0,
+      confirm_close: 0,
     };
     const backend = {
       list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
@@ -100,7 +105,31 @@ export async function installMockIpc(page: Page, spec: MockSpec): Promise<void> 
       take_pending_folder: () => Promise.resolve(null),
       authorize_paths: ({ paths }: { paths: string[] }) => Promise.resolve(paths),
       take_pending_open_paths: () => Promise.resolve([]),
-      confirm_close: () => Promise.resolve(),
+      confirm_close: () => {
+        calls.confirm_close++;
+        return Promise.resolve();
+      },
+      save_unsaved_session: ({ snapshot }: { snapshot: { tabs?: unknown[] } }) => {
+        try {
+          if (snapshot?.tabs?.length) {
+            localStorage.setItem('mivark.unsavedSession', JSON.stringify(snapshot));
+          } else {
+            localStorage.removeItem('mivark.unsavedSession');
+          }
+        } catch {
+          /* ignore */
+        }
+        return Promise.resolve();
+      },
+      load_unsaved_session: () => {
+        try {
+          return Promise.resolve(
+            JSON.parse(localStorage.getItem('mivark.unsavedSession') ?? 'null'),
+          );
+        } catch {
+          return Promise.resolve(null);
+        }
+      },
       pick_folder: () => Promise.resolve('/proj'),
       list_directory: ({ path }: { path: string }) => Promise.resolve(listDir(path)),
       workspace_file_action: ({ action }: { action: WorkspaceAction }) => {

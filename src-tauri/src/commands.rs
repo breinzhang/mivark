@@ -31,6 +31,7 @@ pub struct AppState {
     pub ready_windows: Mutex<HashSet<String>>,
     /// Windows whose close the user has confirmed (unsaved-changes guard, R03).
     pub close_confirmed: Mutex<HashSet<String>>,
+    pub unsaved_session_lock: Mutex<()>,
     pending_folders: Mutex<HashMap<String, String>>,
     window_counter: AtomicU64,
 }
@@ -45,6 +46,7 @@ impl AppState {
             pending_open: Mutex::new(HashMap::new()),
             ready_windows: Mutex::new(HashSet::new()),
             close_confirmed: Mutex::new(HashSet::new()),
+            unsaved_session_lock: Mutex::new(()),
             pending_folders: Mutex::new(HashMap::new()),
             window_counter: AtomicU64::new(1),
         }

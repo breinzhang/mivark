@@ -1,4 +1,11 @@
-import type { RecentEntry } from '../shared/types';
+import type {
+  Eol,
+  JsonMode,
+  MarkdownMode,
+  RecentEntry,
+  UnsavedSessionSnapshot,
+  UnsavedTabSnapshot,
+} from '../shared/types';
 
 export interface RememberedTab {
   path: string;
@@ -70,4 +77,59 @@ export function loadWorkspaceSession(path: string): WorkspaceSession | null {
 
 export function saveWorkspaceSession(path: string, session: WorkspaceSession): void {
   write(workspaceKey(path), session);
+}
+
+export function parseUnsavedSession(value: unknown): UnsavedSessionSnapshot | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Partial<UnsavedSessionSnapshot>;
+  if (candidate.version !== 1 || !Array.isArray(candidate.tabs)) return null;
+  const workspaceDir =
+    typeof candidate.workspaceDir === 'string' && candidate.workspaceDir.trim() !== ''
+      ? candidate.workspaceDir
+      : null;
+  const tabs: UnsavedTabSnapshot[] = [];
+  let hasActive = false;
+  for (const item of candidate.tabs) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<UnsavedTabSnapshot>;
+    if (raw.kind !== 'markdown' && raw.kind !== 'json') continue;
+    if (typeof raw.text !== 'string') continue;
+    let path: string | null = null;
+    if (raw.path !== null && raw.path !== undefined) {
+      if (typeof raw.path !== 'string' || raw.path === '' || raw.path.startsWith('virtual:')) {
+        continue;
+      }
+      path = raw.path;
+    }
+    const eol: Eol = raw.eol === 'crlf' ? 'crlf' : 'lf';
+    const mode: MarkdownMode =
+      raw.mode === 'wysiwyg' || raw.mode === 'read' || raw.mode === 'source' || raw.mode === 'split'
+        ? raw.mode
+        : 'source';
+    const jsonMode: JsonMode = raw.jsonMode === 'visual' ? 'visual' : 'raw';
+    const active = raw.active === true && !hasActive;
+    if (active) hasActive = true;
+    tabs.push({
+      kind: raw.kind,
+      path,
+      displayName: typeof raw.displayName === 'string' ? raw.displayName : null,
+      fileToken: typeof raw.fileToken === 'string' ? raw.fileToken : null,
+      sizeBytes:
+        typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) ? raw.sizeBytes : null,
+      modifiedAtMs:
+        typeof raw.modifiedAtMs === 'number' && Number.isFinite(raw.modifiedAtMs)
+          ? raw.modifiedAtMs
+          : null,
+      text: raw.text,
+      eol,
+      hasBom: raw.hasBom === true,
+      mixedEol: raw.mixedEol === true,
+      mode,
+      jsonMode,
+      pinned: raw.pinned === true,
+      active,
+    });
+  }
+  if (!tabs.length) return null;
+  return { version: 1, workspaceDir, tabs };
 }

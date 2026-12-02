@@ -352,9 +352,13 @@
     }
   }
 
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus {
+    outline: none;
+  }
+
   :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
+    outline: 1px solid color-mix(in oklab, var(--focus-ring) 55%, transparent);
+    outline-offset: 1px;
   }
 
   button {
@@ -691,7 +695,7 @@
 
   .explorer-rename:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px var(--accent-soft);
+    box-shadow: none;
   }
 
   .explorer-rename::selection {
@@ -1545,12 +1549,12 @@
 
   .search-field:focus-within {
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: none;
   }
 
   .search-field:has([aria-invalid='true']) {
     border-color: var(--danger);
-    box-shadow: 0 0 0 3px var(--danger-soft);
+    box-shadow: none;
   }
 
   .document-search svg {
@@ -1613,7 +1617,7 @@
   }
 
   .document-search .search-button:focus-visible {
-    outline: 2px solid var(--focus-ring);
+    outline: 1px solid color-mix(in oklab, var(--focus-ring) 55%, transparent);
     outline-offset: 1px;
   }
 
@@ -2440,8 +2444,9 @@
   }
 
   .settings {
-    --settings-field-width: min(224px, 63%);
-    width: min(460px, calc(100vw - 32px));
+    --settings-theme-field-width: min(448px, 78%);
+    --settings-field-width: calc(var(--settings-theme-field-width) / 2);
+    width: min(660px, calc(100vw - 32px));
     max-height: 90vh;
     overflow: auto;
   }
@@ -2553,8 +2558,8 @@
   }
 
   .picker-option:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -2px;
+    outline: 1px solid color-mix(in oklab, var(--focus-ring) 45%, transparent);
+    outline-offset: -1px;
   }
 
   @supports not (scrollbar-width: none) {
@@ -2625,15 +2630,6 @@
     border-bottom: 1px solid var(--border);
   }
 
-  .settings .theme-picker {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 12px;
-    margin-block-end: 14px;
-    padding: 0;
-    border: 0;
-  }
-
   .settings-checkbox {
     justify-content: flex-start;
     gap: 10px;
@@ -2669,24 +2665,25 @@
   }
 
   .theme-picker > .picker-control {
-    inline-size: auto;
+    inline-size: var(--settings-theme-field-width);
   }
 
-  .theme-picker .picker-trigger:is(:focus, [aria-expanded='true']) {
-    border-color: var(--accent);
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
-
-  .settings-row:not(.theme-picker) .picker-trigger:hover:not(:disabled) {
+  .settings .picker-trigger:hover:not(:disabled) {
     border-color: var(--border-strong);
+    background: var(--bg-hover);
   }
 
-  .settings-row:not(.theme-picker) .settings-control:focus-visible {
+  .settings .picker-trigger[aria-expanded='true']:not(:disabled) {
+    border-color: var(--accent-border);
     outline: none;
   }
 
-  .settings-row:not(.theme-picker):has(.settings-control:focus-visible) > :is(label, span) {
+  .settings .settings-control:focus,
+  .settings .settings-control:focus-visible {
+    outline: none;
+  }
+
+  .settings-row:has(.settings-control:focus-visible) > :is(label, span) {
     text-decoration: underline;
     text-underline-offset: 0.2em;
   }
@@ -3438,8 +3435,8 @@ html[data-theme-scheme='light']
     }
 
     &:focus-visible {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: -2px;
+      outline: 1px solid color-mix(in oklab, var(--focus-ring) 55%, transparent);
+      outline-offset: -1px;
     }
 
     &.active {
@@ -3485,8 +3482,8 @@ html[data-theme-scheme='light']
     }
 
     &:focus-visible {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: -2px;
+      outline: 1px solid color-mix(in oklab, var(--focus-ring) 55%, transparent);
+      outline-offset: -1px;
     }
   }
 
@@ -3516,8 +3513,8 @@ html[data-theme-scheme='light']
     }
 
     &:focus-visible {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: -2px;
+      outline: 1px solid color-mix(in oklab, var(--focus-ring) 55%, transparent);
+      outline-offset: -1px;
     }
 
     svg {
@@ -3549,7 +3546,7 @@ html[data-theme-scheme='light']
 
     &:focus-visible {
       border-color: var(--accent);
-      box-shadow: 0 0 0 2px var(--accent-soft);
+      box-shadow: none;
     }
   }
 
@@ -3579,8 +3576,8 @@ html[data-theme-scheme='light']
     }
 
     &:focus-visible {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: -2px;
+      outline: 1px solid color-mix(in oklab, var(--focus-ring) 55%, transparent);
+      outline-offset: -1px;
     }
 
     svg {

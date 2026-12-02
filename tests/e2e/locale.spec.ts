@@ -17,9 +17,11 @@ test('switches languages in open windows without rebuilding the editor', async (
 
   await page.keyboard.press('Control+,');
   const dialog = page.getByRole('dialog');
-  const language = dialog.getByRole('combobox', { name: '界面语言' });
-  await expect(language.getByRole('option', { name: '日本語' })).toHaveAttribute('lang', 'ja');
-  await language.selectOption('en');
+  const language = dialog.getByRole('button', { name: /^界面语言 / });
+  await language.click();
+  const languageMenu = dialog.getByRole('radiogroup', { name: '界面语言' });
+  await expect(languageMenu.getByRole('radio', { name: '日本語' })).toHaveAttribute('lang', 'ja');
+  await languageMenu.getByRole('radio', { name: 'English' }).click();
   await expect(dialog).toHaveAccessibleName('Settings');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(placeholder).toHaveAttribute('data-placeholder', /Type Markdown/);
@@ -33,7 +35,11 @@ test('switches languages in open windows without rebuilding the editor', async (
   await search.getByRole('textbox', { name: 'Find' }).fill('draft');
 
   await page.keyboard.press('Control+,');
-  await dialog.getByRole('combobox', { name: 'Language' }).selectOption('ja');
+  await dialog.getByRole('button', { name: /^Language / }).click();
+  await dialog
+    .getByRole('radiogroup', { name: 'Language' })
+    .getByRole('radio', { name: '日本語' })
+    .click();
   await expect(dialog).toHaveAccessibleName('設定');
   await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
   await expect(editor).toContainText('Unsaved draft');
@@ -65,7 +71,11 @@ test('adds a localized JSON field while preserving keys created in another langu
 
   await page.keyboard.press('Control+,');
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('combobox', { name: '界面语言' }).selectOption('ja');
+  await dialog.getByRole('button', { name: /^界面语言 / }).click();
+  await dialog
+    .getByRole('radiogroup', { name: '界面语言' })
+    .getByRole('radio', { name: '日本語' })
+    .click();
   await dialog.getByRole('button', { name: '完了' }).click();
   const add = page.getByRole('button', { name: 'フィールドを追加' });
   await expect(add).toBeEnabled();

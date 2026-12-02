@@ -1,8 +1,9 @@
 import { useLocale } from '../shared/i18n/react';
 import { syncLocale, t } from '../shared/i18n/locale';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { invoke, isTauriRuntime } from '../shared/ipc';
+import { hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
+import { isDirty, isTextDocument } from '../documents/model';
 import { PROJECTS_KEY, useAppStore } from '../documents/store';
 import { isFileError, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
@@ -18,7 +19,23 @@ export function useAppEvents(): void {
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
   const projects = useAppStore((s) => s.projects);
+  const docs = useAppStore((s) => s.docs);
+  const activeId = useAppStore((s) => s.activeId);
+  const workspaceDir = useAppStore((s) => s.workspaceDir);
+  const hasSyncedDirty = useRef(false);
   const locale = useLocale();
+  useEffect(() => {
+    if (!isTauriRuntime() && !hasInjectedBackend()) return;
+    const hasDirty = docs.some(
+      (d) => isTextDocument(d) && !d.paged && isDirty(d) && !d.file?.path.startsWith('virtual:'),
+    );
+    if (!hasDirty && !hasSyncedDirty.current) return;
+    const timer = window.setTimeout(() => {
+      hasSyncedDirty.current = hasDirty;
+      void useAppStore.getState().syncUnsavedSession();
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [docs, activeId, workspaceDir]);
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void invoke('sync_app_menu', {
@@ -83,9 +100,15 @@ export function useAppEvents(): void {
         if (disposed) return;
         const store = useAppStore.getState();
         if (folder) await store.switchFolder(folder);
-        if (paths.length) await store.openLaunchPaths(paths);
-        else if (!folder && label === 'main' && !receivedPaths)
+        if (paths.length) {
+          if (!folder && label === 'main') {
+            await store.restoreUnsavedSession(() => !disposed);
+            if (disposed) return;
+          }
+          await store.openLaunchPaths(paths);
+        } else if (!folder && label === 'main' && !receivedPaths) {
           await store.restoreLastSession(() => !disposed && !receivedPaths);
+        }
       })
       .catch(() => undefined);
     void listen('mivark://menu', (payload) => {

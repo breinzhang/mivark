@@ -5,7 +5,9 @@ type Harness = {
     openPaths(paths: string[]): Promise<void>;
     notifyExternalChange(path: string): Promise<void>;
     runMenuAction(action: string): Promise<void>;
-    docState(): { guardBanner: string | null; canonicalText: string };
+    requestWindowClose(): Promise<void>;
+    restoreLastSession(): Promise<void>;
+    docState(): { guardBanner: string | null; canonicalText: string; dirty?: boolean };
     setPref(patch: Record<string, unknown>): void;
   };
 };
@@ -374,4 +376,61 @@ test('legacy preferences migrate to full width and modified wheel scales the pag
   await expect
     .poll(() => page.locator('.reader').evaluate((el) => parseFloat(getComputedStyle(el).fontSize)))
     .toBeGreaterThan(16);
+});
+
+test('hot exit saves unsaved tabs silently on quit and restores them dirty on relaunch', async ({
+  page,
+}) => {
+  await open(page, '# original\n');
+  await page.getByTestId('mode-source').click();
+  await page.locator('.cm-content').click();
+  await page.keyboard.type('Edited ');
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+    )
+    .toContain('Edited ');
+  const expectedNamedText = await page.evaluate(
+    () => (window as unknown as Harness).__mivark.docState().canonicalText,
+  );
+
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('new'));
+  await expect(page.getByTestId('tab')).toHaveCount(2);
+  await page.getByTestId('mode-source').click();
+  await page.locator('.cm-content').click();
+  await page.keyboard.type('Untitled draft');
+
+  await page.evaluate(() => (window as unknown as Harness).__mivark.requestWindowClose());
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __MIVARK_CALLS__: { confirm_close: number } }).__MIVARK_CALLS__
+          .confirm_close,
+    ),
+  ).toBe(1);
+  expect(await diskText(page, '/proj/a.md')).toBe('# original\n');
+
+  await page.reload();
+  await page.waitForFunction(() => !!(window as unknown as Harness).__mivark);
+  await page.evaluate(() => (window as unknown as Harness).__mivark.restoreLastSession());
+
+  await expect(page.getByTestId('tab')).toHaveCount(2);
+  await expect(page.getByTestId('status-bar')).toContainText('修改未保存');
+  expect(
+    await page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+  ).toContain('Untitled draft');
+
+  await page.getByRole('tab', { name: 'a.md', exact: true }).click();
+  expect(
+    await page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+  ).toBe(expectedNamedText);
+  expect(await page.evaluate(() => (window as unknown as Harness).__mivark.docState().dirty)).toBe(
+    true,
+  );
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(() => diskText(page, '/proj/a.md')).toBe(expectedNamedText);
+
+  await page.getByRole('button', { name: '关闭 未命名' }).click();
+  await expect(page.getByTestId('modal-confirm-close')).toBeVisible();
 });

@@ -60,6 +60,8 @@ function markdownOnlyBackend(): IpcBackend {
     open_external_file: () => Promise.resolve(),
     take_pending_open_paths: () => Promise.resolve([]),
     confirm_close: () => Promise.resolve(),
+    save_unsaved_session: () => Promise.resolve(),
+    load_unsaved_session: () => Promise.resolve(null),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
     workspace_file_action: () => Promise.resolve(null),

@@ -1,10 +1,10 @@
 import { useLocale, useTranslation } from '../shared/i18n/react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isDirty, isTextDocument } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 import { setLocale } from '../shared/i18n/locale';
-import { isLocale, locales } from '../shared/i18n/messages';
+import { locales, type Locale } from '../shared/i18n/messages';
 import { PreferencePicker } from './PreferencePicker';
 import { ThemePicker } from './ThemePicker';
 
@@ -16,7 +16,6 @@ export function Settings(): React.ReactElement | null {
   const [fonts, setFonts] = useState<string[]>([]);
   const [fontsUnavailable, setFontsUnavailable] = useState(false);
   const locale = useLocale();
-  const languageId = useId();
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -50,26 +49,18 @@ export function Settings(): React.ReactElement | null {
     >
       <section className="modal settings">
         <h2 id="settings-title">{t('settings')}</h2>
-        <ThemePicker value={prefs.theme} onChange={(theme) => update({ theme })} />
         <div className="settings-group">
-          <div className="settings-row">
-            <label htmlFor={languageId}>{t('language')}</label>
-            <select
-              className="settings-control"
-              id={languageId}
-              value={locale}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                if (isLocale(next)) setLocale(next);
-              }}
-            >
-              {Object.entries(locales).map(([value, name]) => (
-                <option key={value} value={value} lang={value}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <ThemePicker value={prefs.theme} onChange={(theme) => update({ theme })} />
+          <PreferencePicker
+            label={t('language')}
+            value={locale}
+            choices={(Object.entries(locales) as [Locale, string][]).map(([value, label]) => ({
+              value,
+              label,
+              lang: value,
+            }))}
+            onChange={(next) => setLocale(next)}
+          />
           <PreferencePicker
             label={t('font')}
             value={prefs.fontFamily}

@@ -10,6 +10,8 @@ import {
   type OverwritePolicy,
   type RecentEntry,
   type TextFileKind,
+  type UnsavedSessionSnapshot,
+  type UnsavedTabSnapshot,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { getTheme, type ThemeId } from '../shared/themes';
@@ -20,6 +22,7 @@ import { dropDocumentViewState, flushDoc as flushEditor } from './editorRegistry
 import {
   loadLastOpen,
   loadWorkspaceSession,
+  parseUnsavedSession,
   saveLastOpen,
   saveWorkspaceSession,
   type RememberedTab,
@@ -37,13 +40,7 @@ import {
 } from './model';
 
 export interface ModalState {
-  kind:
-    | 'about'
-    | 'confirm-close'
-    | 'overwrite'
-    | 'confirm-quit'
-    | 'confirm-folder'
-    | 'open-folder-window';
+  kind: 'about' | 'confirm-close' | 'overwrite' | 'confirm-folder' | 'open-folder-window';
   docId: string;
   /** SaveAs destination awaiting overwrite confirmation (R01). */
   targetPath?: string;
@@ -218,6 +215,8 @@ export interface AppStore {
   removeProject(path: string): void;
   syncProjects(): void;
   openLaunchPaths(paths: string[]): Promise<void>;
+  syncUnsavedSession(): Promise<void>;
+  restoreUnsavedSession(canRestore: () => boolean): Promise<boolean>;
   restoreLastSession(canRestore: () => boolean): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
@@ -324,14 +323,77 @@ function rememberWorkspace(state: AppStore): void {
   });
 }
 
+function buildUnsavedSessionSnapshot(
+  state: Pick<AppStore, 'docs' | 'activeId' | 'workspaceDir'>,
+): UnsavedSessionSnapshot {
+  const tabs = state.docs.flatMap((doc): UnsavedTabSnapshot[] => {
+    if (!isTextDocument(doc) || doc.paged || !isDirty(doc)) return [];
+    if (doc.file?.path.startsWith('virtual:')) return [];
+    return [
+      {
+        kind: doc.kind,
+        path: doc.file ? doc.file.path : null,
+        displayName: doc.file ? doc.file.displayName : null,
+        fileToken: doc.file ? doc.file.fileToken : null,
+        sizeBytes: doc.file ? doc.file.sizeBytes : null,
+        modifiedAtMs: doc.file ? doc.file.modifiedAtMs : null,
+        text: doc.canonicalText,
+        eol: doc.eol,
+        hasBom: doc.hasBom,
+        mixedEol: doc.mixedEol,
+        mode: doc.mode,
+        jsonMode: doc.jsonMode,
+        pinned: doc.pinned,
+        active: doc.id === state.activeId,
+      },
+    ];
+  });
+  return {
+    version: 1,
+    workspaceDir: state.workspaceDir,
+    tabs,
+  };
+}
+
+function applyUnsavedOverlay(
+  doc: DocRecord,
+  tab: UnsavedTabSnapshot,
+  diskToken: string | null,
+): DocRecord {
+  const next: DocRecord = {
+    ...doc,
+    canonicalText: tab.text,
+    eol: tab.eol,
+    hasBom: tab.hasBom,
+    mixedEol: tab.mixedEol,
+    revision: doc.savedRevision + 1,
+    preview: false,
+    pinned: tab.pinned,
+    jsonMode: tab.jsonMode,
+  };
+  if (next.file && tab.fileToken) {
+    next.externalChanged = diskToken !== null && diskToken !== tab.fileToken;
+    next.file = { ...next.file, fileToken: tab.fileToken };
+  }
+  if (next.kind === 'markdown') {
+    const guard = assessRichEditEligibility(tab.text);
+    next.richEligibility = { allowed: guard.allowed, reasons: guard.reasons };
+    if (tab.mode === 'wysiwyg' && (!guard.allowed || tab.mixedEol)) {
+      next.mode = 'source';
+      next.guardBanner = tab.mixedEol ? 'richMixedEolDenied' : 'richUnavailableSource';
+    } else {
+      next.mode = tab.mode;
+    }
+  }
+  return next;
+}
+
 export const useAppStore = create<AppStore>((set, get, api) => {
   let workspaceEpoch = 0;
   let restoringWorkspace = false;
-  let discardingWindow = false;
   let mutatingPath: string | null = null;
 
   api.subscribe((state, previous) => {
-    if (discardingWindow) return;
     const { docs, activeId, workspaceDir } = state;
     if (
       docs === previous.docs &&
@@ -835,7 +897,115 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       await get().switchFolder(dir);
     },
 
+    syncUnsavedSession: async () => {
+      const snapshot = buildUnsavedSessionSnapshot(get());
+      await invoke('save_unsaved_session', { snapshot }).catch(() => undefined);
+    },
+
+    restoreUnsavedSession: async (canRestore) => {
+      if (!canRestore()) return false;
+      const raw = await invoke('load_unsaved_session').catch(() => null);
+      const snapshot = parseUnsavedSession(raw);
+      if (!snapshot || !canRestore()) return false;
+
+      if (snapshot.workspaceDir && !get().workspaceDir) {
+        const [authorizedDir] = await invoke('authorize_paths', {
+          paths: [snapshot.workspaceDir],
+        }).catch(() => []);
+        if (!canRestore()) return false;
+        if (
+          authorizedDir &&
+          (await invoke('path_is_directory', { path: authorizedDir }).catch(() => false)) &&
+          canRestore()
+        ) {
+          await enterFolder(authorizedDir);
+          if (!canRestore()) return false;
+        }
+      }
+
+      let activeRestoredId: string | null = null;
+      let firstRestoredId: string | null = null;
+
+      for (const tab of snapshot.tabs) {
+        if (!canRestore()) return false;
+
+        if (tab.path) {
+          const existing = get().docs.find((d) => d.file?.path === tab.path);
+          if (existing) {
+            const overlaid = applyUnsavedOverlay(existing, tab, existing.file?.fileToken ?? null);
+            set((s) => ({
+              docs: updateDoc(s.docs, existing.id, {
+                ...overlaid,
+                generation: existing.generation + 1,
+              }),
+            }));
+            firstRestoredId ??= existing.id;
+            if (tab.active) activeRestoredId = existing.id;
+            continue;
+          }
+
+          const [authorized] = await invoke('authorize_paths', { paths: [tab.path] }).catch(
+            () => [],
+          );
+          if (!canRestore()) return false;
+          const open = authorized ? await openDocumentOnce(authorized).catch(() => null) : null;
+          if (!canRestore()) return false;
+
+          if (open) {
+            const dup = get().docs.find((d) => d.file?.path === open.identity.path);
+            if (dup) {
+              const overlaid = applyUnsavedOverlay(dup, tab, open.identity.fileToken);
+              set((s) => ({
+                docs: updateDoc(s.docs, dup.id, {
+                  ...overlaid,
+                  generation: dup.generation + 1,
+                }),
+              }));
+              firstRestoredId ??= dup.id;
+              if (tab.active) activeRestoredId = dup.id;
+              continue;
+            }
+            const id = nextId();
+            const doc = applyUnsavedOverlay(
+              docFromOpenResult(id, open),
+              tab,
+              open.identity.fileToken,
+            );
+            set((s) => ({ docs: [...s.docs, doc] }));
+            if (doc.kind === 'markdown') {
+              void rebindDocumentRoot(id, open.identity.path).then((bound) => {
+                const current = get().docs.find((entry) => entry.id === id);
+                if (bound && current?.file?.path === open.identity.path) {
+                  set((s) => ({
+                    docs: updateDoc(s.docs, id, {
+                      assetRootRevision: current.assetRootRevision + 1,
+                    }),
+                  }));
+                }
+              });
+            }
+            firstRestoredId ??= id;
+            if (tab.active) activeRestoredId = id;
+            continue;
+          }
+        }
+
+        const id = nextId();
+        const fallback = newUntitledMarkdown(id);
+        fallback.kind = tab.kind;
+        const doc = applyUnsavedOverlay(fallback, tab, null);
+        set((s) => ({ docs: [...s.docs, doc] }));
+        firstRestoredId ??= id;
+        if (tab.active) activeRestoredId = id;
+      }
+
+      const targetId = activeRestoredId ?? firstRestoredId;
+      if (targetId) get().activate(targetId);
+      return firstRestoredId !== null;
+    },
+
     restoreLastSession: async (canRestore) => {
+      if (await get().restoreUnsavedSession(canRestore)) return;
       const entry = loadLastOpen() ?? (get().prefs.recentFilesEnabled ? loadRecent()[0] : null);
       const canOpen = () => canRestore() && !get().workspaceDir && get().docs.length === 0;
       if (!entry || !canOpen()) return;
@@ -1119,16 +1289,21 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     requestWindowClose: async () => {
-      // Native close/quit was requested (R03). Flush every mounted editor
-      // BEFORE judging dirty state so debounced input is never lost.
+      // Hot Exit: flush every mounted editor, persist any unsaved tabs, and
+      // let the window close without prompting.
       flushAllEditors();
-      const dirty = get().docs.some(isDirty);
-      if (!dirty) {
-        await invoke('confirm_close').catch(() => undefined);
-        return;
+      const snapshot = buildUnsavedSessionSnapshot(get());
+      try {
+        await invoke('save_unsaved_session', { snapshot });
+      } catch (e) {
+        if (snapshot.tabs.length > 0) {
+          get().pushToast(
+            t('saveFailed', { error: isFileError(e) ? describeFileError(e) : String(e) }),
+          );
+          return;
+        }
       }
-      const docId = get().activeId ?? get().docs.find((d) => isDirty(d))?.id ?? '';
-      set({ modal: { kind: 'confirm-quit', docId } });
+      await invoke('confirm_close').catch(() => undefined);
     },
 
     requestClose: (id) => get().requestCloseTabs([id]),
@@ -1265,36 +1440,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           set({ modal: null });
         }
         return;
-      }
-      if (kind === 'confirm-quit') {
-        set({ modal: null });
-        if (action === 'cancel') return;
-        if (action === 'discard') {
-          workspaceEpoch++;
-          restoringWorkspace = false;
-          discardingWindow = true;
-          try {
-            for (const d of [...get().docs]) get().closeDoc(d.id);
-          } finally {
-            discardingWindow = false;
-          }
-          await invoke('confirm_close').catch(() => undefined);
-          return;
-        }
-        if (action === 'save') {
-          await get().saveAll();
-          // Final flush (F02): input that landed while the save requests were
-          // in flight may still sit in editor debounce — pulling it out now
-          // is the only proof the CURRENT buffers, not just the written
-          // snapshots, are saved. Same contract as confirm-close (RR04).
-          flushAllEditors();
-          const stillDirty = get().docs.some(isDirty);
-          if (!stillDirty) {
-            await invoke('confirm_close').catch(() => undefined);
-          } else {
-            get().pushToast(t('saveWindowChanged'));
-          }
-        }
       }
     },
 

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
-import type { FileError, FileIdentity, OpenResult } from '../../src/shared/types';
+import type {
+  FileError,
+  FileIdentity,
+  OpenResult,
+  UnsavedSessionSnapshot,
+} from '../../src/shared/types';
 import { useAppStore } from '../../src/documents/store';
 import { fileKindForPath, isDirty, newUntitledMarkdown } from '../../src/documents/model';
 import { registerFlush } from '../../src/documents/editorRegistry';
@@ -22,6 +27,7 @@ interface MockFile {
 }
 
 function makeBackend(files: Map<string, MockFile>): IpcBackend {
+  let unsavedSession: UnsavedSessionSnapshot | null = null;
   const tokenOf = (f: MockFile) => sha256Hex(f.bytes);
   const open = (path: string) => {
     const f = files.get(path);
@@ -104,6 +110,11 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     open_external_file: () => Promise.resolve(),
     take_pending_open_paths: () => Promise.resolve([]),
     confirm_close: () => Promise.resolve(),
+    save_unsaved_session: ({ snapshot }) => {
+      unsavedSession = snapshot.tabs.length > 0 ? snapshot : null;
+      return Promise.resolve();
+    },
+    load_unsaved_session: () => Promise.resolve(unsavedSession),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
     workspace_file_action: () => Promise.resolve(null),
@@ -559,36 +570,7 @@ describe('document store save/conflict flows', () => {
     expect(captured.bound?.documentId).toBe(useAppStore.getState().docs[0]?.id);
   });
 
-  it('window close with dirty docs asks first; discard-quit closes via confirm_close (R03)', async () => {
-    let confirmations = 0;
-    const backend = makeBackend(
-      new Map([['/dir/a.md', { bytes: '# a\n', eol: 'lf', hasBom: false }]]),
-    );
-    backend.confirm_close = () => {
-      confirmations++;
-      return Promise.resolve();
-    };
-    setIpcBackend(backend);
-    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
-    const st = () => useAppStore.getState();
-    await st().openPaths(['/dir/a.md']);
-
-    // Clean window: closes immediately.
-    await st().requestWindowClose();
-    expect(confirmations).toBe(1);
-    expect(st().modal).toBeNull();
-
-    // Dirty window: asks before closing.
-    st().applyEdit(st().docs[0]?.id ?? '', '# dirty\n');
-    await st().requestWindowClose();
-    expect(st().modal?.kind).toBe('confirm-quit');
-    expect(confirmations).toBe(1); // not closed yet
-    await st().resolveModal('discard');
-    expect(confirmations).toBe(2);
-    expect(st().docs).toHaveLength(0);
-  });
-
-  it('save-quit saves every dirty doc before closing (R03)', async () => {
+  it('window close persists unsaved tabs without prompting and restores them on next launch', async () => {
     let confirmations = 0;
     const files = new Map<string, MockFile>([
       ['/dir/a.md', { bytes: '# a\n', eol: 'lf', hasBom: false }],
@@ -598,16 +580,116 @@ describe('document store save/conflict flows', () => {
       confirmations++;
       return Promise.resolve();
     };
+    backend.authorize_paths = ({ paths }) => Promise.resolve(paths);
+    setIpcBackend(backend);
+    useAppStore.setState({
+      docs: [],
+      activeId: null,
+      modal: null,
+      toasts: [],
+      workspaceDir: null,
+    });
+    const st = () => useAppStore.getState();
+    await st().openPaths(['/dir/a.md']);
+
+    // Clean window closes immediately with empty unsaved snapshot.
+    await st().requestWindowClose();
+    expect(confirmations).toBe(1);
+    expect(st().modal).toBeNull();
+    expect(await backend.load_unsaved_session()).toBeNull();
+
+    // Dirty named + untitled tabs close silently without modal and restore as dirty.
+    const namedId = st().docs[0]!.id;
+    st().togglePinned(namedId);
+    st().setMode(namedId, 'source');
+    st().applyEdit(namedId, '# a unsaved\n');
+    st().openNewMarkdown();
+    const untitledId = st().activeId!;
+    st().applyEdit(untitledId, '# new draft\n');
+
+    await st().requestWindowClose();
+    expect(confirmations).toBe(2);
+    expect(st().modal).toBeNull();
+    expect(files.get('/dir/a.md')?.bytes).toBe('# a\n');
+
+    // Simulate next launch.
+    useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
+    await st().restoreLastSession(() => true);
+    expect(st().docs).toHaveLength(2);
+    const restoredNamed = st().docs.find((d) => d.file?.path === '/dir/a.md');
+    const restoredUntitled = st().docs.find((d) => d.file === null);
+    expect(restoredNamed?.canonicalText).toBe('# a unsaved\n');
+    expect(restoredNamed?.pinned).toBe(true);
+    expect(restoredNamed?.mode).toBe('source');
+    expect(isDirty(restoredNamed!)).toBe(true);
+    expect(restoredUntitled?.canonicalText).toBe('# new draft\n');
+    expect(isDirty(restoredUntitled!)).toBe(true);
+    expect(st().activeId).toBe(restoredUntitled?.id);
+    expect(files.get('/dir/a.md')?.bytes).toBe('# a\n');
+
+    // Individual tab close still prompts confirm-close.
+    st().requestClose(restoredUntitled!.id);
+    expect(st().modal?.kind).toBe('confirm-close');
+    await st().resolveModal('discard');
+    expect(st().docs).toHaveLength(1);
+
+    // Saving the restored named doc writes to disk and clears dirty state.
+    expect(await st().save(restoredNamed!.id)).toBe(true);
+    expect(files.get('/dir/a.md')?.bytes).toBe('# a unsaved\n');
+    expect(isDirty(st().docs[0]!)).toBe(false);
+
+    // Clean close clears the persisted unsaved session.
+    await st().requestWindowClose();
+    expect(confirmations).toBe(3);
+    expect(await backend.load_unsaved_session()).toBeNull();
+  });
+
+  it('window close stays open with toast if saving unsaved session fails', async () => {
+    let confirmations = 0;
+    const files = new Map<string, MockFile>([
+      ['/dir/a.md', { bytes: '# a\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    backend.confirm_close = () => {
+      confirmations++;
+      return Promise.resolve();
+    };
+    backend.save_unsaved_session = () =>
+      Promise.reject({
+        code: 'DISK_FULL',
+        message: 'disk full',
+        recoverable: true,
+      } satisfies FileError);
     setIpcBackend(backend);
     useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
     const st = () => useAppStore.getState();
     await st().openPaths(['/dir/a.md']);
-    st().applyEdit(st().docs[0]?.id ?? '', '# a saved\n');
+    st().applyEdit(st().docs[0]!.id, '# unsaved\n');
     await st().requestWindowClose();
-    expect(st().modal?.kind).toBe('confirm-quit');
-    await st().resolveModal('save');
-    expect(files.get('/dir/a.md')?.bytes).toBe('# a saved\n');
-    expect(confirmations).toBe(1);
+    expect(confirmations).toBe(0);
+    expect(st().toasts.length).toBeGreaterThan(0);
+  });
+
+  it('restores missing unsaved files as untitled dirty tabs without losing edits', async () => {
+    const files = new Map<string, MockFile>([
+      ['/dir/gone.md', { bytes: '# original\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    backend.authorize_paths = ({ paths }) => Promise.resolve(paths);
+    setIpcBackend(backend);
+    useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
+    const st = () => useAppStore.getState();
+    await st().openPaths(['/dir/gone.md']);
+    st().applyEdit(st().docs[0]!.id, '# still here\n');
+    await st().requestWindowClose();
+
+    files.delete('/dir/gone.md');
+    useAppStore.setState({ docs: [], activeId: null, modal: null, workspaceDir: null });
+    await st().restoreLastSession(() => true);
+    expect(st().docs).toHaveLength(1);
+    expect(st().docs[0]?.file).toBeNull();
+    expect(st().docs[0]?.canonicalText).toBe('# still here\n');
+    expect(isDirty(st().docs[0]!)).toBe(true);
   });
 
   it('saves arbitrary JSON text with its original line endings and BOM', async () => {
@@ -830,9 +912,8 @@ describe('document store save/conflict flows', () => {
 
   // ---------- fourth-round review regressions (F02/F03) ----------
 
-  it('save-and-quit flushes editors again after saveAll; late input keeps the window (F02)', async () => {
+  it('window close flushes debounced editor input into the unsaved session snapshot (F02)', async () => {
     let confirmations = 0;
-    let release!: (v: { identity: FileIdentity }) => void;
     const files = new Map<string, MockFile>([
       ['/dir/a.md', { bytes: '# v1\n', eol: 'lf', hasBom: false }],
     ]);
@@ -841,36 +922,18 @@ describe('document store save/conflict flows', () => {
       confirmations++;
       return Promise.resolve();
     };
-    backend.save_text_document = ({ path, text }) => {
-      const f = files.get(path);
-      if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
-      f.bytes = text; // disk gets the in-flight snapshot only
-      return new Promise((resolvePromise) => {
-        release = resolvePromise as typeof release;
-      });
-    };
     setIpcBackend(backend);
     useAppStore.setState({ docs: [], activeId: null, modal: null, toasts: [] });
     const st = () => useAppStore.getState();
     await st().openPaths(['/dir/a.md']);
     const id = st().docs[0]?.id ?? '';
-    st().applyEdit(id, '# v1 saved\n'); // dirty → confirm-quit
+    const unregister = registerFlush(id, () => '# v1\n\ndebounced input\n');
     await st().requestWindowClose();
-    expect(st().modal?.kind).toBe('confirm-quit');
-    const quitting = st().resolveModal('save');
-    await vi.waitFor(() => expect(typeof release).toBe('function')); // write in flight
-    // Editor produces v2 during the flight; it sits in debounce and never
-    // reached the store (flush returns it, applyEdit was not called).
-    const unregister = registerFlush(id, () => '# v1 saved\n\nlate input\n');
-    release({ identity: ident('/dir/a.md', '# v1 saved\n') });
-    await quitting;
-    // v1 wrote successfully, but v2 is unsaved: the window MUST stay open.
-    expect(confirmations).toBe(0);
-    expect(st().docs).toHaveLength(1);
-    expect(st().docs[0]?.canonicalText).toBe('# v1 saved\n\nlate input\n');
-    expect(isDirty(st().docs[0]!)).toBe(true);
-    expect(st().toasts.some((t) => t.text.includes('新的输入'))).toBe(true);
     unregister();
+    expect(confirmations).toBe(1);
+    const saved = await backend.load_unsaved_session();
+    expect(saved?.tabs).toHaveLength(1);
+    expect(saved?.tabs[0]?.text).toBe('# v1\n\ndebounced input\n');
   });
 
   it('saveAs captures editor input that landed while the dialog was open (F03)', async () => {
@@ -1201,7 +1264,7 @@ describe('manual B04 watcher echoes', () => {
 });
 
 describe('remembered project sessions', () => {
-  it('restores the last project with its pinned tab after discarding unsaved changes', async () => {
+  it('restores the last project with its pinned tab across restarts', async () => {
     localStorage.clear();
     const state = () => useAppStore.getState();
     const root = '/project-a';
@@ -1221,14 +1284,11 @@ describe('remembered project sessions', () => {
     await state().openPaths([pinnedPath, missingPath]);
     const pinnedId = state().docs[0]!.id;
     state().togglePinned(pinnedId);
-    state().applyEdit(pinnedId, '# Unsaved');
-    state().openNewMarkdown();
     await state().requestWindowClose();
-    await state().resolveModal('discard');
+    useAppStore.setState({ docs: [], activeId: null, workspaceDir: null });
     expect(state().docs).toHaveLength(0);
 
     files.delete(missingPath);
-    useAppStore.setState({ workspaceDir: null });
     await state().restoreLastSession(() => true);
     expect(state().workspaceDir).toBe(root);
     expect(state().docs).toMatchObject([

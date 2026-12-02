@@ -14,7 +14,7 @@ export function PreferencePicker<Value extends string>({
   triggerLabel?: string;
   statusIcon?: ReactElement;
   value: Value;
-  choices: readonly { value: Value; label: string; icon?: ReactElement }[];
+  choices: readonly { value: Value; label: string; lang?: string; icon?: ReactElement }[];
   onChange(value: Value): void;
 }): ReactElement {
   const root = useRef<HTMLDivElement>(null);
@@ -76,6 +76,7 @@ export function PreferencePicker<Value extends string>({
           role="radio"
           aria-checked={value === choice.value}
           tabIndex={value === choice.value ? 0 : -1}
+          lang={choice.lang}
           className="picker-option"
           onMouseDown={(event) => {
             // Keep focus in the menu until click commits on WebKit.
@@ -146,7 +147,7 @@ export function PreferencePicker<Value extends string>({
       {statusIcon ?? (
         <>
           {selected?.icon}
-          <span className="picker-label" id={selectedId}>
+          <span className="picker-label" id={selectedId} lang={selected?.lang}>
             {selected?.label ?? value}
           </span>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">

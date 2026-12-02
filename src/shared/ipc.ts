@@ -13,6 +13,7 @@ import type {
   PageResult,
   RecentEntry,
   TextFileKind,
+  UnsavedSessionSnapshot,
 } from './types';
 
 import type { Locale } from './i18n/messages';
@@ -78,8 +79,10 @@ export interface IpcBackend {
   open_external_url(args: { url: string }): Promise<void>;
   open_external_file(args: { path: string }): Promise<void>;
   take_pending_open_paths(): Promise<string[]>;
-  /** Let the native close through after the unsaved-changes check (R03). */
+  /** Let the native close through after saving any unsaved session (Hot Exit). */
   confirm_close(): Promise<void>;
+  save_unsaved_session(args: { snapshot: UnsavedSessionSnapshot }): Promise<void>;
+  load_unsaved_session(): Promise<UnsavedSessionSnapshot | null>;
   pick_folder(): Promise<string | null>;
   list_directory(args: { path: string }): Promise<DirListing>;
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
