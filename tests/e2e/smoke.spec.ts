@@ -79,34 +79,55 @@ test('large Markdown Reader preserves rendering and asset rules after Worker par
   const text =
     '# From the Worker\n\n' +
     ('Filler paragraph '.repeat(68) + '\n\n').repeat(260) +
-    '## Final section\n\n| Head |\n| --- |\n| ~~old~~ and <u>underlined</u> |\n\n' +
+    '## Final section\n\n| Head |\n| --- |\n| ~~old~~ and <u>underlined</u> &copy; &CounterClockwiseContourIntegral; |\n\n' +
     '![remote](https://example.test/remote.png)\n\n<script>document.title = "unexpected"</script>\n';
   const remoteRequests: string[] = [];
+  const workerReplies: boolean[] = [];
+  const workerErrors: string[] = [];
   page.on('request', (request) => {
     if (request.url() === 'https://example.test/remote.png') remoteRequests.push(request.url());
   });
-  await page.goto('/');
-  await page.waitForFunction(() => '__mivark' in window);
-  await externalWrite(page, path, text);
-  const worker = page.waitForEvent('worker', {
-    predicate: (candidate) => candidate.url().includes('reader.worker'),
+  await page.exposeFunction('observeReaderWorker', (result: boolean | string) => {
+    if (typeof result === 'boolean') workerReplies.push(result);
+    else workerErrors.push(result);
   });
-  await page.evaluate(
-    (file) =>
-      (
-        window as unknown as { __mivark: { openPaths: (paths: string[]) => Promise<void> } }
-      ).__mivark.openPaths([file]),
-    path,
-  );
-  await worker;
+  await page.addInitScript(() => {
+    const observe = (
+      window as unknown as { observeReaderWorker: (result: boolean | string) => Promise<void> }
+    ).observeReaderWorker;
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!String(url).includes('reader.worker')) return;
+        this.addEventListener('message', ({ data }) => {
+          void observe(typeof data === 'string' && data.includes('Final section'));
+        });
+        this.addEventListener('error', ({ message, filename, lineno }) => {
+          void observe(`${message} (${filename}:${lineno})`);
+        });
+      }
+    };
+  });
+  await page.goto('/');
+  await externalWrite(page, path, text);
+  await page.evaluate((file) => {
+    const backend = (
+      window as unknown as { __MIVARK_MOCK_IPC__: { pick_open_files(): Promise<string[]> } }
+    ).__MIVARK_MOCK_IPC__;
+    backend.pick_open_files = () => Promise.resolve([file]);
+  }, path);
+  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
   const reader = page.getByLabel('Markdown 阅读区');
   await expect(reader.getByRole('heading', { name: 'From the Worker' })).toBeVisible();
+  expect(workerErrors).toEqual([]);
+  await expect.poll(() => workerReplies).toEqual([true]);
   await expect(reader.getByRole('heading', { name: 'Final section' })).toHaveAttribute(
     'id',
     'reader-h-final-section',
   );
   await expect(reader.getByRole('table').locator('del')).toHaveText('old');
   await expect(reader.getByRole('table').locator('u')).toHaveText('underlined');
+  await expect(reader.getByRole('table')).toContainText('© ∳');
   await expect(reader.getByRole('img', { name: 'remote' })).toContainText('已按安全策略阻止');
   await expect(reader.locator('script')).toHaveCount(0);
   expect(remoteRequests).toEqual([]);

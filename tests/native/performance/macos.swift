@@ -308,11 +308,15 @@ func markdown(_ mivark: Mivark, file: String, mode: String) throws -> [String: A
             "openToToolbarMs": openToToolbarMs]
 }
 
-func json(_ mivark: Mivark, viaCLI: Bool = false) throws -> [[String: Any]] {
+func openRawJSON(_ mivark: Mivark, viaCLI: Bool) throws -> Double {
     let start = try viaCLI ? mivark.forward("worker.json") : mivark.open("worker.json")
     let raw = try mivark.waitForEditor("JSON 原文")
     guard editorCanReceiveFocus(raw) else { throw ProbeError("JSON Raw focus unavailable") }
-    let rawMs = milliseconds(since: start)
+    return milliseconds(since: start)
+}
+
+func json(_ mivark: Mivark, viaCLI: Bool = false) throws -> [[String: Any]] {
+    let rawMs = try openRawJSON(mivark, viaCLI: viaCLI)
     let form = try waitFor("JSON Form toggle") {
         mivark.button("表单", role: "AXCheckBox").flatMap { enabled($0) ? $0 : nil }
     }
@@ -523,23 +527,31 @@ func run(app: URL, fixtures: URL, homes: URL, repetitions: Int, suite: String) t
         try pdfScrollSamples(mivark, repetitions: repetitions, homes: homes)
     case "typing":
         try typing(mivark, repetitions: repetitions)
-    case "memory":
+    case "memory", "memory-json", "memory-json-raw", "memory-image":
         for iteration in 1...repetitions {
             try writeRecord(["scenario": "idle-memory", "iteration": iteration, "memory": try mivark.memory()])
             Thread.sleep(forTimeInterval: 0.20)
         }
         for iteration in 1...20 {
-            _ = try json(mivark, viaCLI: true)
-            try writeRecord(["scenario": "repeat-json-open", "iteration": iteration, "memory": try mivark.memory()])
-            try mivark.close("worker.json")
-            let file = "repeat.bmp"
-            _ = try mivark.forward(file)
-            _ = try waitFor("decoded repeat image") { () -> AXUIElement? in
-                guard let area = mivark.webArea(), mivark.fileIsActive(file) else { return nil }
-                return find(area) { named($0, "document image", role: "AXImage") && frame($0) != nil }
+            if suite != "memory-image" {
+                if suite == "memory-json-raw" {
+                    _ = try openRawJSON(mivark, viaCLI: true)
+                } else {
+                    _ = try json(mivark, viaCLI: true)
+                }
+                try writeRecord(["scenario": "repeat-json-open", "iteration": iteration, "memory": try mivark.memory()])
+                try mivark.close("worker.json")
             }
-            try writeRecord(["scenario": "repeat-image-open", "iteration": iteration, "memory": try mivark.memory()])
-            try mivark.close(file)
+            if suite == "memory" || suite == "memory-image" {
+                let file = "repeat.bmp"
+                _ = try mivark.forward(file)
+                _ = try waitFor("decoded repeat image") { () -> AXUIElement? in
+                    guard let area = mivark.webArea(), mivark.fileIsActive(file) else { return nil }
+                    return find(area) { named($0, "document image", role: "AXImage") && frame($0) != nil }
+                }
+                try writeRecord(["scenario": "repeat-image-open", "iteration": iteration, "memory": try mivark.memory()])
+                try mivark.close(file)
+            }
             Thread.sleep(forTimeInterval: 0.35)
             try writeRecord(["scenario": "repeat-closed", "iteration": iteration, "memory": try mivark.memory()])
         }
@@ -556,7 +568,7 @@ func run(app: URL, fixtures: URL, homes: URL, repetitions: Int, suite: String) t
 do {
     let arguments = Array(CommandLine.arguments.dropFirst())
     guard arguments.count == 5, let repetitions = Int(arguments[3]), repetitions > 0 else {
-        throw ProbeError("Usage: macos APP FIXTURES HOMES REPETITIONS cold|markdown|reader|json|pdf-open|pdf-scroll|typing|memory")
+        throw ProbeError("Usage: macos APP FIXTURES HOMES REPETITIONS cold|markdown|reader|json|pdf-open|pdf-scroll|typing|memory|memory-json|memory-json-raw|memory-image")
     }
     guard AXIsProcessTrusted() else { throw ProbeError("Accessibility access is required for the probe") }
     let app = URL(fileURLWithPath: arguments[0])

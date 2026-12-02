@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defaultClientConditions, defineConfig, type Plugin } from 'vite';
 import { readdirSync, readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 // @ts-expect-error type error without @types/node package
@@ -33,6 +33,10 @@ function bundlePdfAssets(): Plugin {
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), bundlePdfAssets()],
+
+  // Dev dependencies are shared with module workers. Select the DOM-free
+  // Markdown entity decoder for both the dev optimizer and release bundles.
+  resolve: { conditions: ['worker', ...defaultClientConditions] },
 
   // Pre-bundle mermaid at dev-server start: it is dynamically imported only
   // when a mermaid block renders, and discovering it lazily caused >15s cold
