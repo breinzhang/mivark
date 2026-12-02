@@ -38,13 +38,20 @@ impl PathRegistry {
             .map(|m| m.is_dir())
             .unwrap_or(false)
         {
-            let mut dirs = self.dirs.lock().expect("path registry poisoned");
-            if !dirs.contains(&canonical) {
-                dirs.push(canonical.clone());
-            }
+            self.remember_directory(&canonical);
+        } else {
+            self.remember_file(&canonical);
         }
-        self.remember_file(&canonical);
         Ok(canonical)
+    }
+
+    pub fn remember_directory(&self, path: &Path) {
+        let mut dirs = self.dirs.lock().expect("path registry poisoned");
+        if !dirs.iter().any(|dir| dir == path) {
+            dirs.push(path.to_path_buf());
+        }
+        drop(dirs);
+        self.remember_file(path);
     }
 
     pub fn remember_file(&self, path: &Path) {

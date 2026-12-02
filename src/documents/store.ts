@@ -8,6 +8,7 @@ import {
   type JsonMode,
   type GuardReason,
   type MarkdownMode,
+  type OpenBatch,
   type OpenResult,
   type OverwritePolicy,
   type RecentEntry,
@@ -52,6 +53,7 @@ export interface ModalState {
   /** Version observed at targetPath. Null when the target cannot be overwritten. */
   targetToken?: string | null;
   remainingCloseIds?: string[];
+  fromDrop?: boolean;
   returnTo?: ModalState;
   message?: MessageKey;
 }
@@ -225,13 +227,13 @@ export interface AppStore {
   addProject(path: string): void;
   removeProject(path: string): void;
   syncProjects(): void;
-  openLaunchPaths(paths: string[]): Promise<void>;
+  openNativeBatches(batches: OpenBatch[]): Promise<void>;
   syncUnsavedSession(): Promise<void>;
   restoreUnsavedSession(
     canRestore: () => boolean,
     selection?: { id: string; allowOlder?: boolean },
   ): Promise<boolean>;
-  restoreLastSession(canRestore: () => boolean): Promise<void>;
+  restoreLastSession(canRestore: () => boolean, canOpenLast?: () => boolean): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
   explorerVisible: boolean;
@@ -260,7 +262,6 @@ export interface AppStore {
   openFromExplorer(path: string, pin: boolean): Promise<void>;
   openFolder(): Promise<void>;
   switchFolder(path: string): Promise<void>;
-  dropPaths(paths: string[]): Promise<void>;
   closeFolder(): void;
   setExplorerVisible(visible: boolean): void;
   saveAll(): Promise<number>;
@@ -293,7 +294,7 @@ export interface AppStore {
   keepPreview(id: string): void;
   togglePinned(id: string): void;
   moveTab(id: string, targetId: string): void;
-  closeDoc(id: string): void;
+  closeDoc(id: string, options?: { keepModal?: boolean }): void;
   resolveModal(
     action: 'save' | 'discard' | 'cancel' | 'overwrite' | 'newWindow' | 'currentWindow',
   ): Promise<void>;
@@ -428,6 +429,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   let restoringWorkspace = false;
   let mutatingPath: string | null = null;
   let resolvingDiskChange = false;
+  let resolvingDroppedFolder = false;
   let discardingDrafts = false;
   let recoveryRequest = 0;
   let closingWindow = false;
@@ -543,7 +545,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     dropStashedRichEditor(id);
   };
 
-  const enterFolder = async (path: string) => {
+  const enterFolder = async (path: string, keepModal?: ModalState) => {
     const epoch = ++workspaceEpoch;
     const remembered = loadWorkspaceSession(path);
     restoringWorkspace = !!remembered?.tabs.length;
@@ -557,7 +559,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       workspaceDir: path,
       explorerVisible: true,
       welcomeTabOpen: false,
-      modal: null,
+      modal: keepModal ?? null,
     });
     recordRecent(path, true);
     if (!remembered?.tabs.length) return;
@@ -586,6 +588,57 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         rememberWorkspace(get());
       }
     }
+  };
+
+  const switchFolder = async (path: string, keepModal?: ModalState) => {
+    if (path === get().workspaceDir) {
+      set({ explorerVisible: true });
+      saveLastOpen({ path, directory: true });
+      recordRecent(path, true);
+      return;
+    }
+    flushAllEditors();
+    if (get().docs.some(isDirty)) {
+      set({
+        modal: {
+          kind: 'confirm-folder',
+          docId: get().activeId ?? '',
+          targetPath: path,
+          fromDrop: keepModal?.kind === 'open-folder-window',
+        },
+      });
+      return;
+    }
+    await enterFolder(path, keepModal);
+  };
+
+  const onOpenError = (path: string, error: unknown) => {
+    get().pushToast(
+      t('openNamedFailed', {
+        name: path,
+        error: isFileError(error)
+          ? describeFileError(error)
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      }),
+    );
+  };
+
+  const ensureFolder = async (path: string) => {
+    if (!(await invoke('path_is_directory', { path }))) throw new Error(t('notFolder'));
+  };
+
+  const waitUntilModalCloses = () => {
+    if (!get().modal) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const off = api.subscribe(({ modal }) => {
+        if (!modal) {
+          off();
+          resolve();
+        }
+      });
+    });
   };
 
   const storeProjects = (paths: string[]) => {
@@ -1411,10 +1464,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       return firstRestoredId !== null || (!selection && deferredForCheckpoint);
     },
 
-    restoreLastSession: async (canRestore) => {
+    restoreLastSession: async (canRestore, canOpenLast = () => true) => {
       if (await get().restoreUnsavedSession(canRestore)) return;
       const entry = loadLastOpen() ?? (get().prefs.recentFilesEnabled ? loadRecent()[0] : null);
-      const canOpen = () => canRestore() && !get().workspaceDir && get().docs.length === 0;
+      const canOpen = () =>
+        canRestore() && canOpenLast() && !get().workspaceDir && get().docs.length === 0;
       if (!entry || !canOpen()) return;
       const [path] = await invoke('authorize_paths', { paths: [entry.path] }).catch(() => []);
       if (!path || !canOpen()) return;
@@ -1426,51 +1480,43 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }
     },
 
-    openLaunchPaths: async (paths) => {
-      const files: string[] = [];
-      for (const path of new Set(paths)) {
-        try {
-          if (!(await invoke('path_is_directory', { path }))) {
-            files.push(path);
-          } else if (path === get().workspaceDir || (!get().workspaceDir && !get().docs.length)) {
-            await get().switchFolder(path);
+    openNativeBatches: async (batches) => {
+      for (const { source, items } of batches) {
+        await waitUntilModalCloses();
+        if (closingWindow) return;
+        const files: string[] = [];
+        // Resolve workspace choices first so switching projects cannot close
+        // files already opened from this batch. Files keep their input order.
+        for (const item of items) {
+          if (item.kind === 'error') {
+            onOpenError(item.path, item.error);
+          } else if (item.kind === 'file') {
+            files.push(item.path);
           } else {
-            await invoke('open_folder_window', { path });
+            const { path } = item;
+            try {
+              await ensureFolder(path);
+              await waitUntilModalCloses();
+              if (closingWindow) return;
+              if (path === get().workspaceDir || (!get().workspaceDir && !get().docs.length)) {
+                await switchFolder(path);
+              } else if (source === 'launch') {
+                await invoke('open_folder_window', { path });
+              } else {
+                set({ modal: { kind: 'open-folder-window', docId: '', targetPath: path } });
+              }
+              await waitUntilModalCloses();
+              if (closingWindow) return;
+            } catch (error) {
+              onOpenError(path, error);
+            }
           }
-        } catch (error) {
-          get().pushToast(isFileError(error) ? describeFileError(error) : String(error));
         }
-      }
-      await get().openPaths(files);
-    },
-
-    dropPaths: async (paths) => {
-      const authorized = await invoke('authorize_paths', { paths });
-      for (const path of authorized) {
-        if (await invoke('path_is_directory', { path })) {
-          if (get().workspaceDir || get().docs.length) {
-            set({ modal: { kind: 'open-folder-window', docId: '', targetPath: path } });
-            return;
-          }
-          await get().switchFolder(path);
-        } else await get().openPaths([path]);
+        await get().openPaths(files);
       }
     },
 
-    switchFolder: async (path) => {
-      if (path === get().workspaceDir) {
-        set({ explorerVisible: true });
-        saveLastOpen({ path, directory: true });
-        recordRecent(path, true);
-        return;
-      }
-      flushAllEditors();
-      if (get().docs.some(isDirty)) {
-        set({ modal: { kind: 'confirm-folder', docId: get().activeId ?? '', targetPath: path } });
-        return;
-      }
-      await enterFolder(path);
-    },
+    switchFolder,
 
     closeFolder: () => {
       if (!get().workspaceDir) return;
@@ -1781,7 +1827,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               showMessage('draftDiscardNewInput');
               return false;
             }
-            get().closeDoc(id);
+            get().closeDoc(id, { keepModal: modal.returnTo?.kind === 'confirm-folder' });
           }
           return true;
         });
@@ -1870,7 +1916,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }
     },
 
-    closeDoc: (id) => {
+    closeDoc: (id, options) => {
       releaseDoc(id);
       draftWriter.forget(id);
       set((s) => {
@@ -1880,7 +1926,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (s.activeId === id) {
           activeId = docs[Math.min(idx, docs.length - 1)]?.id ?? null;
         }
-        return { docs, activeId, modal: null };
+        return { docs, activeId, modal: options?.keepModal ? s.modal : null };
       });
     },
 
@@ -1897,22 +1943,24 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         return;
       }
       if (kind === 'open-folder-window') {
-        if (action === 'currentWindow' && modal.targetPath) {
-          set({ modal: null });
-          await get().switchFolder(modal.targetPath);
-          return;
-        }
-        if (action === 'newWindow' && modal.targetPath) {
-          try {
-            await invoke('open_folder_window', { path: modal.targetPath });
-          } catch (e) {
-            get().pushToast(
-              t('openWindowFailed', { error: isFileError(e) ? describeFileError(e) : String(e) }),
-            );
+        const { targetPath } = modal;
+        if (resolvingDroppedFolder || !targetPath) return;
+        resolvingDroppedFolder = true;
+        try {
+          if (action === 'currentWindow') {
+            await ensureFolder(targetPath);
+            if (get().modal === modal) await switchFolder(targetPath, modal);
+          } else if (action === 'newWindow') {
+            await invoke('open_folder_window', { path: targetPath });
+          } else if (action !== 'cancel') {
             return;
           }
+        } catch (error) {
+          onOpenError(targetPath, error);
+        } finally {
+          resolvingDroppedFolder = false;
         }
-        set({ modal: null });
+        if (get().modal === modal) set({ modal: null });
         return;
       }
       if (kind === 'confirm-folder') {
@@ -1920,15 +1968,26 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           set({ modal: null });
           return;
         }
+        if (action !== 'save' && action !== 'discard') return;
+        if (modal.fromDrop && modal.targetPath) {
+          try {
+            await ensureFolder(modal.targetPath);
+          } catch (error) {
+            onOpenError(modal.targetPath, error);
+            if (get().modal === modal) set({ modal: null });
+            return;
+          }
+          if (get().modal !== modal) return;
+        }
         if (action === 'save') {
           if (!(await saveBeforeLeaving()) || get().modal !== modal) return;
         } else if (
-          action !== 'discard' ||
           !(await clearDraftsBeforeDiscard(get().docs.map((doc) => doc.id))) ||
           get().modal !== modal
         )
           return;
-        if (modal.targetPath) await enterFolder(modal.targetPath);
+        if (modal.targetPath) await enterFolder(modal.targetPath, modal);
+        if (get().modal === modal) set({ modal: null });
         return;
       }
       if (kind === 'confirm-close') {

@@ -10,6 +10,7 @@ import type {
   DraftEntry,
   Eol,
   FileIdentity,
+  OpenBatch,
   OpenResult,
   OverwritePolicy,
   PageResult,
@@ -92,7 +93,7 @@ export interface IpcBackend extends Partial<DraftIpcBackend> {
   release_document_assets(args: { documentId: string }): Promise<void>;
   open_external_url(args: { url: string }): Promise<void>;
   open_external_file(args: { path: string }): Promise<void>;
-  take_pending_open_paths(): Promise<string[]>;
+  take_pending_open_paths(): Promise<OpenBatch[]>;
   /** Let the native close through after saving any unsaved session (Hot Exit). */
   confirm_close(): Promise<void>;
   save_unsaved_session(args: { snapshot: UnsavedSessionSnapshot }): Promise<void>;

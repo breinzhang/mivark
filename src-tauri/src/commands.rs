@@ -11,8 +11,8 @@ use crate::error::{FileError, FileErrorCode, io_error};
 use crate::files::{self, AtomicWrite, PAGE_MAX_BYTES};
 use crate::paths::{PathRegistry, canonicalize_lenient, ensure_regular_file};
 use crate::types::{
-    AssetInfo, Eol, FileIdentity, FileKind, OpenResult, OverwritePolicy, PageResult, SaveAsResult,
-    SaveResult,
+    AssetInfo, Eol, FileIdentity, FileKind, OpenBatch, OpenItem, OpenResult, OpenSource,
+    OverwritePolicy, PageResult, SaveAsResult, SaveResult,
 };
 use crate::watch::WatchService;
 
@@ -22,15 +22,8 @@ pub struct AppState {
     pub drafts: crate::drafts::DraftStore,
     pub assets: AssetRegistry,
     pub watch: std::sync::OnceLock<Arc<WatchService>>,
-    /// Launch-time open requests (CLI args, macOS open-file events) buffered
-    /// until the webview is ready to pull them — the `mivark://open-paths`
-    /// event alone races the listener registration on a cold start
-    /// (user report 2026-11-03: double-clicked files never opened).
-    pub pending_open: Mutex<HashMap<String, Vec<String>>>,
-    /// Windows whose webview has mounted and drained the pending buffer once.
-    /// Dispatches to a ready window are delivered by event only and never
-    /// re-buffered, so a LATER window cannot re-open old paths (N3).
-    pub ready_windows: Mutex<HashSet<String>>,
+    /// Undelivered native open batches keyed by the receiving window.
+    pending_open: Mutex<HashMap<String, Vec<OpenBatch>>>,
     /// Windows whose close the user has confirmed (unsaved-changes guard, R03).
     pub close_confirmed: Mutex<HashSet<String>>,
     pub unsaved_session_lock: Mutex<()>,
@@ -47,7 +40,6 @@ impl AppState {
             assets: AssetRegistry::new(),
             watch: std::sync::OnceLock::new(),
             pending_open: Mutex::new(HashMap::new()),
-            ready_windows: Mutex::new(HashSet::new()),
             close_confirmed: Mutex::new(HashSet::new()),
             unsaved_session_lock: Mutex::new(()),
             pending_folders: Mutex::new(HashMap::new()),
@@ -59,16 +51,46 @@ impl AppState {
         self.watch.get().cloned()
     }
 
-    pub fn take_pending_for_window(&self, label: &str) -> Vec<String> {
-        // Same lock order as dispatch: do not allow an enqueue after a drain
-        // that marked the receiving window ready.
-        let mut ready = self.ready_windows.lock().expect("ready windows poisoned");
-        ready.insert(label.to_string());
+    fn queue_open_batch(
+        &self,
+        label: &str,
+        source: OpenSource,
+        items: impl IntoIterator<Item = OpenItem>,
+    ) -> bool {
+        let mut seen = HashSet::new();
+        let items: Vec<_> = items
+            .into_iter()
+            .filter(|item| match item {
+                OpenItem::File { path } | OpenItem::Folder { path } => seen.insert(path.clone()),
+                OpenItem::Error { .. } => true,
+            })
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.pending_open
+            .lock()
+            .expect("pending open poisoned")
+            .entry(label.to_string())
+            .or_default()
+            .push(OpenBatch { source, items });
+        true
+    }
+
+    fn take_pending_for_window(&self, label: &str) -> Vec<OpenBatch> {
         self.pending_open
             .lock()
             .expect("pending open poisoned")
             .remove(label)
             .unwrap_or_default()
+    }
+
+    pub fn remove_pending_for_window(&self, label: &str) {
+        self.take_pending_for_window(label);
+        self.pending_folders
+            .lock()
+            .expect("pending folders poisoned")
+            .remove(label);
     }
 
     pub fn next_window_label(&self) -> String {
@@ -244,8 +266,8 @@ pub async fn read_pdf(
     .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
 }
 
-/// Mark OS-provided paths (drag&drop, CLI args, macOS open-file events, recent
-/// file clicks) as user-authorized. Returns the canonical paths.
+/// Authorize frontend paths from recent files, session restore, or a clicked
+/// document link. Native open requests use the window-scoped batch queue.
 #[tauri::command]
 pub fn authorize_paths(
     state: State<'_, AppState>,
@@ -795,55 +817,90 @@ fn app_opener_open(target: &str) -> Result<(), FileError> {
     })
 }
 
-/// Emit CLI/open-event file paths to the frontend after authorization.
-/// The event goes to ONE window (focused → main → any); the pending buffer is
-/// only used while that window's webview has not mounted yet, so multiple
-/// windows never each open the same file (N3).
-pub fn dispatch_open_paths(app: &AppHandle, state: &AppState, paths: Vec<PathBuf>) {
-    let canonical: Vec<PathBuf> = match state.paths.authorize_all(&paths) {
-        Ok(v) => v,
-        Err(_) => return,
+/// Validate and grant an existing, supported path selected through a native
+/// input. The lenient save-target canonicalization is unsuitable here.
+pub fn prepare_open_path(registry: &PathRegistry, raw: &Path) -> OpenItem {
+    let display_path = raw.to_string_lossy();
+    let prepare = || {
+        if raw.as_os_str().is_empty() {
+            return Err(FileError::new(
+                FileErrorCode::InvalidPath,
+                "路径为空",
+                false,
+            ));
+        }
+        let canonical = std::fs::canonicalize(raw).map_err(|e| io_error(&display_path, &e))?;
+        let path = canonical
+            .to_str()
+            .ok_or_else(|| {
+                FileError::new(FileErrorCode::InvalidPath, "路径不是有效的 UTF-8", false)
+            })?
+            .to_owned();
+        let metadata = std::fs::metadata(&canonical).map_err(|e| io_error(&display_path, &e))?;
+        if metadata.is_dir() {
+            registry.remember_directory(&canonical);
+            Ok(OpenItem::Folder { path })
+        } else if metadata.is_file() && files::kind_for_extension(&canonical).is_some() {
+            registry.remember_file(&canonical);
+            Ok(OpenItem::File { path })
+        } else {
+            Err(FileError::new(
+                FileErrorCode::UnsupportedType,
+                "不支持的文件类型",
+                false,
+            ))
+        }
     };
-    let payload: Vec<String> = canonical
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    if payload.is_empty() {
-        return;
-    }
+    prepare().unwrap_or_else(|error| OpenItem::Error {
+        path: display_path.into_owned(),
+        error,
+    })
+}
+
+/// CLI/open-event batches go to one window (focused → main → any).
+pub fn dispatch_launch_items(
+    app: &AppHandle,
+    state: &AppState,
+    items: impl IntoIterator<Item = OpenItem>,
+) {
     let windows = app.webview_windows();
     let target = windows
-        .iter()
-        .find(|(_, w)| w.is_focused().unwrap_or(false))
-        .map(|(_, w)| w.clone())
-        .or_else(|| app.get_webview_window("main"))
-        .or_else(|| windows.into_values().next());
-    let Some(target) = target else {
-        return;
-    };
-    let label = target.label().to_string();
-    let ready_windows = state.ready_windows.lock().expect("ready windows poisoned");
-    if ready_windows.contains(&label) {
-        let _ = target.emit_to(label.as_str(), "mivark://open-paths", payload);
-    } else {
-        state
-            .pending_open
-            .lock()
-            .expect("pending open poisoned")
-            .entry(label)
-            .or_default()
-            .extend(payload);
+        .values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .or_else(|| windows.get("main"))
+        .or_else(|| windows.values().next());
+    // LaunchServices may deliver open URLs before setup creates the main
+    // webview. Queue for its configured label so it can drain on mount.
+    let label = target.map_or("main", |window| window.label());
+    if queue_open_items(app, state, label, OpenSource::Launch, items)
+        && let Some(target) = target
+    {
+        let _ = target.show();
+        let _ = target.set_focus();
     }
-    drop(ready_windows);
-    let _ = target.show();
-    let _ = target.set_focus();
+}
+
+/// Keep each request until the destination webview drains it. The event is
+/// only a wake-up signal, so a cold start and duplicate signals are safe.
+pub fn queue_open_items(
+    app: &AppHandle,
+    state: &AppState,
+    label: &str,
+    source: OpenSource,
+    items: impl IntoIterator<Item = OpenItem>,
+) -> bool {
+    if !state.queue_open_batch(label, source, items) {
+        return false;
+    }
+    let _ = app.emit_to(label, "mivark://open-paths", ());
+    true
 }
 
 #[tauri::command]
 pub fn take_pending_open_paths(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
-) -> Vec<String> {
+) -> Vec<OpenBatch> {
     state.take_pending_for_window(window.label())
 }
 
@@ -1183,16 +1240,66 @@ mod tests {
     #[test]
     fn pending_paths_are_only_drained_by_their_receiving_window() {
         let state = AppState::new();
-        {
-            let mut pending = state.pending_open.lock().unwrap();
-            pending.insert("main".into(), vec!["/a.md".into()]);
-            pending.insert("main-1".into(), vec!["/b.md".into()]);
-        }
+        let file = |path: &str| OpenItem::File { path: path.into() };
+        state.queue_open_batch("main", OpenSource::Launch, [file("/a.md")]);
+        state.queue_open_batch("main-1", OpenSource::Drop, [file("/b.md"), file("/b.md")]);
+        state.queue_open_batch("main-1", OpenSource::Launch, [file("/c.md")]);
+
+        let batches = state.take_pending_for_window("main-1");
+        assert!(matches!(batches.as_slice(), [drop, launch]
+            if matches!(drop.source, OpenSource::Drop)
+            && matches!(drop.items.as_slice(), [OpenItem::File { path }] if path == "/b.md")
+            && matches!(launch.source, OpenSource::Launch)
+            && matches!(launch.items.as_slice(), [OpenItem::File { path }] if path == "/c.md")));
         assert!(state.take_pending_for_window("main-2").is_empty());
-        assert_eq!(state.take_pending_for_window("main-1"), vec!["/b.md"]);
-        assert_eq!(state.take_pending_for_window("main"), vec!["/a.md"]);
-        assert!(state.take_pending_for_window("main").is_empty());
-        assert!(state.ready_windows.lock().unwrap().contains("main-1"));
+        assert!(state.take_pending_for_window("main-1").is_empty());
+        assert_eq!(state.take_pending_for_window("main").len(), 1);
+        state.queue_open_batch("main-1", OpenSource::Drop, [file("/b.md")]);
+        state.remove_pending_for_window("main-1");
+        assert!(state.take_pending_for_window("main-1").is_empty());
+    }
+
+    #[test]
+    fn native_batch_authorizes_valid_items_without_granting_failed_or_unselected_paths() {
+        let root = std::env::temp_dir().join(format!("mivark-open-{:x}", rand::random::<u64>()));
+        let first = root.join("first.md");
+        let missing = root.join("missing.md");
+        let unsupported = root.join("bad.txt");
+        let folder = root.join("project");
+        let child = folder.join("child.md");
+        let unselected = root.join("unselected.md");
+        let last = root.join("last.json");
+        std::fs::create_dir_all(&folder).unwrap();
+        for path in [&first, &unsupported, &child, &unselected, &last] {
+            std::fs::write(path, b"test").unwrap();
+        }
+
+        let state = AppState::new();
+        let inputs = [&first, &missing, &unsupported, &folder, &last];
+        state.queue_open_batch(
+            "main",
+            OpenSource::Launch,
+            inputs.map(|path| prepare_open_path(&state.paths, path)),
+        );
+        let batches = state.take_pending_for_window("main");
+        assert!(matches!(
+            batches[0].items.as_slice(),
+            [OpenItem::File { .. }, OpenItem::Error { error: missing, .. },
+             OpenItem::Error { error: unsupported, .. }, OpenItem::Folder { .. },
+             OpenItem::File { .. }]
+             if missing.code == FileErrorCode::NotFound
+             && unsupported.code == FileErrorCode::UnsupportedType
+        ));
+        for authorized in [&first, &folder, &child, &last] {
+            assert!(state.paths.ensure_authorized(authorized).is_ok());
+        }
+        for denied in [&missing, &unsupported, &unselected] {
+            assert_eq!(
+                state.paths.ensure_authorized(denied).unwrap_err().code,
+                FileErrorCode::NotAuthorized
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1392,7 +1499,10 @@ pub async fn open_folder_window(
     state: State<'_, AppState>,
 ) -> Result<(), FileError> {
     let path = state.paths.ensure_authorized(Path::new(&path))?;
-    if !path.is_dir() {
+    if !std::fs::metadata(&path)
+        .map_err(|e| io_error(&path.to_string_lossy(), &e))?
+        .is_dir()
+    {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,
             crate::locale::text("notFolder"),

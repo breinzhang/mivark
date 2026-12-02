@@ -13,11 +13,15 @@ mod types;
 mod watch;
 mod workspace;
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
-use tauri::{Emitter, Manager, RunEvent, State, UriSchemeContext, http};
+use tauri::{
+    DragDropEvent, Emitter, Manager, RunEvent, State, UriSchemeContext, WindowEvent, http,
+};
 
 use commands::AppState;
+use types::OpenSource;
 
 /// Read-only asset protocol (04-INTERFACES §5). URL shapes:
 ///   macOS/WebKit:  mdasset://localhost/<documentId>/<assetId>
@@ -71,12 +75,7 @@ fn asset_protocol(
     }
 }
 
-/// Accept folders and supported documents from CLI and desktop open events.
-fn is_openable_path(path: &std::path::Path) -> bool {
-    path.is_dir() || (path.is_file() && files::kind_for_extension(path).is_some())
-}
-
-fn cli_paths(args: impl IntoIterator<Item = String>, cwd: &std::path::Path) -> Vec<PathBuf> {
+fn cli_paths(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Vec<PathBuf> {
     let mut positional_only = false;
     args.into_iter()
         .filter_map(|arg| {
@@ -84,17 +83,20 @@ fn cli_paths(args: impl IntoIterator<Item = String>, cwd: &std::path::Path) -> V
                 positional_only = true;
                 return None;
             }
-            if !positional_only && arg.starts_with('-') {
+            if !positional_only && arg.as_encoded_bytes().starts_with(b"-") {
                 return None;
             }
-            let path = cwd.join(arg);
-            is_openable_path(&path).then_some(path)
+            Some(if arg.is_empty() {
+                PathBuf::new()
+            } else {
+                cwd.join(arg)
+            })
         })
         .collect()
 }
 
 fn collect_cli_paths() -> Vec<PathBuf> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args
         .iter()
         .take_while(|arg| *arg != "--")
@@ -107,6 +109,16 @@ fn collect_cli_paths() -> Vec<PathBuf> {
     cli_paths(args, &cwd)
 }
 
+fn dispatch_cli_paths(app: &tauri::AppHandle, state: &AppState, paths: Vec<PathBuf>) {
+    commands::dispatch_launch_items(
+        app,
+        state,
+        paths
+            .iter()
+            .map(|path| commands::prepare_open_path(&state.paths, path)),
+    );
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -115,14 +127,17 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             // Second launch: forward paths with the invoking process’s cwd.
             let state: State<AppState> = app.state();
-            let paths = cli_paths(argv.into_iter().skip(1), std::path::Path::new(&cwd));
+            let paths = cli_paths(
+                argv.into_iter().skip(1).map(OsString::from),
+                Path::new(&cwd),
+            );
             if paths.is_empty() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
             } else {
-                commands::dispatch_open_paths(app, &state, paths);
+                dispatch_cli_paths(app, &state, paths);
             }
         }))
         .manage(commands::AppState::new())
@@ -130,7 +145,19 @@ pub fn run() {
         // Unsaved-changes guard (R03): intercept close requests; windows the
         // user has confirmed (frontend `confirm_close`) close immediately.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                let state: State<AppState> = window.state();
+                commands::queue_open_items(
+                    window.app_handle(),
+                    &state,
+                    window.label(),
+                    OpenSource::Drop,
+                    paths
+                        .iter()
+                        .map(|path| commands::prepare_open_path(&state.paths, path)),
+                );
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
                 let state: State<AppState> = window.state();
                 let label = window.label().to_string();
                 let confirmed = state
@@ -200,7 +227,7 @@ pub fn run() {
             }
             let paths = collect_cli_paths();
             if !paths.is_empty() {
-                commands::dispatch_open_paths(&handle, &state, paths);
+                dispatch_cli_paths(&handle, &state, paths);
             }
             Ok(())
         })
@@ -212,12 +239,18 @@ pub fn run() {
                 RunEvent::Opened { urls } => {
                     // macOS Dock / open-with events arrive as file:// URLs.
                     let state: State<AppState> = app.state();
-                    let paths: Vec<PathBuf> = urls
-                        .iter()
-                        .filter_map(|u| u.to_file_path().ok())
-                        .filter(|p| is_openable_path(p))
-                        .collect();
-                    commands::dispatch_open_paths(app, &state, paths);
+                    let items = urls.iter().map(|url| match url.to_file_path() {
+                        Ok(path) => commands::prepare_open_path(&state.paths, &path),
+                        Err(()) => types::OpenItem::Error {
+                            path: url.to_string(),
+                            error: error::FileError::new(
+                                error::FileErrorCode::InvalidPath,
+                                "系统打开项不是本地文件路径",
+                                false,
+                            ),
+                        },
+                    });
+                    commands::dispatch_launch_items(app, &state, items);
                 }
                 RunEvent::WindowEvent {
                     label,
@@ -225,6 +258,7 @@ pub fn run() {
                     ..
                 } => {
                     let state: State<AppState> = app.state();
+                    state.remove_pending_for_window(&label);
                     if let Some(watcher) = state.watcher() {
                         watcher.remove_window(&label);
                     }
@@ -259,4 +293,31 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_keeps_missing_and_dash_prefixed_positional_paths_for_validation() {
+        let cwd = Path::new("test-workspace");
+        let args = [
+            "first.md",
+            "-psn_0_1234",
+            "missing.md",
+            "--",
+            "-last.md",
+            "",
+        ];
+        assert_eq!(
+            cli_paths(args.map(OsString::from), cwd),
+            [
+                cwd.join("first.md"),
+                cwd.join("missing.md"),
+                cwd.join("-last.md"),
+                PathBuf::new(),
+            ]
+        );
+    }
 }

@@ -42,6 +42,7 @@
 - **Desktop Workflow**
   - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
+  - Drop files and folders together, or pass several paths to the CLI. Mivark handles folder choices first, then opens the files in input order in the receiving window. Choosing a new window opens the folder there. Cancelling a folder or encountering an invalid item lets the rest of the batch continue.
   - **Crash recovery** keeps local checkpoints of edited Markdown and JSON tabs, including untitled tabs. The status bar shows the latest checkpoint and opens the recovery list. Recover or discard individual drafts after restart. If the source changed or disappeared, use the disk comparison to decide how to proceed. Recovery leaves source files untouched until you explicitly save.
   - Drafts are stored as plain UTF-8 in the app data directory. The limit is 32 MiB per draft, 32 drafts, and 128 MiB total. If a checkpoint fails, the last successful copy remains available. Turn off automatic checkpoints in Settings. Existing drafts stay available for recovery or removal.
 

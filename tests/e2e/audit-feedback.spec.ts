@@ -36,7 +36,9 @@ test('long folder drop path wraps; current-window action switches safely', async
     const { useAppStore } = (await import(modulePath)) as { useAppStore: { getState(): AppStore } };
     const backend = (window as unknown as { __MIVARK_MOCK_IPC__: IpcBackend }).__MIVARK_MOCK_IPC__;
     backend.path_is_directory = async () => true;
-    await useAppStore.getState().dropPaths([path]);
+    void useAppStore
+      .getState()
+      .openNativeBatches([{ source: 'drop', items: [{ kind: 'folder', path }] }]);
   }, path);
   const modal = page.locator('.modal');
   await expect(modal).toContainText(path);

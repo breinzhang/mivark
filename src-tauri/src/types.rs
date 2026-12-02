@@ -18,6 +18,35 @@ pub enum Eol {
     Crlf,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenSource {
+    Launch,
+    Drop,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OpenItem {
+    File {
+        path: String,
+    },
+    Folder {
+        path: String,
+    },
+    Error {
+        path: String,
+        error: crate::error::FileError,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenBatch {
+    pub source: OpenSource,
+    pub items: Vec<OpenItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIdentity {

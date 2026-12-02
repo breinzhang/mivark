@@ -63,9 +63,15 @@ export function useAppEvents(): void {
     const listen = (event: string, handler: (payload: unknown) => void) => {
       return import('@tauri-apps/api/event')
         .then(({ listen }) =>
-          listen<unknown>(event, (e) => handler(e.payload), {
-            target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
-          }).then((off) => {
+          listen<unknown>(
+            event,
+            (e) => {
+              if (!disposed) handler(e.payload);
+            },
+            {
+              target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
+            },
+          ).then((off) => {
             if (disposed) off();
             else unlisten.push(off);
           }),
@@ -82,39 +88,47 @@ export function useAppEvents(): void {
       if (p?.path) void useAppStore.getState().markExternalChange(p.path);
     }).catch(() => undefined);
 
-    // Rust marks the window ready during the drain. Register FIRST so events
-    // delivered after that point cannot fall between buffering and listening.
     const label = getCurrentWindow().label;
-    let receivedPaths = false;
-    let opening = listen('mivark://open-paths', (payload) => {
-      if (disposed || !Array.isArray(payload) || !payload.length) return;
-      receivedPaths = true;
-      opening = opening
-        .then(() => useAppStore.getState().openLaunchPaths(payload as string[]))
-        .catch(() => undefined);
+    let receivedOpenSignal = false;
+    const drainOpenBatches = async (initial: boolean) => {
+      if (disposed) return;
+      const store = useAppStore.getState();
+      const folder = initial ? await invoke('take_pending_folder').catch(() => null) : null;
+      if (disposed) return;
+      const batches = await invoke('take_pending_open_paths');
+      if (disposed) return;
+      if (folder) {
+        await store.switchFolder(folder);
+      } else if (initial && label === 'main') {
+        // A startup request supersedes the last-open path. Hot Exit still
+        // restores unsaved tabs, including when a wake-up arrives mid-restore.
+        await store.restoreLastSession(
+          () => !disposed,
+          () => !batches.length && !receivedOpenSignal,
+        );
+      }
+      if (disposed) return;
+      if (batches.length) await store.openNativeBatches(batches);
+      if (initial && label === 'main' && !disposed)
+        await store.loadRecovery('when-available', () => !disposed);
+    };
+    const reportOpenFailure = (error: unknown) => {
+      if (disposed) return;
+      const message = isFileError(error) ? describeFileError(error) : String(error);
+      useAppStore.getState().pushToast(t('openFailed', { error: message }));
+    };
+
+    // Register before the first drain. Both cold and live requests come from
+    // the same native queue, and notifications carry no paths.
+    let opening = listen('mivark://open-paths', () => {
+      receivedOpenSignal = true;
+      opening = opening.then(() => drainOpenBatches(false)).catch(reportOpenFailure);
     })
       .then(async () => {
         await externalChanges;
-        if (disposed) return;
-        const folder = await invoke('take_pending_folder').catch(() => null);
-        if (disposed) return;
-        const paths = await invoke('take_pending_open_paths');
-        if (disposed) return;
-        const store = useAppStore.getState();
-        if (folder) await store.switchFolder(folder);
-        if (paths.length || receivedPaths) {
-          if (!folder && label === 'main') {
-            await store.restoreUnsavedSession(() => !disposed);
-            if (disposed) return;
-          }
-          await store.openLaunchPaths(paths);
-        } else if (!folder && label === 'main' && !receivedPaths) {
-          await store.restoreLastSession(() => !disposed && !receivedPaths);
-        }
-        if (label === 'main' && !disposed)
-          await store.loadRecovery('when-available', () => !disposed);
+        await drainOpenBatches(true);
       })
-      .catch(() => undefined);
+      .catch(reportOpenFailure);
     void listen('mivark://menu', (payload) => {
       const p = payload as { action?: string; recent?: RecentEntry; project?: string } | null;
       const action = p?.action;
@@ -157,18 +171,6 @@ export function useAppEvents(): void {
     // unsaved tabs before letting the native close through.
     void listen('mivark://close-requested', () => {
       void useAppStore.getState().requestWindowClose();
-    }).catch(() => undefined);
-
-    // Drag & drop open (OS-level drop with real file paths). The drop itself
-    // is explicit user intent, so the paths are authorized first (R06) —
-    // otherwise open_document would reject them as NOT_AUTHORIZED.
-    void listen('tauri://drag-drop', (payload) => {
-      const p = payload as { paths?: string[] } | null;
-      if (!p?.paths || p.paths.length === 0) return;
-      void useAppStore
-        .getState()
-        .dropPaths(p.paths)
-        .catch((e) => useAppStore.getState().pushToast(String(e)));
     }).catch(() => undefined);
 
     return () => {

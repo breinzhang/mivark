@@ -10,6 +10,13 @@ export type MarkdownMode = 'wysiwyg' | 'read' | 'source' | 'split';
 export type JsonMode = 'raw' | 'visual';
 export type Eol = 'lf' | 'crlf';
 
+export interface OpenBatch {
+  source: 'launch' | 'drop';
+  items: (
+    { kind: 'file' | 'folder'; path: string } | { kind: 'error'; path: string; error: FileError }
+  )[];
+}
+
 export interface FileIdentity {
   path: string;
   displayName: string;

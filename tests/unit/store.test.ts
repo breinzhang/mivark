@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
+import { getLocale, setLocale } from '../../src/shared/i18n/locale';
 import type {
   FileError,
   FileIdentity,
+  OpenBatch,
   OpenResult,
   UnsavedSessionSnapshot,
 } from '../../src/shared/types';
@@ -1816,42 +1818,151 @@ describe('manual workspace and watcher safety', () => {
     expect(useAppStore.getState().docs).toHaveLength(0);
     expect(useAppStore.getState().workspaceDir).toBe('/new');
   });
-  it('opens a dropped folder directly only in an empty window', async () => {
+  const state = useAppStore.getState;
+  const openDrop = (...items: OpenBatch['items']) =>
+    state().openNativeBatches([{ source: 'drop', items }]);
+  const waitForDropChoice = () =>
+    vi.waitFor(() => expect(state().modal?.kind).toBe('open-folder-window'));
+
+  it('opens a dropped folder directly in an empty window', async () => {
     const backend = makeBackend(new Map());
     backend.path_is_directory = () => Promise.resolve(true);
-    backend.open_folder_window = vi.fn(() => Promise.resolve());
     setIpcBackend(backend);
-    await useAppStore.getState().dropPaths(['/first']);
-    expect(useAppStore.getState().workspaceDir).toBe('/first');
-    await useAppStore.getState().dropPaths(['/second']);
-    expect(useAppStore.getState().modal?.kind).toBe('open-folder-window');
-    await useAppStore.getState().resolveModal('cancel');
-    expect(backend.open_folder_window).not.toHaveBeenCalled();
-    await useAppStore.getState().dropPaths(['/second']);
-    await useAppStore.getState().resolveModal('newWindow');
-    expect(backend.open_folder_window).toHaveBeenCalledWith({ path: '/second' });
-    expect(useAppStore.getState().workspaceDir).toBe('/first');
+    await openDrop({ kind: 'folder', path: '/first' });
+    expect(state().workspaceDir).toBe('/first');
   });
-  it('current-window drop preserves unsaved edits until the folder guard resolves', async () => {
-    const backend = makeBackend(new Map());
-    backend.path_is_directory = () => Promise.resolve(true);
-    backend.open_folder_window = vi.fn(() => Promise.resolve());
+
+  it.each([
+    { position: 0, choice: 'cancel', workspace: '/old' },
+    { position: 1, choice: 'currentWindow', workspace: '/new' },
+    { position: 2, choice: 'newWindow', workspace: '/old' },
+  ] as const)(
+    'opens every file with a folder at index $position and choice $choice',
+    async ({ position, choice, workspace }) => {
+      const first = '/a.md';
+      const last = '/b.md';
+      const backend = makeBackend(
+        new Map(
+          [first, last].map((path) => [path, { bytes: '# content', eol: 'lf', hasBom: false }]),
+        ),
+      );
+      backend.path_is_directory = async () => true;
+      const newWindow = vi.spyOn(backend, 'open_folder_window');
+      const authorize = vi.spyOn(backend, 'authorize_paths');
+      setIpcBackend(backend);
+      useAppStore.setState({ workspaceDir: '/old', toasts: [] });
+      const items: OpenBatch['items'] = [
+        { kind: 'file', path: first },
+        { kind: 'file', path: last },
+      ];
+      items.splice(position, 0, { kind: 'folder', path: '/new' });
+      items.splice(1, 0, {
+        kind: 'error',
+        path: '/missing.md',
+        error: { code: 'NOT_FOUND', message: '', recoverable: false },
+      });
+
+      const opening = openDrop(...items);
+      await waitForDropChoice();
+      expect(state().docs).toHaveLength(0);
+      await state().resolveModal(choice);
+      await opening;
+
+      expect(state().docs.map((doc) => doc.file?.path)).toEqual([first, last]);
+      expect(state().workspaceDir).toBe(workspace);
+      expect(state().toasts.map((toast) => toast.text)).toEqual([
+        '打开「/missing.md」失败：文件不存在或已被移动。',
+      ]);
+      expect(authorize).not.toHaveBeenCalled();
+      if (choice === 'newWindow') expect(newWindow).toHaveBeenCalledWith({ path: '/new' });
+      else expect(newWindow).not.toHaveBeenCalled();
+    },
+  );
+
+  it('current-window drop preserves unsaved edits and keeps the batch paused for the folder guard', async () => {
+    const file = '/tail.md';
+    const backend = makeBackend(new Map([[file, { bytes: '# tail', eol: 'lf', hasBom: false }]]));
+    backend.path_is_directory = async () => true;
     setIpcBackend(backend);
     useAppStore.setState({ workspaceDir: '/old' });
-    const id = useAppStore.getState().openTextDoc('draft.md', '# original');
-    useAppStore.getState().applyEdit(id, '# draft');
-    await useAppStore.getState().dropPaths(['/new']);
-    await useAppStore.getState().resolveModal('currentWindow');
-    expect(useAppStore.getState().modal?.kind).toBe('confirm-folder');
-    expect(useAppStore.getState().workspaceDir).toBe('/old');
-    await useAppStore.getState().resolveModal('cancel');
-    expect(useAppStore.getState().docs[0]?.canonicalText).toBe('# draft');
-    await useAppStore.getState().dropPaths(['/new']);
-    await useAppStore.getState().resolveModal('currentWindow');
-    await useAppStore.getState().resolveModal('discard');
-    expect(useAppStore.getState().workspaceDir).toBe('/new');
-    expect(useAppStore.getState().docs).toHaveLength(0);
-    expect(backend.open_folder_window).not.toHaveBeenCalled();
+    const id = state().openTextDoc('draft.md', '# original');
+    state().applyEdit(id, '# draft');
+    const pending = openDrop({ kind: 'folder', path: '/new' }, { kind: 'file', path: file });
+    await waitForDropChoice();
+    await state().resolveModal('currentWindow');
+    expect(state().modal?.kind).toBe('confirm-folder');
+    expect(state().workspaceDir).toBe('/old');
+    expect(state().docs).toHaveLength(1);
+    await state().resolveModal('cancel');
+    await pending;
+    expect(state().docs[0]?.canonicalText).toBe('# draft');
+    expect(state().docs[1]?.file?.path).toBe(file);
+
+    const switching = openDrop({ kind: 'folder', path: '/new' }, { kind: 'file', path: file });
+    await waitForDropChoice();
+    await state().resolveModal('currentWindow');
+    await state().resolveModal('discard');
+    await switching;
+    expect(state().workspaceDir).toBe('/new');
+    expect(state().docs.map((doc) => doc.file?.path)).toEqual([file]);
+  });
+
+  it('resumes the batch after resolving a deleted source during a workspace switch', async () => {
+    const original = '/old/draft.md';
+    const tail = '/tail.md';
+    const files = new Map(
+      [original, tail].map((path) => [
+        path,
+        { bytes: '# original', eol: 'lf' as const, hasBom: false },
+      ]),
+    );
+    const backend = makeBackend(files);
+    backend.path_is_directory = async () => true;
+    setIpcBackend(backend);
+    useAppStore.setState({ workspaceDir: '/old' });
+    await state().openPaths([original]);
+    const id = state().activeId!;
+    state().applyEdit(id, '# draft');
+    files.delete(original);
+    await state().markExternalChange(original);
+
+    const pending = openDrop({ kind: 'folder', path: '/new' }, { kind: 'file', path: tail });
+    await waitForDropChoice();
+    await state().resolveModal('currentWindow');
+    await state().resolveModal('save');
+    expect(state().modal).toMatchObject({ kind: 'conflict', returnTo: { kind: 'confirm-folder' } });
+    expect(state().docs.map((doc) => doc.file?.path)).toEqual([original]);
+    await state().resolveDiskChange('discard', state().docs[0]!.externalChanged!);
+    await pending;
+
+    expect(state().workspaceDir).toBe('/new');
+    expect(state().docs.map((doc) => doc.file?.path)).toEqual([tail]);
+  });
+
+  it('localizes a dropped folder error and continues the batch', async () => {
+    const file = '/tail.md';
+    const backend = makeBackend(new Map([[file, { bytes: '# tail', eol: 'lf', hasBom: false }]]));
+    backend.path_is_directory = async () => true;
+    backend.open_folder_window = async () => {
+      throw { code: 'NOT_FOUND', message: '', recoverable: false } satisfies FileError;
+    };
+    setIpcBackend(backend);
+    useAppStore.setState({ workspaceDir: '/old', toasts: [] });
+    const locale = getLocale();
+    setLocale('en');
+    try {
+      const pending = openDrop({ kind: 'folder', path: '/removed' }, { kind: 'file', path: file });
+      await waitForDropChoice();
+      await state().resolveModal('newWindow');
+      await pending;
+      expect(state().docs[0]?.file?.path).toBe(file);
+      expect(state().toasts[0]?.text).toBe(
+        'Could not open “/removed”: The file does not exist or was moved.',
+      );
+      expect(state().modal).toBeNull();
+    } finally {
+      setLocale(locale);
+    }
   });
   it('waits for conflict resolution before switching the workspace', async () => {
     const files = new Map([

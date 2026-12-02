@@ -13,7 +13,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__');
 });
 
-it('R06 waits for the open listener before marking the window ready', async () => {
+it('R06 waits for the open listener before draining the window queue', async () => {
   let registered!: () => void;
   const registration = new Promise<number>((resolve) => {
     registered = () => resolve(1);
@@ -44,7 +44,7 @@ it('R06 waits for the open listener before marking the window ready', async () =
   expect(drainedEarly).toBe(false);
 });
 
-it('registers document and native-drop listeners only for this webview window', async () => {
+it('registers native listeners only for this webview window', async () => {
   const registrations: { event: string; target: unknown }[] = [];
   const invoke = vi.fn((command: string, args?: { event: string; target: unknown }) => {
     if (command === 'plugin:event|listen' && args) {
@@ -62,7 +62,7 @@ it('registers document and native-drop listeners only for this webview window', 
   });
   Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
   renderHook(() => useAppEvents());
-  await waitFor(() => expect(registrations).toHaveLength(5));
+  await waitFor(() => expect(registrations).toHaveLength(4));
   for (const registration of registrations) {
     expect(registration.target).toEqual({ kind: 'WebviewWindow', label: 'main-1' });
   }
@@ -83,7 +83,11 @@ it.each([
         case 'take_pending_folder':
           return Promise.resolve(null);
         case 'take_pending_open_paths':
-          return Promise.resolve(pending);
+          return Promise.resolve(
+            pending.length
+              ? [{ source: 'launch', items: pending.map((path) => ({ kind: 'file', path })) }]
+              : [],
+          );
         case 'authorize_paths':
           return Promise.resolve(args?.paths ?? []);
         case 'path_is_directory':
@@ -124,6 +128,145 @@ it.each([
     }
   },
 );
+
+it.each(['pending', 'during restore'] as const)(
+  'restores Hot Exit before opening a main-window request %s',
+  async (timing) => {
+    const initial = useAppStore.getState();
+    const lastOpen = localStorage.getItem('mivark.lastOpen');
+    const draft = '# unsaved at exit';
+    const snapshot = { version: 1, tabs: [{ kind: 'markdown', text: draft, active: true }] };
+    const request = { source: 'launch', items: [{ kind: 'file', path: '/requested.md' }] };
+    const queue = timing === 'pending' ? [request] : [];
+    const finishRestore = () => window.dispatchEvent(new Event('finish-hot-exit-restore'));
+    const restored = new Promise((resolve) =>
+      window.addEventListener('finish-hot-exit-restore', () => resolve(snapshot), { once: true }),
+    );
+    const openPaths = vi.fn<(paths: string[]) => Promise<void>>(async () => {
+      expect(useAppStore.getState().docs[0]?.canonicalText).toBe(draft);
+    });
+    const callbacks: Array<(event: { payload: unknown }) => void> = [];
+    let notify!: (event: { payload: unknown }) => void;
+    const invoke = vi.fn((command: string, args?: { event?: string; handler?: number }) => {
+      switch (command) {
+        case 'plugin:event|listen':
+          if (args?.event === 'mivark://open-paths') notify = callbacks[args.handler!]!;
+          return Promise.resolve(args?.handler);
+        case 'take_pending_folder':
+          return Promise.resolve(null);
+        case 'take_pending_open_paths':
+          return Promise.resolve(queue.splice(0));
+        case 'load_unsaved_session':
+          return restored;
+        case 'draft_list':
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(1);
+      }
+    });
+    setIpcBackend(null);
+    Reflect.set(window, '__TAURI_INTERNALS__', {
+      invoke,
+      transformCallback: (callback: (event: { payload: unknown }) => void) =>
+        callbacks.push(callback) - 1,
+      metadata: { currentWindow: { label: 'main' } },
+    });
+    Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
+      unregisterListener: () => undefined,
+    });
+    useAppStore.setState({
+      workspaceDir: null,
+      docs: [],
+      activeId: null,
+      openPaths,
+      prefs: { ...initial.prefs, keepDrafts: false },
+    });
+    saveLastOpen({ path: '/previous.md', directory: false });
+    const view = renderHook(() => useAppEvents());
+    try {
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('load_unsaved_session', undefined));
+      if (timing === 'during restore') {
+        queue.push(request);
+        notify({ payload: null });
+      }
+      expect(openPaths).not.toHaveBeenCalled();
+      finishRestore();
+      await waitFor(() => expect(openPaths.mock.calls).toEqual([[['/requested.md']]]));
+      expect(useAppStore.getState().docs[0]?.canonicalText).toBe(draft);
+      expect(useAppStore.getState().docs[0]?.revision).toBeGreaterThan(0);
+      expect(invoke).not.toHaveBeenCalledWith('authorize_paths', expect.anything());
+    } finally {
+      finishRestore();
+      view.unmount();
+      useAppStore.setState(initial);
+      if (lastOpen === null) localStorage.removeItem('mivark.lastOpen');
+      else localStorage.setItem('mivark.lastOpen', lastOpen);
+    }
+  },
+);
+
+it('drains cold and live batches in order and ignores duplicate wake-ups', async () => {
+  const initial = useAppStore.getState();
+  const cold = { source: 'drop', items: [{ kind: 'folder', path: '/project' }] } as const;
+  const live = { source: 'launch', items: [{ kind: 'file', path: '/tail.md' }] } as const;
+  const finishColdBatch = () => window.dispatchEvent(new Event('finish-cold-batch'));
+  const openNativeBatches = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) =>
+          window.addEventListener('finish-cold-batch', () => resolve(), { once: true }),
+        ),
+    )
+    .mockResolvedValue(undefined);
+  const queue: (typeof cold | typeof live)[] = [cold];
+  const callbacks: Array<(event: { payload: unknown }) => void> = [];
+  let notify!: (event: { payload: unknown }) => void;
+  const commands = vi.fn((command: string, args?: { event?: string; handler?: number }) => {
+    switch (command) {
+      case 'plugin:event|listen':
+        if (args?.event === 'mivark://open-paths') notify = callbacks[args.handler!]!;
+        return Promise.resolve(args?.handler);
+      case 'take_pending_folder':
+        return Promise.resolve(null);
+      case 'take_pending_open_paths':
+        return Promise.resolve(queue.splice(0));
+      default:
+        return Promise.resolve(1);
+    }
+  });
+  setIpcBackend(null);
+  Reflect.set(window, '__TAURI_INTERNALS__', {
+    invoke: commands,
+    transformCallback: (callback: (event: { payload: unknown }) => void) =>
+      callbacks.push(callback) - 1,
+    metadata: { currentWindow: { label: 'main-1' } },
+  });
+  Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
+  useAppStore.setState({ openNativeBatches });
+  const view = renderHook(() => useAppEvents());
+  try {
+    await waitFor(() => expect(openNativeBatches).toHaveBeenCalledWith([cold]));
+    act(() => {
+      queue.push(live);
+      notify({ payload: ['/unsolicited.md'] });
+      notify({ payload: null });
+    });
+    expect(openNativeBatches).toHaveBeenCalledTimes(1);
+    finishColdBatch();
+    await waitFor(() =>
+      expect(
+        commands.mock.calls.filter(([name]) => name === 'take_pending_open_paths'),
+      ).toHaveLength(3),
+    );
+    expect(openNativeBatches.mock.calls).toEqual([[[cold]], [[live]]]);
+    expect(commands).not.toHaveBeenCalledWith('authorize_paths', expect.anything());
+  } finally {
+    finishColdBatch();
+    view.unmount();
+    useAppStore.setState(initial);
+  }
+});
 
 it('syncs saved projects and opens menu selections independently of recent history', async () => {
   const initial = useAppStore.getState();
