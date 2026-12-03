@@ -26,7 +26,8 @@ import { linkTooltipConfig } from '@milkdown/kit/component/link-tooltip';
 import { embedImage } from './embeddedImage';
 import { listener } from '@milkdown/kit/plugin/listener';
 import { mivarkHeadingIds, mivarkHeadingView } from './headingView';
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
+import type { MarkdownHeading, MarkdownHeadingTarget } from './headings';
+import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state';
 import { $remark } from '@milkdown/kit/utils';
 import { installRichSearch, richSearchPlugin } from './richSearch';
 import type { RichEditGuardResult } from '../../shared/types';
@@ -182,7 +183,7 @@ interface RichMountOptions {
   onImageError?: (message: string) => void;
 }
 
-export interface RichMarkdownAdapterLike extends StashableRichEditor {
+export interface RichMarkdownAdapterLike extends StashableRichEditor, MarkdownHeadingTarget {
   mount(
     el: HTMLElement,
     fullMarkdown: string,
@@ -201,6 +202,7 @@ export interface RichMarkdownAdapterLike extends StashableRichEditor {
   /** Frontmatter kept verbatim outside the Milkdown document. */
   getHeaderRaw(): string;
   focus(): void;
+  setHeadings(headings: readonly MarkdownHeading[]): void;
   attachSearch(pane: HTMLElement, scroller: HTMLElement): (() => void) | undefined;
   /** Detach the DOM but keep the Crepe instance alive (stash, R13). */
   detach(): void;
@@ -582,6 +584,37 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
 
   getHeaderRaw(): string {
     return this.headerRaw;
+  }
+
+  setHeadings(headings: readonly MarkdownHeading[]): void {
+    this.crepe?.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      // The rich fidelity guard keeps the body structure and heading order.
+      // Use that ordering even when inline formatting has been normalized.
+      view.dom.querySelectorAll<HTMLElement>('[data-mivark-heading]').forEach((target, index) => {
+        const heading = headings[index];
+        const id = heading && target.localName === `h${heading.level}` ? heading.id : undefined;
+        if (id === undefined) delete target.dataset.markdownHeadingId;
+        else if (target.dataset.markdownHeadingId !== id) target.dataset.markdownHeadingId = id;
+      });
+    });
+  }
+
+  jumpToHeading(heading: MarkdownHeading, focus: boolean): boolean {
+    return (
+      this.crepe?.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        const target = view.dom.querySelector<HTMLElement>(
+          `[data-markdown-heading-id="${CSS.escape(heading.id)}"]`,
+        );
+        if (!target) return false;
+        const pos = view.posAtDOM(target, 0);
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+        target.scrollIntoView({ block: 'center' });
+        if (focus) view.focus();
+        return true;
+      }) ?? false
+    );
   }
 
   attachSearch(pane: HTMLElement, scroller: HTMLElement): (() => void) | undefined {

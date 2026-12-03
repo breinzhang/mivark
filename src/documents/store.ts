@@ -254,6 +254,7 @@ export interface AppStore {
     paths: string[],
     opts?: {
       preview?: boolean;
+      markdownFragment?: string;
       editNewMarkdown?: boolean;
       restoredTab?: RememberedTab;
       canOpen?: () => boolean;
@@ -273,6 +274,9 @@ export interface AppStore {
   applyEdit(id: string, text: string): void;
   setMode(id: string, mode: MarkdownMode): { ok: boolean; reasons?: string[] };
   setRichEligibility(id: string, allowed: boolean, reasons: GuardReason[]): void;
+  toggleMarkdownOutline(id: string): void;
+  requestMarkdownNavigation(id: string, fragment: string): void;
+  finishMarkdownNavigation(id: string, request: NonNullable<DocRecord['markdownNavigation']>): void;
   setGuardBanner(id: string, message: GuardBannerKey | null): void;
   setJsonMode(id: string, mode: JsonMode): void;
   formatJson(id: string): Promise<void>;
@@ -1207,6 +1211,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (!preview && doc.preview) get().keepPreview(doc.id);
         if (opts?.editNewMarkdown && doc.mode === 'read') get().setMode(doc.id, 'wysiwyg');
         set({ activeId: doc.id });
+        if (opts?.markdownFragment) get().requestMarkdownNavigation(doc.id, opts.markdownFragment);
       };
       for (const path of paths) {
         if (!canOpen()) return;
@@ -1268,6 +1273,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             doc.mode = 'wysiwyg';
           }
           set((s) => ({ docs: [...s.docs, doc], activeId: restored ? s.activeId : id }));
+          if (!restored && opts?.markdownFragment) {
+            get().requestMarkdownNavigation(id, opts.markdownFragment);
+          }
           if (kind === 'image') {
             try {
               await invoke('bind_document_root', { documentId: id, path });
@@ -1720,6 +1728,34 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         const zoom = Math.min(max, Math.max(min, doc.zoom * factor));
         if (zoom === doc.zoom && !doc.fitToWindow) return s;
         return { docs: updateDoc(s.docs, id, { zoom, fitToWindow: false }) };
+      }),
+
+    toggleMarkdownOutline: (id) =>
+      set((s) => {
+        const doc = s.docs.find((entry) => entry.id === id);
+        if (doc?.kind !== 'markdown' || doc.paged) return s;
+        return { docs: updateDoc(s.docs, id, { markdownOutlineOpen: !doc.markdownOutlineOpen }) };
+      }),
+
+    requestMarkdownNavigation: (id, fragment) => {
+      const doc = get().docs.find((entry) => entry.id === id);
+      if (doc?.kind !== 'markdown') return;
+      if (doc.paged) {
+        get().pushToast(t('markdownPagedHeadingUnavailable'));
+        return;
+      }
+      // A freshly edited heading can precede the editor's debounced update.
+      // Resolve against the live buffer so a stale source line cannot win.
+      const flushed = flushEditor(id);
+      if (flushed !== null && flushed !== doc.canonicalText) get().applyEdit(id, flushed);
+      set((s) => ({ docs: updateDoc(s.docs, id, { markdownNavigation: { fragment } }) }));
+    },
+
+    finishMarkdownNavigation: (id, request) =>
+      set((s) => {
+        const doc = s.docs.find((entry) => entry.id === id);
+        if (doc?.markdownNavigation !== request) return s;
+        return { docs: updateDoc(s.docs, id, { markdownNavigation: undefined }) };
       }),
 
     togglePdfNavigation: (id) =>

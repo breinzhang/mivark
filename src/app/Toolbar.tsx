@@ -205,6 +205,7 @@ export function Toolbar(): React.ReactElement | null {
   const restoreJsonFormat = useAppStore((s) => s.restoreJsonFormat);
   const setZoom = useAppStore((s) => s.setZoom);
   const zoomBy = useAppStore((s) => s.zoomBy);
+  const toggleMarkdownOutline = useAppStore((s) => s.toggleMarkdownOutline);
   const togglePdfNavigation = useAppStore((s) => s.togglePdfNavigation);
   const doc = docs.find((d) => d.id === activeId) ?? null;
   if (!doc) return null;
@@ -232,6 +233,17 @@ export function Toolbar(): React.ReactElement | null {
         ))}
         <span className="toolbar-divider" aria-hidden="true" />
         <SearchButton />
+        <button
+          type="button"
+          className={doc.markdownOutlineOpen ? 'icon-button active' : 'icon-button'}
+          aria-label={t('markdownOutline')}
+          aria-expanded={!!doc.markdownOutlineOpen}
+          aria-controls={doc.markdownOutlineOpen ? 'markdown-outline' : undefined}
+          title={t('markdownOutline')}
+          onClick={() => toggleMarkdownOutline(doc.id)}
+        >
+          <ToolbarIcon path="M4 5h3m3 0h10M7 12h3m3 0h7M10 19h3m3 0h4" />
+        </button>
       </div>
     );
   }

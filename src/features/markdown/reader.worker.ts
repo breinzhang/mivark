@@ -1,16 +1,13 @@
-import remarkParse from 'remark-parse';
-import { unified } from 'unified';
-import { readerRemarkPlugins } from './markdownPlugins';
-
-const processor = unified().use(remarkParse).use(readerRemarkPlugins);
+import { prepareMarkdown } from './prepareMarkdown';
 
 self.onmessage = ({ data: text }: MessageEvent<string>) => {
   try {
-    const tree = processor.runSync(processor.parse(text));
-    // Reader uses node content, not source locations. Keep the worker reply
-    // compact and let the receiving WebView decode the tree from one string.
+    // Outline entries already carry the source lines. Strip the remaining
+    // positions to keep the Worker reply compact, as in the Reader path.
     self.postMessage(
-      JSON.stringify(tree, (key, value: unknown) => (key === 'position' ? undefined : value)),
+      JSON.stringify(prepareMarkdown(text), (key, value: unknown) =>
+        key === 'position' ? undefined : value,
+      ),
     );
   } catch {
     self.postMessage(null);

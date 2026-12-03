@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import type { MarkdownHeadingTarget } from './headings';
 import type { EditorState } from '@codemirror/state';
 import {
   createSourceMarkdownAdapter,
@@ -16,8 +17,12 @@ import { registerSearchTarget } from '../search/searchRouting';
  * flush so saves never lose the last keystroke. Undo history, selection and
  * scroll survive mode/tab switches via the editor-state cache (R13).
  */
-export default function SourceEditor(props: { docId: string; text: string }): React.ReactElement {
-  const { docId, text } = props;
+export default function SourceEditor(props: {
+  docId: string;
+  text: string;
+  headingTarget(target: MarkdownHeadingTarget | null): void;
+}): React.ReactElement {
+  const { docId, text, headingTarget } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<SourceMarkdownAdapterLike | null>(null);
   const viewState = useRef<SourceViewState | undefined>(undefined);
@@ -43,6 +48,7 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
     const cached = loadEditorState(docId);
     adapter.mount(host, text, cached ?? undefined, cached?.editorState as EditorState | undefined);
     adapterRef.current = adapter;
+    headingTarget(adapter);
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
 
     // Track what has already been pushed to the store: on unmount only
@@ -74,6 +80,7 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
     });
 
     return () => {
+      headingTarget(null);
       if (timer) clearTimeout(timer);
       const final = adapter.flush();
       if (final !== null && final !== lastPushed && !isStale()) {
@@ -91,7 +98,7 @@ export default function SourceEditor(props: { docId: string; text: string }): Re
       unregisterSearch();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount exactly once per key
-  }, [docId]);
+  }, [docId, headingTarget]);
 
   return <div className="source-editor-wrap" data-search-pane="source" ref={hostRef} />;
 }

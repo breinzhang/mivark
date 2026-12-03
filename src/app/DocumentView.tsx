@@ -1,14 +1,11 @@
-import { describeGuardReasons } from '../features/markdown/guard';
 import { useTranslation } from '../shared/i18n/react';
-import { lazy, Suspense, useRef } from 'react';
+import { lazy, Suspense } from 'react';
+import { MarkdownView } from '../features/markdown/MarkdownView';
 import { useAppStore } from '../documents/store';
 import type { DocRecord } from '../documents/model';
 import { JSON_VISUAL_LIMITS } from '../shared/types';
 
 // Heavyweight editors load lazily per mode (02-ARCHITECTURE.md §9).
-const SourceEditor = lazy(() => import('../features/markdown/SourceEditor'));
-const RichEditor = lazy(() => import('../features/markdown/RichEditor'));
-const Reader = lazy(() => import('../features/markdown/Reader'));
 const RawViewer = lazy(() => import('../features/json/RawViewer'));
 const VisualViewer = lazy(() => import('../features/json/VisualViewer'));
 const PagedJsonViewer = lazy(() =>
@@ -25,7 +22,6 @@ function Loading(): React.ReactElement {
 export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
   const t = useTranslation();
   const { doc } = props;
-  const scrollPositions = useRef(new WeakMap<HTMLElement, number>());
   const setJsonMode = useAppStore((s) => s.setJsonMode);
   const zoomBy = useAppStore((s) => s.zoomBy);
 
@@ -43,66 +39,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
           />
         );
       } else {
-        content = (
-          <div
-            className="markdown-view"
-            data-mode={doc.mode}
-            onScrollCapture={(e) => {
-              if (doc.mode !== 'split') return;
-              const target = e.target;
-              if (
-                !(target instanceof HTMLElement) ||
-                !target.matches('.cm-scroller, .split-reader')
-              )
-                return;
-              const positions = scrollPositions.current;
-              const top = target.scrollTop;
-              if (positions.get(target) === top) return;
-              positions.set(target, top);
-
-              const peer = e.currentTarget.querySelector<HTMLElement>(
-                target.matches('.cm-scroller')
-                  ? '.split-reader'
-                  : '.source-editor-wrap .cm-scroller',
-              );
-              if (!peer) return;
-              const range = target.scrollHeight - target.clientHeight;
-              if (range <= 0) return;
-              const progress = Math.max(0, Math.min(1, top / range));
-              peer.scrollTop = progress * (peer.scrollHeight - peer.clientHeight);
-              // Ignore the resulting event even if it arrives in a later frame.
-              positions.set(peer, peer.scrollTop);
-            }}
-          >
-            {doc.mode === 'split' ? (
-              <>
-                <SourceEditor docId={doc.id} text={doc.canonicalText} />
-                <Reader documentId={doc.id} text={doc.canonicalText} split />
-              </>
-            ) : null}
-            {doc.mode === 'source' ? (
-              <SourceEditor docId={doc.id} text={doc.canonicalText} />
-            ) : null}
-            {doc.mode === 'read' ? <Reader documentId={doc.id} text={doc.canonicalText} /> : null}
-            {doc.mode === 'wysiwyg' ? (
-              doc.richEligibility.allowed ? (
-                <RichEditor docId={doc.id} text={doc.canonicalText} />
-              ) : (
-                <div className="rich-denied" data-testid="rich-denied">
-                  <p>
-                    {t('richGuardBlocked', {
-                      reasons: describeGuardReasons(doc.richEligibility.reasons, t).join(
-                        t('guardReasonSeparator'),
-                      ),
-                    })}
-                  </p>
-                  <p className="muted">{t('richGuardFallback')}</p>
-                  <SourceEditor docId={doc.id} text={doc.canonicalText} />
-                </div>
-              )
-            ) : null}
-          </div>
-        );
+        content = <MarkdownView doc={doc} />;
       }
       break;
     case 'json': {

@@ -12,7 +12,15 @@ import {
 } from '../search/codeMirrorSearch';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
-import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
+import {
+  bracketMatching,
+  foldedRanges,
+  foldGutter,
+  foldKeymap,
+  indentOnInput,
+  unfoldEffect,
+} from '@codemirror/language';
+import type { MarkdownHeading, MarkdownHeadingTarget } from './headings';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
 import { selectableLineNumbers } from '../../shared/cmLineNumbers';
 
@@ -21,7 +29,7 @@ export interface SourceViewState {
   scrollSnapshot?: StateEffect<unknown>;
 }
 
-export interface SourceMarkdownAdapterLike {
+export interface SourceMarkdownAdapterLike extends MarkdownHeadingTarget {
   mount(el: HTMLElement, text: string, viewState?: SourceViewState, reuseState?: EditorState): void;
   onTransaction(cb: (text: string) => void): () => void;
   /** Synchronously pull the final doc text (before save/mode switch). */
@@ -146,6 +154,22 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
     this.view?.dispatch({
       effects: this.lineNumComp.reconfigure(on ? selectableLineNumbers : []),
     });
+  }
+
+  jumpToHeading(heading: MarkdownHeading, focus: boolean): boolean {
+    const view = this.view;
+    if (!view || heading.line > view.state.doc.lines) return false;
+    const pos = view.state.doc.line(heading.line).from;
+    const unfold: StateEffect<unknown>[] = [];
+    foldedRanges(view.state).between(pos, pos, (from, to) => {
+      if (from <= pos && pos < to) unfold.push(unfoldEffect.of({ from, to }));
+    });
+    view.dispatch({
+      selection: { anchor: pos },
+      effects: [...unfold, EditorView.scrollIntoView(pos, { y: 'center' })],
+    });
+    if (focus) view.focus();
+    return true;
   }
 
   isDirtySinceMount(): boolean {

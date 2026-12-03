@@ -1,5 +1,6 @@
 import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useRef, useState } from 'react';
+import type { MarkdownHeading, MarkdownHeadingTarget } from './headings';
 import { createRichMarkdownAdapter, type RichMarkdownAdapterLike } from './richAdapter';
 import { registerFlush } from '../../documents/editorRegistry';
 import { stashRichEditor, takeStashedRichEditor } from './richStash';
@@ -27,9 +28,14 @@ import type { AssetInfo } from '../../shared/types';
  */
 const JSDOM_ENV = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
 
-export default function RichEditor(props: { docId: string; text: string }): React.ReactElement {
+export default function RichEditor(props: {
+  docId: string;
+  text: string;
+  headings?: readonly MarkdownHeading[];
+  headingTarget(target: MarkdownHeadingTarget | null): void;
+}): React.ReactElement {
   const t = useTranslation();
-  const { docId, text } = props;
+  const { docId, text, headings, headingTarget } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<RichMarkdownAdapterLike | null>(null);
@@ -201,6 +207,16 @@ export default function RichEditor(props: { docId: string; text: string }): Reac
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount exactly once per key
   }, [docId]);
+
+  useEffect(() => {
+    if (ready && headings) adapterRef.current?.setHeadings(headings);
+  }, [ready, headings]);
+
+  useEffect(() => {
+    if (!ready || !adapterRef.current) return;
+    headingTarget(adapterRef.current);
+    return () => headingTarget(null);
+  }, [ready, headingTarget]);
 
   return (
     <div

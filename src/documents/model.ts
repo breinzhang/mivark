@@ -47,6 +47,8 @@ export interface DocRecord {
 
   // ---- markdown ----
   mode: MarkdownMode;
+  markdownOutlineOpen?: boolean;
+  markdownNavigation?: { fragment: string };
   richEligibility: { allowed: boolean; reasons: GuardReason[] };
 
   // ---- json ----

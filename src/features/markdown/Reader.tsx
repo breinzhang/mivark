@@ -1,7 +1,6 @@
 import { useTranslation } from '../../shared/i18n/react';
 import {
-  createElement,
-  startTransition,
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -19,7 +18,7 @@ import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
-import { readerRemarkPlugins } from './markdownPlugins';
+import { readerHeadingId, type MarkdownHeadingTarget } from './headings';
 import { installRenderedSearch } from '../search/renderedSearch';
 
 /**
@@ -38,19 +37,7 @@ import { installRenderedSearch } from '../search/renderedSearch';
 const SAFE_URL = /^(https?:|mailto:)/i;
 const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
-function slugHeadingText(text: string): string {
-  return (
-    text
-      .trim()
-      .toLowerCase()
-      // eslint-disable-next-line no-control-regex -- strip control chars from ids
-      .replace(/[\u0000-\u001f]/g, '')
-      .replace(/[^\p{L}\p{N}\s-]/gu, '')
-      .replace(/\s+/g, '-') || 'section'
-  );
-}
-
-/** Extract raw text from a hast node tree (for heading slugs). */
+/** Extract raw code text from a hast node tree. */
 function hastText(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
   const n = node as { type?: string; value?: unknown; children?: unknown[] };
@@ -84,21 +71,22 @@ export function SafeLink(props: {
   const t = useTranslation();
   const { documentId, href, children } = props;
   const external = !!href && SAFE_URL.test(href);
-  const anchor = !!href && href.length > 1 && href.startsWith('#');
+  const anchor = !!href && href.startsWith('#');
   const local = !!href && !external && !anchor && !HAS_SCHEME.test(href);
   const blocked = !external && !anchor && !local;
 
-  const openTarget = (target: string) => {
+  const openTarget = (target: string, fragment: string | undefined) => {
     const store = useAppStore.getState();
     const existing = store.docs.find((d) => d.file?.path === target);
     if (existing) {
       store.activate(existing.id);
+      if (fragment) store.requestMarkdownNavigation(existing.id, fragment);
       return;
     }
     // The click is explicit user intent (same trust level as a recent-file
     // click), so authorize the target before opening (R06/R14).
     void invoke('authorize_paths', { paths: [target] })
-      .then(() => store.openPaths([target], { preview: true }))
+      .then(() => store.openPaths([target], { preview: true, markdownFragment: fragment }))
       .catch(() => undefined);
   };
 
@@ -109,8 +97,8 @@ export function SafeLink(props: {
       return;
     }
     if (anchor && href) {
-      const id = slugHeadingText(decodeURIComponent(href.slice(1)));
-      document.getElementById(`reader-h-${id}`)?.scrollIntoView({ behavior: 'smooth' });
+      if (href.length > 1)
+        useAppStore.getState().requestMarkdownNavigation(documentId, href.slice(1));
       return;
     }
     if (local && href) {
@@ -118,10 +106,12 @@ export function SafeLink(props: {
       const doc = store.docs.find((d) => d.id === documentId);
       const basePath = doc?.file?.path ?? '';
       if (!basePath) return;
+      const hash = href.indexOf('#');
+      const fragment = hash < 0 ? undefined : href.slice(hash + 1);
       if (basePath.startsWith('virtual:')) {
         // In-memory test documents have no directory; open the reference as-is.
         const target = href.split('#')[0] ?? href;
-        if (target) openTarget(target);
+        if (target) openTarget(target, fragment);
         return;
       }
       // Path semantics live on the Rust side (RR08): it strips fragment and
@@ -130,7 +120,7 @@ export function SafeLink(props: {
       // drive letters, which no frontend string surgery can replicate.
       void invoke('resolve_relative_target', { documentPath: basePath, reference: href })
         .then((target) => {
-          if (target) openTarget(target);
+          if (target) openTarget(target, fragment);
         })
         .catch(() => undefined);
     }
@@ -256,78 +246,39 @@ function ScrollableTable({ children }: { children?: ReactNode }): React.ReactEle
   );
 }
 
-// Keep short files synchronous. In Reader, parsing a large document must not
-// keep the mode toolbar from responding while the user switches to editing.
-const OFF_THREAD_MIN_LENGTH = 256 * 1024;
-
-function usePreparedMarkdown(text: string | null): Root | null | undefined {
-  const [prepared, setPrepared] = useState<{ text: string; tree: Root | null }>();
-
-  useEffect(() => {
-    if (text === null) return;
-
-    let worker: Worker | undefined;
-    let active = true;
-    const finish = (tree: Root | null) => {
-      worker?.terminate();
-      if (active) startTransition(() => setPrepared({ text, tree }));
-    };
-    try {
-      worker = new Worker(new URL('./reader.worker.ts', import.meta.url), { type: 'module' });
-      worker.onmessage = ({ data }: MessageEvent<string | null>) => {
-        try {
-          finish(data === null ? null : (JSON.parse(data) as Root));
-        } catch {
-          finish(null);
-        }
-      };
-      worker.onerror = () => finish(null);
-      worker.onmessageerror = () => finish(null);
-      worker.postMessage(text);
-    } catch {
-      queueMicrotask(() => finish(null));
-    }
-    return () => {
-      active = false;
-      worker?.terminate();
-    };
-  }, [text]);
-
-  return prepared?.text === text ? prepared.tree : undefined;
-}
-
-export default function Reader(props: {
+function Reader(props: {
   documentId: string;
-  text: string;
+  tree: Root | null | undefined;
   split?: boolean;
+  headingTarget(target: MarkdownHeadingTarget | null): void;
 }): React.ReactElement {
   const t = useTranslation();
-  const { documentId, text, split } = props;
-  const offThread = !split && text.length >= OFF_THREAD_MIN_LENGTH && typeof Worker !== 'undefined';
-  const prepared = usePreparedMarkdown(offThread ? text : null);
-  const preparing = offThread && prepared === undefined;
-  const remarkPlugins = useMemo<PluggableList>(
-    () => (prepared ? [() => () => prepared] : readerRemarkPlugins),
-    [prepared],
-  );
+  const { documentId, tree, split, headingTarget } = props;
+  const remarkPlugins = useMemo<PluggableList>(() => (tree ? [() => () => tree] : []), [tree]);
   const paneRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
-  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, !preparing, readerRef);
+  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, !!tree, readerRef);
   useEffect(() => {
     const pane = paneRef.current;
     const scroller = scrollerRef.current;
     const reader = readerRef.current;
     if (pane && scroller && reader) return installRenderedSearch(pane, scroller, reader);
   }, []);
+  useEffect(() => {
+    headingTarget({
+      jumpToHeading(heading, focus) {
+        const target = document.getElementById(readerHeadingId(heading.id));
+        if (!target || !readerRef.current?.contains(target)) return false;
+        target.scrollIntoView({ block: 'center' });
+        if (focus) target.focus({ preventScroll: true });
+        return true;
+      },
+    });
+    return () => headingTarget(null);
+  }, [headingTarget]);
+
   const components = useMemo<Components>(() => {
-    const heading = (level: number) => {
-      const H = (p: { node?: unknown; children?: ReactNode }) => {
-        const id = `reader-h-${slugHeadingText(hastText(p.node))}`;
-        return createElement(`h${level}`, { id }, p.children);
-      };
-      return H;
-    };
     // Fenced mermaid blocks render as diagrams (ADR-0004); all other fenced
     // code keeps the default <pre><code> rendering. NOTE: hast stores
     // className as a string ARRAY.
@@ -376,12 +327,6 @@ export default function Reader(props: {
         );
       },
       pre,
-      h1: heading(1),
-      h2: heading(2),
-      h3: heading(3),
-      h4: heading(4),
-      h5: heading(5),
-      h6: heading(6),
     };
   }, [documentId]);
   return (
@@ -393,8 +338,10 @@ export default function Reader(props: {
         aria-label={t('markdownReadingArea')}
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
-          {preparing ? (
+          {tree === undefined ? (
             <p role="status">{t('loading')}</p>
+          ) : tree === null ? (
+            <p role="status">{t('markdownPreparationFailed')}</p>
           ) : (
             <ReactMarkdown
               remarkPlugins={remarkPlugins}
@@ -404,12 +351,12 @@ export default function Reader(props: {
                   ? value
                   : defaultUrlTransform(value)
               }
-            >
-              {prepared ? '' : text}
-            </ReactMarkdown>
+            />
           )}
         </div>
       </div>
     </div>
   );
 }
+
+export default memo(Reader);

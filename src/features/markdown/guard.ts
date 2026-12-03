@@ -4,6 +4,9 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import type { Root, RootContent, Table } from 'mdast';
 import type { GuardReason, RichEditGuardResult } from '../../shared/types';
+import { splitFrontmatter } from './headings';
+
+export { splitFrontmatter } from './headings';
 
 /**
  * Rich-edit fidelity guard (02-ARCHITECTURE.md §4.2, 04-INTERFACES §3.1).
@@ -41,22 +44,6 @@ export function exceedsRichStructureBudget(body: string): boolean {
     }
   }
   return lines + Number(hasContent) > MAX_RICH_NONEMPTY_LINES;
-}
-
-export interface FrontmatterSplit {
-  headerRaw: string;
-  body: string;
-}
-
-/**
- * Split a leading `---` YAML frontmatter block. Only matches at byte 0 with a
- * closing `---` fence; anything ambiguous stays in the body untouched.
- */
-export function splitFrontmatter(full: string): FrontmatterSplit {
-  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(full);
-  if (!m || m.index !== 0) return { headerRaw: '', body: full };
-  const headerRaw = m[1] !== undefined ? full.slice(0, m[0].length) : '';
-  return { headerRaw, body: full.slice(headerRaw.length) };
 }
 
 // ---------- structural AST comparison ----------

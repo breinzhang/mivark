@@ -133,6 +133,18 @@ test('large Markdown Reader preserves rendering and asset rules after Worker par
   expect(remoteRequests).toEqual([]);
   await page.getByTestId('mode-source').click();
   await expect(page.locator('.cm-content')).toContainText('# From the Worker');
+  await page.getByRole('button', { name: 'Markdown 大纲' }).click();
+  const final = page
+    .getByRole('navigation', { name: 'Markdown 大纲' })
+    .getByRole('button', { name: 'Final section' });
+  await final.click();
+  await expect(page.locator('.cm-activeLine')).toHaveText('## Final section');
+  await page.getByTestId('mode-split').click();
+  await expect(reader.getByRole('heading', { name: 'From the Worker' })).toBeVisible();
+  await final.click();
+  await expect(page.locator('.cm-activeLine')).toHaveText('## Final section');
+  await expect(reader.getByRole('heading', { name: 'Final section' })).toBeFocused();
+  expect(workerReplies).toEqual([true]);
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
 });
 

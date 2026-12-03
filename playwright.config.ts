@@ -27,6 +27,7 @@ export default defineConfig({
       name: 'webkit',
       testMatch: [
         '**/explorer.spec.ts',
+        '**/markdown-outline.spec.ts',
         '**/milkdown-roundtrip.spec.ts',
         '**/pdf.spec.ts',
         '**/smoke.spec.ts',
