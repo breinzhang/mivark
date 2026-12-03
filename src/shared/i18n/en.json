@@ -36,6 +36,8 @@
   "copyAbsolutePath": "Copy Absolute Path",
   "delete": "Delete",
   "fileExplorer": "File Explorer",
+  "explorerRefresh": "Refresh",
+  "explorerRefreshLabel": "Refresh File Tree",
   "sidebarWidth": "Sidebar width",
   "untitled": "Untitled",
   "about": "About Mivark",

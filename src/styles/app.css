@@ -570,6 +570,17 @@
     background: var(--accent);
   }
 
+  .explorer-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 3px 6px 0;
+  }
+
+  .explorer-actions .icon-button {
+    gap: 4px;
+    font-size: 0.75rem;
+  }
+
   .explorer-body {
     flex: 1;
     overflow: auto;

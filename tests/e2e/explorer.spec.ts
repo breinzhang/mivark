@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import type { IpcBackend } from '../../src/shared/ipc';
+import type { DirListing } from '../../src/shared/types';
+import type { MockFile } from './helpers/mock-ipc';
 import { installMockIpc, readMockFile } from './helpers/mock-ipc';
 
 /**
@@ -141,6 +144,209 @@ test.describe('workspace explorer', () => {
     await expect(page.locator('.explorer-row', { hasText: 'todo.md' })).toBeVisible({
       timeout: 5000,
     });
+  });
+
+  test('manual and window-focus refreshes preserve expanded folders and a dirty editor', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __MIVARK_MOCK_IPC__: IpcBackend;
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+        __listingPaths: string[];
+      };
+      state.__MIVARK_MOCK_FILES__['/proj/notes/deep/keep.md'] = {
+        kind: 'markdown',
+        text: '# Keep',
+      };
+      state.__MIVARK_MOCK_FILES__['/proj/closed/hidden.md'] = {
+        kind: 'markdown',
+        text: '# Hidden',
+      };
+      state.__listingPaths = [];
+      const list = state.__MIVARK_MOCK_IPC__.list_directory;
+      state.__MIVARK_MOCK_IPC__.list_directory = (args) => {
+        state.__listingPaths.push(args.path);
+        return list(args);
+      };
+    });
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    await row('notes').click();
+    await row('deep').click();
+    await expect(row('keep.md')).toBeVisible();
+
+    await row('readme.md').dblclick();
+    await page.getByTestId('mode-source').click();
+    const editor = page.locator('.cm-content');
+    await editor.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' unsaved');
+    const tab = page.getByTestId('tab');
+    await expect(tab).toHaveAttribute('data-dirty', 'true');
+    const draft = await editor.innerText();
+
+    await row('todo.md').focus();
+    await page.evaluate(() => {
+      const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+      };
+      files['/proj/notes/renamed.md'] = files['/proj/notes/todo.md']!;
+      delete files['/proj/notes/todo.md'];
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    await expect(row('renamed.md')).toBeVisible();
+    await expect(row('todo.md')).toHaveCount(0);
+    await expect(row('notes')).toHaveAttribute('aria-selected', 'true');
+    await expect(row('notes')).toBeFocused();
+
+    await page.evaluate(() => {
+      const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+      };
+      files['/proj/new.md'] = { kind: 'markdown', text: '# New' };
+    });
+    await page.getByRole('button', { name: '刷新文件树' }).press('Enter');
+    await expect(row('new.md')).toBeVisible();
+    await expect(row('notes')).toHaveAttribute('aria-selected', 'true');
+
+    await row('readme.md').focus();
+    await editor.focus();
+    await page.clock.install();
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+        __listingPaths: string[];
+      };
+      state.__listingPaths.length = 0;
+      delete state.__MIVARK_MOCK_FILES__['/proj/readme.md'];
+      for (let event = 0; event < 3; event++) window.dispatchEvent(new FocusEvent('focus'));
+    });
+    await page.clock.runFor(150);
+    await expect(row('readme.md')).toHaveCount(0);
+    await expect(row('proj')).toHaveAttribute('aria-selected', 'true');
+    await expect(row('closed')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row('notes')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('deep')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('keep.md')).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __listingPaths: string[] }).__listingPaths.sort(),
+      ),
+    ).toEqual(['/proj', '/proj/notes', '/proj/notes/deep']);
+    await expect(tab).toHaveAttribute('data-dirty', 'true');
+    await expect(editor).toBeFocused();
+    expect(await editor.innerText()).toBe(draft);
+  });
+
+  test('refresh localizes permission failures and retry restores expanded descendants', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __MIVARK_MOCK_IPC__: IpcBackend;
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+        __notesDenied: boolean;
+      };
+      state.__MIVARK_MOCK_FILES__['/proj/notes/deep/keep.md'] = {
+        kind: 'markdown',
+        text: '# Keep',
+      };
+      const list = state.__MIVARK_MOCK_IPC__.list_directory;
+      state.__MIVARK_MOCK_IPC__.list_directory = (args) =>
+        args.path === '/proj/notes' && state.__notesDenied
+          ? Promise.reject({ code: 'PERMISSION_DENIED', message: '', recoverable: true })
+          : list(args);
+    });
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    await row('notes').click();
+    await row('deep').click();
+    await row('keep.md').focus();
+    await page.evaluate(() => {
+      (window as unknown as { __notesDenied: boolean }).__notesDenied = true;
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    const group = page.getByRole('group', { name: 'notes' });
+    await expect(group.getByRole('alert')).toContainText('没有权限访问该文件或目录');
+    await expect(row('keep.md')).toHaveCount(0);
+    await expect(row('notes')).toHaveAttribute('aria-selected', 'true');
+    await expect(row('readme.md')).toBeVisible();
+
+    const setLocale = (locale: string) =>
+      page.evaluate((language) => {
+        localStorage.setItem('mivark.locale', language);
+        window.dispatchEvent(new StorageEvent('storage', { key: 'mivark.locale' }));
+      }, locale);
+    await setLocale('en');
+    await expect(page.getByRole('button', { name: 'Refresh File Tree' })).toHaveText('Refresh');
+    await expect(group.getByRole('alert')).toContainText('Could not read the folder');
+    await expect(group.getByRole('alert')).toContainText('You do not have permission');
+    await expect(group.getByRole('button', { name: 'Retry' })).toBeVisible();
+
+    await setLocale('ja');
+    await expect(page.getByRole('button', { name: 'ファイルツリーを更新' })).toHaveText('更新');
+    await expect(group.getByRole('alert')).toContainText('アクセスする権限がありません');
+    await page.evaluate(() => {
+      (window as unknown as { __notesDenied: boolean }).__notesDenied = false;
+    });
+    await group.getByRole('button', { name: '再試行' }).click();
+    await expect(group.getByRole('alert')).toHaveCount(0);
+    await expect(row('deep')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('keep.md')).toBeVisible();
+  });
+
+  test('a delayed refresh from the old project cannot change the new project tree', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    await expect(row('readme.md')).toBeVisible();
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __MIVARK_MOCK_IPC__: IpcBackend;
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+        __finishOldRefresh?: () => void;
+        __oldRefresh?: Promise<DirListing>;
+      };
+      state.__MIVARK_MOCK_FILES__['/other/fresh.md'] = { kind: 'markdown', text: '# Fresh' };
+      state.__MIVARK_MOCK_FILES__['/proj/stale.md'] = { kind: 'markdown', text: '# Stale' };
+      const backend = state.__MIVARK_MOCK_IPC__;
+      backend.pick_folder = () => Promise.resolve('/other');
+      const list = backend.list_directory;
+      backend.list_directory = (args) => {
+        const result = list(args);
+        if (args.path !== '/proj') return result;
+        const delayed = new Promise<DirListing>((resolve) => {
+          state.__finishOldRefresh = () => resolve(result);
+        });
+        state.__oldRefresh = delayed;
+        return delayed;
+      };
+    });
+    await page.getByRole('button', { name: '刷新文件树' }).click();
+    await page.waitForFunction(() => '__finishOldRefresh' in window);
+    await page.evaluate(() =>
+      (
+        window as unknown as { __mivark: { runMenuAction(action: string): Promise<void> } }
+      ).__mivark.runMenuAction('open-folder'),
+    );
+    await expect(row('fresh.md')).toBeVisible();
+    await row('fresh.md').focus();
+    await page.evaluate(async () => {
+      const state = window as unknown as {
+        __finishOldRefresh: () => void;
+        __oldRefresh: Promise<DirListing>;
+      };
+      state.__finishOldRefresh();
+      await state.__oldRefresh;
+    });
+    await expect(row('fresh.md')).toBeFocused();
+    await expect(row('fresh.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(row('stale.md')).toHaveCount(0);
   });
 
   test('reopening a project restores open tabs, their order, and the active file', async ({

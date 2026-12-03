@@ -3,14 +3,18 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   type CSSProperties,
 } from 'react';
-import { invoke, type WorkspaceAction } from '../shared/ipc';
-import { isFileError, type DirEntry, type DirListing } from '../shared/types';
+import { TauriEvent } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
+import { isFileError, type DirEntry, type DirListing, type FileError } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { useAppStore } from '../documents/store';
 
@@ -106,6 +110,7 @@ interface TreeState {
   pending: boolean;
   expand(path: string, open: boolean): void;
   select(path: string): void;
+  removeRows(parent: string, paths: ReadonlySet<string>, prune: boolean): void;
   edit(path: string | null): void;
   rename(entry: DirEntry, name: string): Promise<void>;
   showMenu(target: MenuTarget): void;
@@ -114,6 +119,10 @@ interface TreeState {
 const Tree = createContext<TreeState | null>(null);
 const useTree = () => useContext(Tree)!;
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+
+const isVisibleEntry = (entry: DirEntry) => entry.isDir || entry.fileKind !== null;
+const isAtOrBelow = (path: string, parent: string) =>
+  path === parent || path.startsWith(parent + (parent.startsWith('/') ? '/' : '\\'));
 
 function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
   const t = useTranslation();
@@ -270,32 +279,45 @@ function TreeRow({
 
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
   const t = useTranslation();
-  const { version, editing, newFolder } = useTree();
+  const { version, editing, newFolder, removeRows } = useTree();
   const [listing, setListing] = useState<DirListing | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<FileError | string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const updateListing = useEffectEvent(
+    (next: DirListing | null, failure: FileError | string | null) => {
+      if (listing) {
+        const remaining = new Set(next?.entries.filter(isVisibleEntry).map((entry) => entry.path));
+        const removed = new Set(
+          listing.entries
+            .filter((entry) => isVisibleEntry(entry) && !remaining.has(entry.path))
+            .map((entry) => entry.path),
+        );
+        if (removed.size) removeRows(path, removed, next !== null);
+      }
+      setListing(next);
+      setError(failure);
+    },
+  );
+
   useEffect(() => {
     let cancelled = false;
     void invoke('list_directory', { path })
       .then((result) => {
-        if (!cancelled) {
-          setListing(result);
-          setError(null);
-        }
+        if (!cancelled) updateListing(result, null);
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setError(reason);
+        if (!cancelled) updateListing(null, isFileError(reason) ? reason : String(reason));
       });
     return () => {
       cancelled = true;
     };
   }, [path, attempt, version]);
 
-  if (error) {
+  if (error !== null) {
     return (
       <div className="explorer-message explorer-error" role="alert">
         <strong>{t('folderReadError')}</strong>
-        <span>{isFileError(error) ? describeFileError(error) : String(error)}</span>
+        <span>{typeof error === 'string' ? error : describeFileError(error)}</span>
         <button
           type="button"
           onClick={() => {
@@ -325,11 +347,9 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
       : [];
   return (
     <>
-      {[...draft, ...listing.entries]
-        .filter((entry) => entry.isDir || entry.fileKind)
-        .map((entry) => (
-          <TreeRow key={entry.path} entry={entry} parent={path} depth={depth} />
-        ))}
+      {[...draft, ...listing.entries].filter(isVisibleEntry).map((entry) => (
+        <TreeRow key={entry.path} entry={entry} parent={path} depth={depth} />
+      ))}
       {listing.truncated ? (
         <div className="explorer-message muted">{t('explorerLimit')}</div>
       ) : null}
@@ -350,10 +370,38 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const [selected, setSelected] = useState<string | null>(root);
   const [editing, setEditing] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
+  const [version, refresh] = useReducer((revision: number) => revision + 1, 0);
   const [target, setTarget] = useState<MenuTarget | null>(null);
   const [clipboard, setClipboard] = useState<{ path: string; cut: boolean } | null>(null);
   const [pending, setPending] = useState(false);
+  const focusRefresh = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const schedule = () => {
+      if (disposed) return;
+      window.clearTimeout(focusRefresh.current);
+      focusRefresh.current = window.setTimeout(refresh, 100);
+    };
+    window.addEventListener('focus', schedule);
+    if (isTauriRuntime()) {
+      void getCurrentWindow()
+        .listen(TauriEvent.WINDOW_FOCUS, schedule)
+        .then((off) => {
+          if (disposed) off();
+          else unlisten = off;
+        })
+        .catch(console.error);
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener('focus', schedule);
+      window.clearTimeout(focusRefresh.current);
+    };
+  }, [refresh]);
+
   const drag = useRef<{ x: number; width: number } | null>(null);
   const aside = useRef<HTMLElement>(null);
   const name = fileName(root);
@@ -385,7 +433,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     setPending(true);
     try {
       const path = await workspaceAction(root, action);
-      setVersion((revision) => revision + 1);
+      refresh();
       await onSuccess?.(path);
     } catch (error) {
       showError(error);
@@ -398,12 +446,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       (previous) =>
         new Set(
           [...previous].flatMap((path) => {
-            if (
-              path !== source &&
-              !path.startsWith(source + '/') &&
-              !path.startsWith(source + '\\')
-            )
-              return [path];
+            if (!isAtOrBelow(path, source)) return [path];
             return destination ? [destination + path.slice(source.length)] : [];
           }),
         ),
@@ -416,6 +459,17 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         : previous,
     );
   };
+  const removeRows = (parent: string, paths: ReadonlySet<string>, prune: boolean) => {
+    const branches = [...paths];
+    const isRemoved = (path: string) => branches.some((branch) => isAtOrBelow(path, branch));
+    setSelected((path) => (path && isRemoved(path) ? parent : path));
+    setEditing((path) => (path && isRemoved(path) ? null : path));
+    setTarget((menu) => (menu && isRemoved(menu.entry.path) ? null : menu));
+    if (prune) {
+      setExpanded((previous) => new Set([...previous].filter((path) => !isRemoved(path))));
+    }
+  };
+
   const rename = async (entry: DirEntry, name: string) => {
     if (name === entry.name) {
       setEditing(null);
@@ -524,6 +578,33 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       hidden={!visible}
       style={{ width }}
     >
+      <div className="explorer-actions">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={t('explorerRefreshLabel')}
+          onClick={() => {
+            window.clearTimeout(focusRefresh.current);
+            refresh();
+          }}
+          disabled={!expanded.has(root)}
+        >
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M13.5 6.5A5.6 5.6 0 1 0 13 11m.5-8v3.5H10" />
+          </svg>
+          {t('explorerRefresh')}
+        </button>
+      </div>
       <div
         className="explorer-body"
         role="tree"
@@ -549,6 +630,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
             pending,
             expand,
             select: setSelected,
+            removeRows,
             edit: setEditing,
             rename,
             showMenu: setTarget,

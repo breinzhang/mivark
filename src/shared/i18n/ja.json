@@ -36,6 +36,8 @@
   "copyAbsolutePath": "絶対パスをコピー",
   "delete": "削除",
   "fileExplorer": "ファイルエクスプローラー",
+  "explorerRefresh": "更新",
+  "explorerRefreshLabel": "ファイルツリーを更新",
   "sidebarWidth": "サイドバーの幅",
   "untitled": "名称未設定",
   "about": "Mivark について",

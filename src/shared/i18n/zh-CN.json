@@ -36,6 +36,8 @@
   "copyAbsolutePath": "拷贝绝对路径",
   "delete": "删除",
   "fileExplorer": "文件浏览器",
+  "explorerRefresh": "刷新",
+  "explorerRefreshLabel": "刷新文件树",
   "sidebarWidth": "侧边栏宽度",
   "untitled": "未命名",
   "about": "关于 Mivark",
