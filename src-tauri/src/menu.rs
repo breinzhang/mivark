@@ -181,6 +181,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<M
     let new_doc = MenuItemBuilder::with_id("mivark-new", t("newFile"))
         .accelerator("CmdOrCtrl+N")
         .build(app)?;
+    let new_json = MenuItemBuilder::with_id("mivark-new-json", t("newJson")).build(app)?;
     let new_window = MenuItemBuilder::with_id("mivark-new-window", t("newWindow"))
         .accelerator("Shift+CmdOrCtrl+N")
         .build(app)?;
@@ -222,6 +223,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<M
         .item(&recent_folders)
         .item(&projects)
         .item(&new_doc)
+        .item(&new_json)
         .item(&new_window)
         .separator()
         .item(&save)
@@ -269,6 +271,7 @@ pub fn setup_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "mivark-open" => Some("open"),
             "mivark-open-folder" => Some("open-folder"),
             "mivark-new" => Some("new"),
+            "mivark-new-json" => Some("new-json"),
             "mivark-new-window" => Some("new-window"),
             "mivark-save" => Some("save"),
             "mivark-save-as" => Some("save-as"),

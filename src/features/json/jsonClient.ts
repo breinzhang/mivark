@@ -1,7 +1,7 @@
 import { getLocale, t } from '../../shared/i18n/locale';
 // Per-document JSON worker client: promise correlation by requestId,
 // structured round-trip with the protocol in 04-INTERFACES §4.
-import type { JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
+import type { JsonDiagnostic, JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
 
 type Pending = {
   resolve: (r: JsonWorkerResponse) => void;
@@ -11,6 +11,7 @@ type Pending = {
 
 export interface JsonClient {
   parse(text: string, timeoutMs?: number): Promise<Extract<JsonWorkerResponse, { type: 'parsed' }>>;
+  validate(text: string): Promise<JsonDiagnostic | null>;
   children(
     branch: string,
     offset: number,
@@ -63,6 +64,13 @@ export function createJsonClient(): JsonClient {
       send({ type: 'parse', requestId: nextRequestId++, text }, timeoutMs) as Promise<
         Extract<JsonWorkerResponse, { type: 'parsed' }>
       >,
+    validate: async (text) => {
+      const response = await send(
+        { type: 'validate', requestId: nextRequestId++, text },
+        DEFAULT_TIMEOUT,
+      );
+      return response.type === 'validated' ? response.diagnostic : null;
+    },
     children: (branch, offset, limit, timeoutMs = DEFAULT_TIMEOUT) =>
       send(
         { type: 'children', requestId: nextRequestId++, branch, offset, limit },

@@ -23,7 +23,7 @@ import type {
 import type { Locale } from './i18n/messages';
 
 export type WorkspaceAction =
-  | { kind: 'create'; parent: string; directory: boolean }
+  | { kind: 'create'; parent: string; entry: TextFileKind | 'directory' }
   | { kind: 'rename'; path: string; name: string }
   | { kind: 'transfer'; path: string; parent: string; cut: boolean }
   | { kind: 'trash'; path: string };

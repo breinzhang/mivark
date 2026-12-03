@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { installMockIpc } from './helpers/mock-ipc';
+import { installMockIpc, readMockFile } from './helpers/mock-ipc';
 
 /**
  * Workspace explorer E2E (user report 2026-11-03): VSCode-style directory
@@ -38,6 +38,28 @@ test.describe('workspace explorer', () => {
     await editor.locator('p').click();
     await page.keyboard.type('New Markdown');
     await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
+  });
+
+  test('the project creates a JSON file in the selected folder and allows renaming', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    await page.getByRole('treeitem', { name: 'notes', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '新建 JSON', exact: true }).click();
+    const name = page.getByRole('textbox', { name: '项目名称' });
+    await expect(name).toBeFocused();
+    await name.fill('配置.json');
+    await name.press('Enter');
+    await expect(page.getByRole('tab', { name: '配置.json' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.getByRole('textbox', { name: 'JSON 原文' })).toContainText('{}');
+    expect(await readMockFile(page, '/proj/notes/配置.json')).toEqual({
+      kind: 'json',
+      text: '{}\n',
+    });
   });
 
   test('the root context menu saves the current folder to Projects', async ({ page }) => {

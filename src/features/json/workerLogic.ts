@@ -4,6 +4,8 @@ import { createTranslator, defaultLocale, type Translator } from '../../shared/i
 import { parser } from '@lezer/json';
 import {
   JSON_VISUAL_LIMITS,
+  type JsonDiagnostic,
+  type JsonErrorLocation,
   type JsonEntry,
   type JsonPage,
   type JsonValueType,
@@ -11,28 +13,29 @@ import {
 
 interface ParsedErr {
   ok: false;
-  error: string;
-  offset?: number;
+  diagnostic: JsonDiagnostic;
 }
 
-/** Extract a JSON error offset from a V8-style parse error message. */
-export function parseErrorOffset(error: unknown, text: string): number | undefined {
-  const msg = error instanceof Error ? error.message : String(error);
-  const m = /position (\d+)/.exec(msg);
-  if (m?.[1]) {
-    const pos = Number(m[1]);
-    if (Number.isFinite(pos) && pos >= 0 && pos <= text.length) return pos;
-  }
-  const lineCol = /line (\d+) column (\d+)/.exec(msg);
-  if (lineCol?.[1] && lineCol[2]) {
-    const lines = text.split('\n');
-    let offset = 0;
-    const line = Number(lineCol[1]) - 1;
-    for (let i = 0; i < line && i < lines.length; i++) {
-      offset += (lines[i]?.length ?? 0) + 1;
+/** Use the grammar's first error range, which is independent of the JS engine's message. */
+function firstErrorLocation(text: string): JsonErrorLocation | undefined {
+  const cursor = parser.parse(text).cursor();
+  do {
+    if (!cursor.type.isError) continue;
+    const { from, to } = cursor;
+    let line = 1;
+    let lineStart = 0;
+    for (const match of text.matchAll(/\r\n?|\n/g)) {
+      const lineBreakEnd = match.index + match[0].length;
+      if (lineBreakEnd > from) break;
+      line++;
+      lineStart = lineBreakEnd;
     }
-    return offset + (Number(lineCol[2]) - 1);
-  }
+    let column = 1;
+    for (let pos = lineStart; pos < from; column++) {
+      pos += (text.codePointAt(pos) ?? 0) > 0xffff ? 2 : 1;
+    }
+    return { from, to, line, column };
+  } while (cursor.next());
   return undefined;
 }
 
@@ -43,8 +46,10 @@ export function tryParseJson(text: string): { ok: true; value: unknown } | Parse
   } catch (e) {
     return {
       ok: false,
-      error: e instanceof Error ? e.message : String(e),
-      offset: parseErrorOffset(e, text),
+      diagnostic: {
+        error: e instanceof Error ? e.message : String(e),
+        location: firstErrorLocation(text),
+      },
     };
   }
 }
@@ -61,7 +66,7 @@ export function parseJsonDocument(
   const result = tryParseJson(text);
   if (!result.ok) return result;
   const root = parser.parse(text).topNode.firstChild;
-  if (!root) return { ok: false, error: t('emptyJson') };
+  if (!root) return { ok: false, diagnostic: { error: t('emptyJson') } };
   return { ok: true, document: { text, root } };
 }
 
@@ -247,7 +252,7 @@ export function formatJson(text: string, t: Translator = defaultTranslation): st
     throw new Error(t('jsonFormatTooLarge'));
   }
   const result = tryParseJson(text);
-  if (!result.ok) throw new Error(t('jsonParseFailed', { error: result.error }));
+  if (!result.ok) throw new Error(t('jsonParseFailed', { error: result.diagnostic.error }));
   let formatted = '';
   let depth = 0;
   let previous = '';

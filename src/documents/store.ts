@@ -37,6 +37,7 @@ import {
   isAutoSaveCandidate,
   isDirty,
   isTextDocument,
+  newUntitledDocument,
   newUntitledMarkdown,
   PDF_MIN_ZOOM,
   PDF_MAX_ZOOM,
@@ -269,6 +270,7 @@ export interface AppStore {
   /** Test/E2E-only: open an in-memory markdown document. */
   openTextDoc(name: string, text: string): string;
   openNewMarkdown(): void;
+  openNewDocument(kind: TextFileKind): void;
   activate(id: string | null): void;
   closeWelcome(): void;
   applyEdit(id: string, text: string): void;
@@ -308,6 +310,7 @@ export interface AppStore {
       | 'about'
       | 'open'
       | 'new'
+      | 'new-json'
       | 'save'
       | 'save-as'
       | 'close-tab'
@@ -1317,9 +1320,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }
     },
 
-    openNewMarkdown: () => {
+    openNewMarkdown: () => get().openNewDocument('markdown'),
+
+    openNewDocument: (kind) => {
       const id = nextId();
-      const doc = newUntitledMarkdown(id);
+      const doc = newUntitledDocument(id, kind);
       set((s) => ({ docs: [...s.docs, doc], activeId: id }));
     },
 
@@ -2146,6 +2151,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           break;
         case 'new':
           store.openNewMarkdown();
+          break;
+        case 'new-json':
+          store.openNewDocument('json');
           break;
         case 'new-window':
           // Handled natively by the Rust menu handler; nothing to do here.

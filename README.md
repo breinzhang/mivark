@@ -35,6 +35,8 @@
   - File watches follow open tabs across renames and Save As. Open tabs share their parent directory watches across windows. The last tab using a directory releases its watch.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
+  - Choose **New JSON** from the File menu, start page, or a folder’s context menu in the explorer.
+  - For JSON up to 8 MiB, **Raw** marks the first syntax error and **Form** can jump to the same location in **Raw**. You can still edit and explicitly save incomplete JSON.
   - Form mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.

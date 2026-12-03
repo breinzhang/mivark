@@ -1,9 +1,9 @@
 import { useTranslation } from '../shared/i18n/react';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useCallback, useRef } from 'react';
 import { MarkdownView } from '../features/markdown/MarkdownView';
 import { useAppStore } from '../documents/store';
 import type { DocRecord } from '../documents/model';
-import { JSON_VISUAL_LIMITS } from '../shared/types';
+import { JSON_VISUAL_LIMITS, type JsonErrorLocation } from '../shared/types';
 
 // Heavyweight editors load lazily per mode (02-ARCHITECTURE.md §9).
 const RawViewer = lazy(() => import('../features/json/RawViewer'));
@@ -24,6 +24,12 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
   const { doc } = props;
   const setJsonMode = useAppStore((s) => s.setJsonMode);
   const zoomBy = useAppStore((s) => s.zoomBy);
+  const rawJump = useRef<{ text: string; location: JsonErrorLocation } | null>(null);
+  const takeRawJump = useCallback((text: string) => {
+    const request = rawJump.current;
+    rawJump.current = null;
+    return request?.text === text ? request.location : undefined;
+  }, []);
 
   let content: React.ReactElement;
   switch (doc.kind) {
@@ -66,7 +72,10 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
         content = (
           <VisualViewer
             rawText={text}
-            onEdit={() => setJsonMode(doc.id, 'raw')}
+            onEdit={(location) => {
+              if (location) rawJump.current = { text, location };
+              setJsonMode(doc.id, 'raw');
+            }}
             onChange={(next, previous) => {
               const state = useAppStore.getState();
               const current = state.docs.find((entry) => entry.id === doc.id);
@@ -79,7 +88,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
           />
         );
       } else {
-        content = <RawViewer docId={doc.id} />;
+        content = <RawViewer docId={doc.id} takeJump={takeRawJump} />;
       }
       break;
     }

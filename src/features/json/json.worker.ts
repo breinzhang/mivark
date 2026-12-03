@@ -1,8 +1,12 @@
-import { createTranslator, defaultLocale, type Locale } from '../../shared/i18n/messages';
 /// <reference lib="webworker" />
 // Keep the parsed document off the main thread and send one page at a time.
-import type { JsonWorkerRequest, JsonWorkerResponse } from '../../shared/types';
-import { formatJson, getChildren, parseJsonDocument } from './workerLogic';
+import { createTranslator, defaultLocale, type Locale } from '../../shared/i18n/messages';
+import {
+  JSON_VISUAL_LIMITS,
+  type JsonWorkerRequest,
+  type JsonWorkerResponse,
+} from '../../shared/types';
+import { formatJson, getChildren, parseJsonDocument, tryParseJson } from './workerLogic';
 
 let current: Extract<ReturnType<typeof parseJsonDocument>, { ok: true }>['document'] | undefined;
 
@@ -26,10 +30,23 @@ self.onmessage = (event: MessageEvent<JsonWorkerRequest & { locale?: Locale }>) 
             type: 'parsed',
             requestId: req.requestId,
             ok: false,
-            error: result.error,
-            ...(result.offset !== undefined ? { offset: result.offset } : {}),
+            diagnostic: result.diagnostic,
           });
         }
+        break;
+      }
+      case 'validate': {
+        const { parseMaxBytes } = JSON_VISUAL_LIMITS;
+        const overLimit =
+          req.text.length > parseMaxBytes ||
+          (req.text.length * 3 > parseMaxBytes &&
+            new TextEncoder().encode(req.text).length > parseMaxBytes);
+        const result = overLimit ? null : tryParseJson(req.text);
+        respond({
+          type: 'validated',
+          requestId: req.requestId,
+          diagnostic: result?.ok === false ? result.diagnostic : null,
+        });
         break;
       }
       case 'children': {

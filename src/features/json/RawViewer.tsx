@@ -3,7 +3,7 @@ import { t as currentTranslation } from '../../shared/i18n/locale';
 import { isFileError } from '../../shared/types';
 import { describeFileError } from '../../shared/errors';
 import { useTranslation } from '../../shared/i18n/react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { EditorState, StateEffect, type Extension } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { EditorView, drawSelection, keymap } from '@codemirror/view';
@@ -26,7 +26,13 @@ import {
   saveEditorState,
 } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
-import type { PageResult } from '../../shared/types';
+import type { JsonDiagnostic, JsonErrorLocation, PageResult } from '../../shared/types';
+import {
+  installRawDiagnostics,
+  jumpToCurrentJsonError,
+  jumpToJsonError,
+  rawDiagnosticsExtension,
+} from './rawDiagnostics';
 
 const PAGE_BYTES = 2 * 1024 * 1024;
 /** Cap for a paged raw preview — beyond this the user opens externally. */
@@ -53,8 +59,19 @@ const textExtensions: Extension = [
 ];
 
 /** Edit raw text directly, including incomplete or invalid JSON. */
-export default function RawViewer({ docId }: { docId: string }): React.ReactElement {
+export default function RawViewer({
+  docId,
+  takeJump,
+}: {
+  docId: string;
+  takeJump: (text: string) => JsonErrorLocation | undefined;
+}): React.ReactElement {
+  const t = useTranslation();
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const jumpRef = useRef<(() => void) | null>(null);
+  const openingJump = useRef<JsonErrorLocation | undefined>(undefined);
+  const [diagnostic, setDiagnostic] = useState<JsonDiagnostic | null>(null);
+  const statusId = useId();
   const captureScroll = useRef<(() => StateEffect<unknown> | undefined) | null>(null);
   const scrollSnapshot = useRef<StateEffect<unknown> | undefined>(undefined);
   useLayoutEffect(
@@ -92,10 +109,12 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
         ...historyKeymap,
       ]),
       localizedCodeMirror('jsonRaw'),
+      rawDiagnosticsExtension(statusId),
       EditorView.updateListener.of(({ view, docChanged }) => {
         if (!docChanged) return;
         clearTimeout(timer);
         timer = setTimeout(() => sync(view), 150);
+        diagnostics.schedule();
       }),
     ];
     const cached = loadEditorState(docId);
@@ -104,7 +123,9 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
     const state = reuse
       ? previous.update({ effects: StateEffect.reconfigure.of(extensions) }).state
       : EditorState.create({ doc: doc.canonicalText, extensions });
-    const initialScroll = reuse ? cached?.scrollSnapshot : undefined;
+    // Preserve the requested caret across React's development-only effect remount.
+    openingJump.current ??= takeJump(doc.canonicalText);
+    const initialScroll = reuse && !openingJump.current ? cached?.scrollSnapshot : undefined;
     const view = new EditorView({
       state,
       parent: host,
@@ -112,6 +133,9 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
     });
     captureScroll.current = captureEditorScroll(view, initialScroll);
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
+    const diagnostics = installRawDiagnostics(view, setDiagnostic);
+    if (openingJump.current) jumpToJsonError(view, openingJump.current);
+    jumpRef.current = () => jumpToCurrentJsonError(view);
 
     const offText = useAppStore.subscribe((current, previous) => {
       const next = current.docs.find((entry) => entry.id === docId);
@@ -132,6 +156,8 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
     });
     return () => {
       clearTimeout(timer);
+      diagnostics.dispose();
+      jumpRef.current = null;
       offFlush();
       offSearch();
       offText();
@@ -145,9 +171,26 @@ export default function RawViewer({ docId }: { docId: string }): React.ReactElem
       stopGutterAlignment?.();
       view.destroy();
     };
-  }, [docId]);
+  }, [docId, statusId, takeJump]);
 
-  return <div className="raw-viewer" ref={hostRef} data-testid="json-raw" />;
+  const location = diagnostic?.location;
+  const position =
+    location && t('jsonErrorLocation', { line: location.line, column: location.column });
+  return (
+    <div className="json-view" data-testid="json-raw">
+      <div className="raw-viewer" ref={hostRef} />
+      <div className="json-raw-status" data-invalid={!!diagnostic}>
+        <span id={statusId} role="status" data-testid="json-raw-diagnostic">
+          {diagnostic ? [t('jsonSyntaxError'), position].filter(Boolean).join(' · ') : ''}
+        </span>
+        {location ? (
+          <button type="button" onClick={() => jumpRef.current?.()}>
+            {t('locateJsonError')}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 /**

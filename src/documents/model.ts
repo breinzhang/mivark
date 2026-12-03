@@ -29,7 +29,7 @@ export type DiskChange =
 export interface DocRecord {
   id: string;
   kind: FileKind;
-  /** null for a new untitled Markdown document. */
+  /** null for a new untitled text document. */
   file: FileIdentity | null;
 
   // ---- text documents ----
@@ -124,12 +124,12 @@ export function fileKindForPath(path: string): FileKind | null {
   return null;
 }
 
-export function newUntitledMarkdown(id: string): DocRecord {
+export function newUntitledDocument(id: string, kind: TextFileKind): DocRecord {
   return {
     id,
-    kind: 'markdown',
+    kind,
     file: null,
-    canonicalText: '',
+    canonicalText: kind === 'json' ? '{}\n' : '',
     eol: 'lf',
     hasBom: false,
     mixedEol: false,
@@ -153,6 +153,10 @@ export function newUntitledMarkdown(id: string): DocRecord {
     guardBanner: null,
     assetError: null,
   };
+}
+
+export function newUntitledMarkdown(id: string): DocRecord {
+  return newUntitledDocument(id, 'markdown');
 }
 
 export function docFromOpenResult(

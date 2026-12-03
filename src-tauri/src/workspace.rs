@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
 use crate::error::{FileError, FileErrorCode, io_error};
-use crate::files::rename_exclusive;
+use crate::files::{AtomicWrite, atomic_write, rename_exclusive};
 use crate::paths::PathRegistry;
 
 #[derive(Deserialize)]
@@ -15,7 +15,7 @@ use crate::paths::PathRegistry;
 pub enum WorkspaceAction {
     Create {
         parent: String,
-        directory: bool,
+        entry: NewWorkspaceEntry,
     },
     Rename {
         path: String,
@@ -29,6 +29,14 @@ pub enum WorkspaceAction {
     Trash {
         path: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NewWorkspaceEntry {
+    Markdown,
+    Json,
+    Directory,
 }
 
 fn invalid(message: &str) -> FileError {
@@ -91,7 +99,12 @@ fn reserve(path: &Path, is_dir: bool) -> io::Result<()> {
     }
 }
 
-fn unique_entry(parent: &Path, name: &str, is_dir: bool) -> Result<PathBuf, FileError> {
+fn unique_entry(
+    parent: &Path,
+    name: &str,
+    is_dir: bool,
+    initial_contents: Option<&[u8]>,
+) -> Result<PathBuf, FileError> {
     let path = Path::new(name);
     let (stem, extension) = if is_dir {
         (name, String::new())
@@ -111,6 +124,12 @@ fn unique_entry(parent: &Path, name: &str, is_dir: bool) -> Result<PathBuf, File
         } else {
             format!("{stem} {number}{extension}")
         });
+        if let Some(contents) = initial_contents {
+            match atomic_write(&candidate, contents, AtomicWrite::CreateNew, || Ok(())) {
+                Err(err) if err.code == FileErrorCode::PathExists => continue,
+                result => return result.map(|()| candidate),
+            }
+        }
         match reserve(&candidate, is_dir) {
             Ok(()) => return Ok(candidate),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -204,20 +223,18 @@ fn apply_action(
         Ok(path)
     };
     let result = match action {
-        WorkspaceAction::Create {
-            parent,
-            directory: is_dir,
-        } => {
+        WorkspaceAction::Create { parent, entry } => {
             let parent = directory(get(&parent)?)?;
-            Some(unique_entry(
-                &parent,
-                if is_dir {
-                    crate::locale::text("newFolder")
-                } else {
-                    crate::locale::text("untitledFile")
-                },
-                is_dir,
-            )?)
+            let (name, is_dir, initial_contents): (_, _, Option<&[u8]>) = match entry {
+                NewWorkspaceEntry::Markdown => (crate::locale::text("untitledFile"), false, None),
+                NewWorkspaceEntry::Json => (
+                    crate::locale::text("untitledJsonFile"),
+                    false,
+                    Some(b"{}\n"),
+                ),
+                NewWorkspaceEntry::Directory => (crate::locale::text("newFolder"), true, None),
+            };
+            Some(unique_entry(&parent, name, is_dir, initial_contents)?)
         }
         WorkspaceAction::Rename { path, name } => {
             let source = child(&path)?;
@@ -241,7 +258,7 @@ fn apply_action(
                 Some(destination)
             } else {
                 let is_dir = source.is_dir();
-                let destination = unique_entry(&parent, name, is_dir)?;
+                let destination = unique_entry(&parent, name, is_dir, None)?;
                 if let Err(err) = copy_into(&source, &destination) {
                     let _ = if is_dir {
                         fs::remove_dir_all(&destination)
@@ -279,13 +296,13 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let run = |action| apply_action(&registry, &root, action);
-        let create = |directory| WorkspaceAction::Create {
+        let create = |entry| WorkspaceAction::Create {
             parent: root.clone(),
-            directory,
+            entry,
         };
-        let source = run(create(false)).unwrap().unwrap();
+        let source = run(create(NewWorkspaceEntry::Markdown)).unwrap().unwrap();
         fs::write(&source, "keep these bytes").unwrap();
-        let sibling = run(create(false)).unwrap().unwrap();
+        let sibling = run(create(NewWorkspaceEntry::Markdown)).unwrap().unwrap();
         let error = run(WorkspaceAction::Rename {
             path: source.clone(),
             name: Path::new(&sibling)
@@ -310,7 +327,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_ne!(renamed, copy);
-        let folder = run(create(true)).unwrap().unwrap();
+        let folder = run(create(NewWorkspaceEntry::Directory)).unwrap().unwrap();
         let moved = run(WorkspaceAction::Transfer {
             path: renamed.clone(),
             parent: folder,
@@ -322,6 +339,15 @@ mod tests {
         assert_eq!(fs::read_to_string(moved).unwrap(), "keep these bytes");
         assert_eq!(fs::read_to_string(copy).unwrap(), "keep these bytes");
         assert_eq!(fs::read_to_string(sibling).unwrap(), "");
+        let json = run(create(NewWorkspaceEntry::Json)).unwrap().unwrap();
+        fs::write(&json, b"{\"keep\": 1}\n").unwrap();
+        let second = run(create(NewWorkspaceEntry::Json)).unwrap().unwrap();
+        let first_name = Path::new(crate::locale::text("untitledJsonFile"));
+        assert!(Path::new(&json).ends_with(first_name));
+        let stem = first_name.file_stem().unwrap().to_str().unwrap();
+        assert!(Path::new(&second).ends_with(format!("{stem} 2.json")));
+        assert_eq!(fs::read(&json).unwrap(), b"{\"keep\": 1}\n");
+        assert_eq!(fs::read(second).unwrap(), b"{}\n");
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -349,7 +375,7 @@ mod tests {
             &root,
             WorkspaceAction::Create {
                 parent: other,
-                directory: false,
+                entry: NewWorkspaceEntry::Json,
             },
         )
         .unwrap_err();
@@ -359,7 +385,7 @@ mod tests {
             &root,
             WorkspaceAction::Create {
                 parent: root.clone(),
-                directory: false,
+                entry: NewWorkspaceEntry::Markdown,
             },
         )
         .unwrap()

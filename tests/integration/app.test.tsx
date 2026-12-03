@@ -15,7 +15,7 @@ class FakeWorker {
   constructor(url: URL | string) {
     if (String(url).includes('json.worker')) {
       void import('../../src/features/json/workerLogic').then(
-        ({ getChildren, parseJsonDocument, formatJson }) => {
+        ({ getChildren, parseJsonDocument, formatJson, tryParseJson }) => {
           let current:
             Extract<ReturnType<typeof parseJsonDocument>, { ok: true }>['document'] | undefined;
           this.handlers = (req) => {
@@ -30,8 +30,15 @@ class FakeWorker {
                   type: 'parsed',
                   requestId: req.requestId,
                   ok: false,
-                  error: r.error,
-                  ...(r.offset !== undefined ? { offset: r.offset } : {}),
+                  diagnostic: r.diagnostic,
+                };
+              }
+              case 'validate': {
+                const result = tryParseJson(req.text);
+                return {
+                  type: 'validated',
+                  requestId: req.requestId,
+                  diagnostic: result.ok ? null : result.diagnostic,
                 };
               }
               case 'children': {

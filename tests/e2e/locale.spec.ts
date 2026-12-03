@@ -90,6 +90,49 @@ test('adds a localized JSON field while preserving keys created in another langu
   await expect(source).toContainText('"新規フィールド 2": ""');
 });
 
+test('localizes JSON authoring and jumps beyond the saved Raw scroll position', async ({
+  page,
+}) => {
+  await installMockIpc(page, { files: {} });
+  await page.addInitScript(() => localStorage.setItem('mivark.locale', 'en'));
+  await page.goto('/');
+  await page.getByRole('button', { name: /New JSON/ }).click();
+  await expect(page.getByRole('tab', { name: 'Untitled.json' })).toBeVisible();
+
+  const editor = page.getByRole('textbox', { name: 'Raw JSON' });
+  const prefix = '{\n' + '\n'.repeat(100);
+  await editor.fill(prefix + '  "n": @\n}');
+  await expect(page.getByTestId('json-raw-diagnostic')).toHaveText(
+    'JSON syntax error · Line 102, column 8',
+  );
+  const scroller = page.getByTestId('json-raw').locator('.cm-scroller');
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.getByTestId('json-mode-visual').click();
+  const error = page.getByTestId('json-visual-error');
+  await expect(error).toContainText('Line 102, column 8');
+
+  await page.keyboard.press('Control+,');
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('button', { name: /^Language / }).click();
+  await dialog.getByRole('radio', { name: '日本語' }).click();
+  await page.getByRole('dialog', { name: '設定' }).getByRole('button', { name: '完了' }).click();
+  await expect(error).toContainText('102 行 8 列');
+  await error.getByRole('button', { name: 'ソースビューでエラー箇所へ移動' }).press('Enter');
+
+  const localizedEditor = page.getByRole('textbox', { name: 'JSON ソース' });
+  await expect(localizedEditor).toBeFocused();
+  await expect(scroller.locator('.cm-json-error-token')).toBeInViewport();
+  await expect(page.getByTestId('json-raw-diagnostic')).toHaveText(
+    'JSON の構文エラー · 102 行 8 列',
+  );
+  await page.keyboard.press('Delete');
+  await page.keyboard.insertText('0');
+  await expect(localizedEditor).toContainText('"n": 0');
+  await expect(page.getByTestId('json-raw-diagnostic')).toBeEmpty();
+});
+
 test('uses the selected language when reviewing both versions of a conflict', async ({ page }) => {
   const path = '/docs/notes.md';
   await installMockIpc(page, { files: { [path]: { kind: 'markdown', text: '# Original' } } });

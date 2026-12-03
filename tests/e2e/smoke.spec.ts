@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { externalWrite, installMockIpc, readAttempts } from './helpers/mock-ipc';
+import { externalWrite, installMockIpc, readAttempts, readMockFile } from './helpers/mock-ipc';
 
 test.beforeEach(async ({ page }) => {
   await installMockIpc(page, {
@@ -380,6 +380,84 @@ test('JSON can be edited, replaced, previewed before saving, and saved with inva
       return files['/docs/editable.json']?.text;
     }),
   ).toBe('{"name":');
+});
+
+test('a new JSON tab explicitly saves incomplete text as JSON and reopens it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '新建 JSON', exact: false }).click();
+  const editor = page.getByRole('textbox', { name: 'JSON 原文' });
+  await expect(editor).toContainText('{}');
+  const unfinished = '{"中文":';
+  await editor.fill(unfinished);
+  await expect(page.getByTestId('json-raw-diagnostic')).toHaveText(
+    'JSON 语法错误 · 第 1 行，第 7 列',
+  );
+  await page.getByRole('button', { name: '定位错误' }).press('Enter');
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByRole('tab', { name: 'untitled.json' })).toBeVisible();
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  const path = '/tmp/saved/untitled.json';
+  expect(await readMockFile(page, path)).toEqual({
+    kind: 'json',
+    text: unfinished,
+  });
+
+  await page.keyboard.press('ControlOrMeta+w');
+  await expect(editor).toHaveCount(0);
+  await page.evaluate((file) => {
+    void (window as unknown as { __mivark: { openPaths(p: string[]): void } }).__mivark.openPaths([
+      file,
+    ]);
+  }, path);
+  await expect(editor).toContainText(unfinished);
+  await expect(page.getByTestId('json-raw-diagnostic')).toContainText('第 1 行，第 7 列');
+});
+
+test('JSON diagnostics jump from Form to the exact Raw position and preserve original tokens', async ({
+  page,
+}) => {
+  const path = '/docs/broken.json';
+  const line = '  "词🙂": "한", "n": 9007199254740993, "n": @';
+  const original = ['{', line, '}', ''].join('\r\n');
+  await page.goto('/');
+  await externalWrite(page, path, original);
+  await page.evaluate((file) => {
+    const { __mivark } = window as unknown as {
+      __mivark: { openPaths(p: string[]): void; setPref(patch: object): void };
+    };
+    __mivark.setPref({ autoSave: true, autoSaveDelay: 500 });
+    void __mivark.openPaths([file]);
+  }, path);
+  const error = page.getByTestId('json-raw-diagnostic');
+  await expect(error).toHaveText('JSON 语法错误 · 第 2 行，第 42 列');
+  await expect(page.locator('.cm-json-error-token')).toHaveText('@');
+  await page.getByTestId('json-mode-visual').click();
+  const form = page.getByTestId('json-visual-error');
+  await expect(form).toContainText('第 2 行，第 42 列');
+  await form.getByRole('button', { name: '在原文中定位' }).press('Enter');
+
+  const editor = page.getByRole('textbox', { name: 'JSON 原文' });
+  await expect(editor).toBeFocused();
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  await page.keyboard.press('Delete');
+  await page.keyboard.insertText('0');
+  await expect(editor).toContainText(line.replace('@', '0'));
+  await page.getByTestId('json-mode-visual').click();
+  await expect(page.getByRole('textbox', { name: '值 n', exact: true }).first()).toHaveValue(
+    '9007199254740993',
+  );
+  await expect(page.getByRole('textbox', { name: '值 n', exact: true }).last()).toHaveValue('0');
+  await expect(form).toHaveCount(0);
+  await page.getByTestId('json-mode-raw').click();
+  await expect(editor).toBeEditable();
+  await expect(error).toBeEmpty();
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
+  expect((await readMockFile(page, path))?.text).toBe(original);
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+  expect((await readMockFile(page, path))?.text).toBe(original.replace('@', '0'));
 });
 
 test('JSON form pages a 100k-record branch and expands nested values in place', async ({

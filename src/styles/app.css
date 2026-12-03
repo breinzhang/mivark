@@ -1935,6 +1935,35 @@
     height: 100%;
   }
 
+  .json-raw-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    color: var(--warn-fg);
+    font-size: 0.8125rem;
+  }
+
+  .json-raw-status[data-invalid='true'] {
+    padding: 4px 14px;
+    border-top: 1px solid var(--warn-border);
+    background: var(--warn-bg);
+  }
+
+  .json-raw-status button {
+    min-block-size: 24px;
+  }
+
+  .raw-viewer .cm-line.cm-json-error-line {
+    background: var(--warn-bg);
+    box-shadow: inset 2px 0 var(--danger);
+  }
+
+  .raw-viewer .cm-json-error-token {
+    text-decoration: underline wavy var(--danger);
+    text-underline-offset: 3px;
+  }
+
   .paged-viewer {
     flex: 1;
     min-height: 0;

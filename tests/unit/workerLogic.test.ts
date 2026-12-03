@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   getChildren,
-  parseErrorOffset,
   parseJsonDocument,
   formatJson,
   tryParseJson,
@@ -14,21 +13,34 @@ describe('tryParseJson', () => {
     expect(r).toEqual({ ok: true, value: { a: [1, 2] } });
   });
 
-  it('reports errors with offset when available', () => {
-    const text = '{"a": 1, "b": [2, 3, }, "c": tru}';
-    const r = tryParseJson(text);
-    expect(r.ok).toBe(false);
-    if (!r.ok) {
-      expect(r.error).toBeTruthy();
-      // Engines without position info legitimately return undefined — never guess.
-      expect(r.offset === undefined || (r.offset > 0 && r.offset <= text.length)).toBe(true);
+  it('uses UTF-16 ranges with one-based CRLF and Unicode line and column numbers', () => {
+    const prefix = '{\r\n  "词🙂": "한", "n": ';
+    const result = tryParseJson(prefix + '@\r\n}');
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostic: {
+        location: { from: prefix.length, to: prefix.length + 1, line: 2, column: 19 },
+      },
+    });
+  });
+
+  it('locates truncated input at EOF, including an empty document', () => {
+    for (const [text, line, column] of [
+      ['', 1, 1],
+      ['{\r\n  "词":', 2, 7],
+      ['{ "n": 1\n', 2, 1],
+    ] as const) {
+      expect(parseJsonDocument(text)).toMatchObject({
+        ok: false,
+        diagnostic: { location: { from: text.length, to: text.length, line, column } },
+      });
     }
   });
 });
 
 function parse(text: string) {
   const result = parseJsonDocument(text);
-  if (!result.ok) throw new Error(result.error);
+  if (!result.ok) throw new Error(result.diagnostic.error);
   return result.document;
 }
 
@@ -120,19 +132,6 @@ describe('getChildren', () => {
     // 100 levels stay within the guard.
     const okPointer = `/${'0/'.repeat(99)}0`;
     expect(() => getChildren(parse(JSON.stringify(node)), okPointer, 0, 5)).not.toThrow();
-  });
-});
-
-describe('parseErrorOffset', () => {
-  it('returns an offset only when the engine provides one (never guesses)', () => {
-    const text = '{"a":}';
-    try {
-      JSON.parse(text);
-      expect.unreachable();
-    } catch (e) {
-      const offset = parseErrorOffset(e, text);
-      expect(offset === undefined || (offset > 0 && offset <= text.length + 1)).toBe(true);
-    }
   });
 });
 

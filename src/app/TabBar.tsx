@@ -2,7 +2,7 @@ import type { Translator } from '../shared/i18n/messages';
 import { useTranslation } from '../shared/i18n/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../documents/store';
-import { isDirty } from '../documents/model';
+import { isDirty, type DocRecord } from '../documents/model';
 import {
   absolutePath,
   copyText,
@@ -14,8 +14,8 @@ import { describeFileError } from '../shared/errors';
 import { isFileError } from '../shared/types';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 
-const tabTitle = (doc: { file: { displayName: string } | null }, t: Translator) =>
-  doc.file?.displayName ?? t('untitled');
+const tabTitle = (doc: DocRecord, t: Translator) =>
+  doc.file?.displayName ?? t(doc.kind === 'json' ? 'untitledJsonFile' : 'untitled');
 
 interface TabDrag {
   id: string;

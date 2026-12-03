@@ -436,14 +436,20 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     const { entry, parent } = target;
     const isRoot = entry.path === root;
     const directory = entry.isDir ? entry.path : parent;
-    const create = (isDirectory: boolean) =>
-      void perform({ kind: 'create', parent: directory, directory: isDirectory }, async (path) => {
-        if (!path || useAppStore.getState().workspaceDir !== root) return;
-        if (!isDirectory) await openPaths([path], { editNewMarkdown: true });
-        if (useAppStore.getState().workspaceDir !== root) return;
+    const create = (kind: Extract<WorkspaceAction, { kind: 'create' }>['entry']) =>
+      void perform({ kind: 'create', parent: directory, entry: kind }, async (path) => {
+        const isCurrentProject = () => useAppStore.getState().workspaceDir === root;
+        if (!path || !isCurrentProject()) return;
+        if (kind !== 'directory') {
+          await openPaths([path], {
+            editNewMarkdown: kind === 'markdown',
+            canOpen: isCurrentProject,
+          });
+        }
+        if (!isCurrentProject()) return;
         expand(directory, true);
         setSelected(path);
-        if (isDirectory) setNewFolder(path);
+        if (kind === 'directory') setNewFolder(path);
         setEditing(path);
       });
     const paste = () => {
@@ -459,8 +465,9 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     };
     if (entry.isDir)
       items.push(
-        { label: t('newFile'), run: () => create(false) },
-        { label: t('newFolder'), run: () => create(true) },
+        { label: t('newFile'), run: () => create('markdown') },
+        { label: t('newJson'), run: () => create('json') },
+        { label: t('newFolder'), run: () => create('directory') },
       );
     if (isRoot)
       items.push({

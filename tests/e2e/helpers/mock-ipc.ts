@@ -133,10 +133,13 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       pick_folder: () => Promise.resolve('/proj'),
       list_directory: ({ path }: { path: string }) => Promise.resolve(listDir(path)),
       workspace_file_action: ({ action }: { action: WorkspaceAction }) => {
-        if (action.kind === 'create' && !action.directory) {
-          let path = `${action.parent}/未命名.md`;
-          for (let number = 2; files[path]; number++) path = `${action.parent}/未命名 ${number}.md`;
-          files[path] = { kind: 'markdown', text: '' };
+        if (action.kind === 'create' && action.entry !== 'directory') {
+          const extension = action.entry === 'json' ? 'json' : 'md';
+          let path = `${action.parent}/未命名.${extension}`;
+          for (let number = 2; files[path]; number++) {
+            path = `${action.parent}/未命名 ${number}.${extension}`;
+          }
+          files[path] = { kind: action.entry, text: action.entry === 'json' ? '{}\n' : '' };
           return Promise.resolve(path);
         }
         if (action.kind === 'rename' && files[action.path]) {
@@ -157,7 +160,11 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         return Promise.resolve({
           identity: ident(path),
           kind: f.kind,
-          eol: f.kind === 'markdown' ? 'lf' : null,
+          eol: ['markdown', 'json'].includes(f.kind)
+            ? f.text.includes('\r\n')
+              ? 'crlf'
+              : 'lf'
+            : null,
           hasBom: f.kind === 'markdown' ? false : null,
           mixedEol: f.kind === 'markdown' ? false : null,
           text: f.text,
@@ -169,10 +176,12 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         path,
         expectedToken,
         text,
+        eol,
       }: {
         path: string;
         expectedToken: string;
         text: string;
+        eol: 'lf' | 'crlf';
       }) => {
         calls.save_text_document++;
         const f = files[path];
@@ -180,7 +189,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         if (sha(f.text) !== expectedToken) {
           return Promise.reject(err('EXTERNAL_MODIFICATION', 'conflict', true));
         }
-        f.text = text;
+        f.text = eol === 'crlf' ? text.replaceAll('\n', '\r\n') : text;
         return Promise.resolve({ identity: ident(path) });
       },
       save_text_document_as: ({
@@ -294,6 +303,15 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
 export async function readAttempts(page: Page): Promise<string[]> {
   return page.evaluate(
     () => (window as unknown as Record<string, string[]>).__MIVARK_ATTEMPTS__ ?? [],
+  );
+}
+
+export async function readMockFile(page: Page, path: string): Promise<MockFile | undefined> {
+  return page.evaluate(
+    (file) =>
+      (window as unknown as { __MIVARK_MOCK_FILES__: Record<string, MockFile> })
+        .__MIVARK_MOCK_FILES__[file],
+    path,
   );
 }
 

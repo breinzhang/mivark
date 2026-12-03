@@ -7,6 +7,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   JSON_VISUAL_LIMITS,
   type JsonEntry,
+  type JsonErrorLocation,
   type JsonPage,
   type JsonValueType,
 } from '../../shared/types';
@@ -20,7 +21,7 @@ type Snapshot = {
   text: string;
   locale: Locale;
   branches: Map<string, Branch>;
-  error?: { text: string; line?: number };
+  error?: { text: string; location?: JsonErrorLocation };
 };
 type TextRange = { from: number; to: number };
 
@@ -125,7 +126,7 @@ export default function VisualViewer({
   onChange,
 }: {
   rawText: string;
-  onEdit: () => void;
+  onEdit: (location?: JsonErrorLocation) => void;
   onChange: (text: string, previous: string) => boolean;
 }): React.ReactElement {
   const t = useTranslation();
@@ -190,11 +191,8 @@ export default function VisualViewer({
                 locale,
                 branches: new Map(),
                 error: {
-                  text: response.error,
-                  line:
-                    response.offset === undefined
-                      ? undefined
-                      : offsetToLine(rawText, response.offset),
+                  text: response.diagnostic.error,
+                  location: response.diagnostic.location,
                 },
               });
               return;
@@ -390,6 +388,7 @@ export default function VisualViewer({
   const rootPage = root && 'result' in root ? root.result : null;
   const parseError =
     snapshot?.error ?? (root && 'error' in root ? { text: root.error } : undefined);
+  const location = snapshot?.text === rawText ? parseError?.location : undefined;
   const addingDisabled = locked || snapshot?.text !== rawText || snapshot.locale !== locale;
 
   return (
@@ -416,11 +415,11 @@ export default function VisualViewer({
         {parseError ? (
           <div className="json-visual-message" data-testid="json-visual-error" role="alert">
             <p>{t('jsonParseFailed', { error: parseError.text })}</p>
-            {parseError.line !== undefined ? (
-              <p>{t('approxLine', { line: parseError.line })}</p>
+            {location ? (
+              <p>{t('jsonErrorLocation', { line: location.line, column: location.column })}</p>
             ) : null}
-            <button type="button" onClick={onEdit}>
-              {t('backToRaw')}
+            <button type="button" onClick={() => onEdit(location)}>
+              {t(location ? 'locateJsonErrorInRaw' : 'backToRaw')}
             </button>
           </div>
         ) : !root ? (
@@ -534,12 +533,4 @@ export default function VisualViewer({
       </div>
     </div>
   );
-}
-
-function offsetToLine(text: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < text.length; i++) {
-    if (text[i] === '\n') line++;
-  }
-  return line;
 }

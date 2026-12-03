@@ -110,6 +110,7 @@ export function isFileError(value: unknown): value is FileError {
 
 export type JsonWorkerRequest =
   | { type: 'parse'; requestId: number; text: string }
+  | { type: 'validate'; requestId: number; text: string }
   | { type: 'children'; requestId: number; branch: string; offset: number; limit: number }
   | { type: 'format'; requestId: number; text: string }
   | { type: 'dispose'; requestId: number };
@@ -139,9 +140,24 @@ export interface JsonPage {
   total: number;
 }
 
+export interface JsonErrorLocation {
+  /** UTF-16 offsets in the text supplied to the worker. */
+  from: number;
+  to: number;
+  /** One-based line and Unicode code point column. */
+  line: number;
+  column: number;
+}
+
+export interface JsonDiagnostic {
+  error: string;
+  location?: JsonErrorLocation;
+}
+
 export type JsonWorkerResponse =
   | { type: 'parsed'; requestId: number; ok: true }
-  | { type: 'parsed'; requestId: number; ok: false; error: string; offset?: number }
+  | { type: 'parsed'; requestId: number; ok: false; diagnostic: JsonDiagnostic }
+  | { type: 'validated'; requestId: number; diagnostic: JsonDiagnostic | null }
   | ({ type: 'children'; requestId: number } & JsonPage)
   | { type: 'format'; requestId: number; text: string }
   | { type: 'error'; requestId: number; message: string };
@@ -208,7 +224,7 @@ export interface UnsavedSessionSnapshot {
 }
 
 export const JSON_VISUAL_LIMITS = {
-  /** Larger files can still be opened in the raw view. */
+  /** Files above this cap can still be edited in raw view without diagnostics. */
   parseMaxBytes: 8 * 1024 * 1024,
   /** Max children fetched per request. */
   childPageLimit: 200,
