@@ -28,6 +28,7 @@
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
   - In Rich, Source, or Split, use **Insert relative image** to copy a selected image up to 50 MiB into the saved Markdown file’s `assets/` folder. The editor adds a relative reference and gives duplicate filenames a suffix. Undo removes the link and leaves the copy available. Keep Markdown and `assets/` together when moving them.
   - Use **Markdown Outline** in the toolbar to jump to headings in Reader, Rich, Source, or both panes of Split. Relative links such as `./guide.md#setup` can open another Markdown file at a heading. Paged previews above 5 MiB have no outline.
+  - Use **Print / Export PDF** in the Markdown toolbar to preview the current text, including unsaved edits. In the print dialog, pick a printer or **Save as PDF**. Local images use the same folder access rules as Reader. Print is unavailable in the paged preview for files above 5 MiB.
   - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
   - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown files without a disk conflict. Writes check the disk version and replace files atomically. JSON uses manual save.
   - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.

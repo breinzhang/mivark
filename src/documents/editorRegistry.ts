@@ -6,7 +6,8 @@ import type { EditorView } from '@codemirror/view';
 // save / mode switch / close the store pulls the final text through here so
 // the last input is never lost (02-ARCHITECTURE.md §9).
 
-type FlushFn = () => string | null;
+type FlushIntent = 'flush' | 'snapshot';
+type FlushFn = (intent: FlushIntent) => string | null;
 
 const flushers = new Map<string, FlushFn>();
 
@@ -17,10 +18,9 @@ export function registerFlush(docId: string, flush: FlushFn): () => void {
   };
 }
 
-/** Pull the latest text from a mounted editor, or null when none mounted. */
-export function flushDoc(docId: string): string | null {
-  const flush = flushers.get(docId);
-  return flush ? flush() : null;
+/** Snapshot reads leave the editor's normal synchronization pending. */
+export function flushDoc(docId: string, intent: FlushIntent = 'flush'): string | null {
+  return flushers.get(docId)?.(intent) ?? null;
 }
 
 export function isEditorMounted(docId: string): boolean {

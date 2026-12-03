@@ -52,6 +52,7 @@ interface DraftIpcBackend {
 
 interface WindowMenuIpcBackend {
   window_menu_action(args: { action: 'new-window' | 'quit' }): Promise<void>;
+  print_markdown(): Promise<void>;
 }
 
 interface MarkdownImageIpcBackend {

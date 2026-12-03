@@ -223,7 +223,16 @@ async function rebindDocumentRoot(documentId: string, path: string): Promise<boo
   }
 }
 
+export interface MarkdownPrintSnapshot {
+  documentId: string;
+  name: string | null;
+  text: string;
+}
+
 export interface AppStore {
+  markdownPrint: MarkdownPrintSnapshot | null;
+  openMarkdownPrint(): void;
+  closeMarkdownPrint(): void;
   docs: DocRecord[];
   activeId: string | null;
   welcomeTabOpen: boolean;
@@ -344,9 +353,9 @@ export interface AppStore {
 }
 
 export function hasBlockingDialog(
-  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'recoveryOpen'>,
+  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'recoveryOpen' | 'markdownPrint'>,
 ): boolean {
-  return Boolean(state.modal || state.settingsOpen || state.recoveryOpen);
+  return Boolean(state.modal || state.settingsOpen || state.recoveryOpen || state.markdownPrint);
 }
 
 function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): DocRecord[] {
@@ -1106,6 +1115,21 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     workspaceDir: null,
     explorerVisible: true,
     settingsOpen: false,
+    markdownPrint: null,
+    openMarkdownPrint: () => {
+      const state = get();
+      if (hasBlockingDialog(state)) return;
+      const doc = state.docs.find((entry) => entry.id === state.activeId);
+      if (doc?.kind !== 'markdown' || doc.paged) return;
+      set({
+        markdownPrint: {
+          documentId: doc.id,
+          name: doc.file?.displayName ?? null,
+          text: flushEditor(doc.id, 'snapshot') ?? doc.canonicalText,
+        },
+      });
+    },
+    closeMarkdownPrint: () => set({ markdownPrint: null }),
     draftStatus: {},
     recoveryEntries: [],
     recoveryOpen: false,

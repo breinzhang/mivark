@@ -13,9 +13,12 @@ import { renderMermaidSvg, sanitizeMermaidSvg } from './mermaid';
  * Each component cancels its own superseded requests. Other diagrams still
  * receive their results from the shared queue (H02).
  */
-export function MermaidDiagram(props: { code: string }): React.ReactElement | null {
+export function MermaidDiagram(props: {
+  code: string;
+  print?: boolean;
+}): React.ReactElement | null {
   const t = useTranslation();
-  const { code } = props;
+  const { code, print } = props;
   const [state, setState] = useState<{ svg: string | null; error: string | null }>({
     svg: null,
     error: null,
@@ -27,7 +30,7 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement | nu
     const refresh = () => {
       pending?.abort();
       const { signal } = (pending = new AbortController());
-      void renderMermaidSvg(code, signal)
+      void renderMermaidSvg(code, signal, print)
         .then((svg) => {
           if (!signal.aborted) setState({ svg, error: null });
         })
@@ -36,13 +39,13 @@ export function MermaidDiagram(props: { code: string }): React.ReactElement | nu
           setState({ svg: null, error: e instanceof Error ? e.message : String(e) });
         });
     };
-    document.addEventListener(THEME_CHANGE_EVENT, refresh);
+    if (!print) document.addEventListener(THEME_CHANGE_EVENT, refresh);
     refresh();
     return () => {
       document.removeEventListener(THEME_CHANGE_EVENT, refresh);
       pending?.abort();
     };
-  }, [code]);
+  }, [code, print]);
 
   if (!code.trim()) return null;
 

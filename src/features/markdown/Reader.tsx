@@ -143,9 +143,10 @@ export function SafeImage(props: {
   documentId: string;
   src: string | undefined;
   alt?: string;
+  eager?: boolean;
 }): React.ReactElement {
   const t = useTranslation();
-  const { documentId, src, alt } = props;
+  const { documentId, src, alt, eager } = props;
   // Asset-root version (RR09): when the document moves to another directory
   // (saveAs), a previously resolved id points into the OLD root — reset and
   // re-resolve against the new one.
@@ -217,7 +218,8 @@ export function SafeImage(props: {
     assetRootRevision,
   ]);
 
-  if (embedded) return <img src={src} alt={alt ?? ''} loading="lazy" />;
+  const loading = eager ? 'eager' : 'lazy';
+  if (embedded) return <img src={src} alt={alt ?? ''} loading={loading} />;
   if (failed) {
     return (
       <span className="img-placeholder" role="img" aria-label={alt ?? t('image')}>
@@ -226,9 +228,13 @@ export function SafeImage(props: {
     );
   }
   if (!resolved) {
-    return <span className="img-placeholder">{t('inlineImageLoading')}</span>;
+    return (
+      <span className="img-placeholder" data-image-loading="">
+        {t('inlineImageLoading')}
+      </span>
+    );
   }
-  return <img src={resolved} alt={alt ?? ''} loading="lazy" />;
+  return <img src={resolved} alt={alt ?? ''} loading={loading} />;
 }
 
 /**
@@ -237,47 +243,36 @@ export function SafeImage(props: {
  */
 export { buildAssetUrl } from '../../shared/assetUrl';
 
-function ScrollableTable({ children }: { children?: ReactNode }): React.ReactElement {
+function ScrollableTable({
+  children,
+  print,
+}: {
+  children?: ReactNode;
+  print: boolean;
+}): React.ReactElement {
   const t = useTranslation();
   return (
-    <div className="table-scroll" tabIndex={0} aria-label={t('scrollableTable')}>
+    <div
+      className="table-scroll"
+      tabIndex={print ? undefined : 0}
+      aria-label={print ? undefined : t('scrollableTable')}
+    >
       <table>{children}</table>
     </div>
   );
 }
 
-function Reader(props: {
+export const MarkdownContent = memo(function MarkdownContent({
+  documentId,
+  tree,
+  print = false,
+}: {
   documentId: string;
   tree: Root | null | undefined;
-  split?: boolean;
-  headingTarget(target: MarkdownHeadingTarget | null): void;
+  print?: boolean;
 }): React.ReactElement {
   const t = useTranslation();
-  const { documentId, tree, split, headingTarget } = props;
   const remarkPlugins = useMemo<PluggableList>(() => (tree ? [() => () => tree] : []), [tree]);
-  const paneRef = useRef<HTMLDivElement>(null);
-  const scrollerRef = useRef<HTMLDivElement>(null);
-  const readerRef = useRef<HTMLDivElement>(null);
-  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, !!tree, readerRef);
-  useEffect(() => {
-    const pane = paneRef.current;
-    const scroller = scrollerRef.current;
-    const reader = readerRef.current;
-    if (pane && scroller && reader) return installRenderedSearch(pane, scroller, reader);
-  }, []);
-  useEffect(() => {
-    headingTarget({
-      jumpToHeading(heading, focus) {
-        const target = document.getElementById(readerHeadingId(heading.id));
-        if (!target || !readerRef.current?.contains(target)) return false;
-        target.scrollIntoView({ block: 'center' });
-        if (focus) target.focus({ preventScroll: true });
-        return true;
-      },
-    });
-    return () => headingTarget(null);
-  }, [headingTarget]);
-
   const components = useMemo<Components>(() => {
     // Fenced mermaid blocks render as diagrams (ADR-0004); all other fenced
     // code keeps the default <pre><code> rendering. NOTE: hast stores
@@ -288,20 +283,29 @@ function Reader(props: {
       const clsStr = Array.isArray(cls) ? cls.join(' ') : typeof cls === 'string' ? cls : '';
       const lang = /language-([\w-]+)/.exec(clsStr)?.[1] ?? null;
       if (lang && isMermaidLanguage(lang)) {
-        return <MermaidDiagram code={hastText(codeEl)} />;
+        return <MermaidDiagram code={hastText(codeEl)} print={print} />;
       }
       return <pre>{p.children}</pre>;
     };
     return {
-      a: (p: { href?: string; children?: ReactNode }) => (
-        <SafeLink documentId={documentId} href={p.href}>
-          {p.children}
-        </SafeLink>
-      ),
+      a: ({ href, children }) =>
+        print ? (
+          <a
+            href={href && SAFE_URL.test(href) ? href : undefined}
+            tabIndex={-1}
+            onClick={(event) => event.preventDefault()}
+          >
+            {children}
+          </a>
+        ) : (
+          <SafeLink documentId={documentId} href={href}>
+            {children}
+          </SafeLink>
+        ),
       img: (p: { src?: string; alt?: string }) => (
-        <SafeImage documentId={documentId} src={p.src} alt={p.alt} />
+        <SafeImage documentId={documentId} src={p.src} alt={p.alt} eager={print} />
       ),
-      table: ScrollableTable,
+      table: ({ children }) => <ScrollableTable print={print}>{children}</ScrollableTable>,
       ul: ({ className, children }) => (
         <ul className={className} role="list">
           {children}
@@ -328,7 +332,53 @@ function Reader(props: {
       },
       pre,
     };
-  }, [documentId]);
+  }, [documentId, print]);
+  if (tree === undefined) return <p role="status">{t('loading')}</p>;
+  if (tree === null) return <p role="status">{t('markdownPreparationFailed')}</p>;
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      components={components}
+      urlTransform={(value, key, node) =>
+        key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)
+          ? value
+          : defaultUrlTransform(value)
+      }
+    />
+  );
+});
+
+function Reader(props: {
+  documentId: string;
+  tree: Root | null | undefined;
+  split?: boolean;
+  headingTarget(target: MarkdownHeadingTarget | null): void;
+}): React.ReactElement {
+  const t = useTranslation();
+  const { documentId, tree, split, headingTarget } = props;
+  const paneRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const readerRef = useRef<HTMLDivElement>(null);
+  useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, !!tree, readerRef);
+  useEffect(() => {
+    const pane = paneRef.current;
+    const scroller = scrollerRef.current;
+    const reader = readerRef.current;
+    if (pane && scroller && reader) return installRenderedSearch(pane, scroller, reader);
+  }, []);
+  useEffect(() => {
+    headingTarget({
+      jumpToHeading(heading, focus) {
+        const target = document.getElementById(readerHeadingId(heading.id));
+        if (!target || !readerRef.current?.contains(target)) return false;
+        target.scrollIntoView({ block: 'center' });
+        if (focus) target.focus({ preventScroll: true });
+        return true;
+      },
+    });
+    return () => headingTarget(null);
+  }, [headingTarget]);
+
   return (
     <div className="reader-pane" data-search-pane="reader" ref={paneRef}>
       <div
@@ -338,21 +388,7 @@ function Reader(props: {
         aria-label={t('markdownReadingArea')}
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
-          {tree === undefined ? (
-            <p role="status">{t('loading')}</p>
-          ) : tree === null ? (
-            <p role="status">{t('markdownPreparationFailed')}</p>
-          ) : (
-            <ReactMarkdown
-              remarkPlugins={remarkPlugins}
-              components={components}
-              urlTransform={(value, key, node) =>
-                key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)
-                  ? value
-                  : defaultUrlTransform(value)
-              }
-            />
-          )}
+          <MarkdownContent tree={tree} documentId={documentId} />
         </div>
       </div>
     </div>

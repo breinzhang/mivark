@@ -111,13 +111,14 @@ export default function RichEditor(props: {
     const cleanupFns: Array<() => void> = [];
 
     const subscribeAndRegister = () => {
-      unregisterFlush = registerFlush(docId, () => {
+      unregisterFlush = registerFlush(docId, (intent) => {
         if (isStale()) return null;
         if (!userEdited) return lastSynced;
         // userEdited is set by the SYNCHRONOUS doc-change tap (RR01), so
         // this export reads the live ProseMirror document — never a stale
         // pre-debounce copy.
         const full = composeFull();
+        if (intent === 'snapshot') return full;
         lastSynced = full;
         adapter.markSynced(full);
         return full;

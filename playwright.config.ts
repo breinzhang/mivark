@@ -6,6 +6,9 @@ import { defineConfig } from '@playwright/test';
 const runDir =
   (process.env.MIVARK_PLAYWRIGHT_RUN_DIR ??= `artifacts/playwright/${Date.now()}-${randomUUID().slice(0, 8)}`);
 
+const port = Number(process.env.MIVARK_PLAYWRIGHT_PORT ?? 1420);
+const baseURL = `http://localhost:${port}`;
+
 export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 30_000,
@@ -28,6 +31,7 @@ export default defineConfig({
       testMatch: [
         '**/explorer.spec.ts',
         '**/markdown-outline.spec.ts',
+        '**/markdown-print.spec.ts',
         '**/milkdown-roundtrip.spec.ts',
         '**/pdf.spec.ts',
         '**/quick-open.spec.ts',
@@ -40,15 +44,15 @@ export default defineConfig({
     },
   ],
   use: {
-    baseURL: 'http://localhost:1420',
+    baseURL,
     headless: true,
     viewport: { width: 1280, height: 800 },
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'npm run dev',
-    url: 'http://localhost:1420',
+    command: `npm run dev -- --port ${port}`,
+    url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
   },

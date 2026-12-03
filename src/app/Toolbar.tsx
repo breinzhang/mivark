@@ -210,6 +210,7 @@ export function Toolbar(): React.ReactElement | null {
   const setZoom = useAppStore((s) => s.setZoom);
   const zoomBy = useAppStore((s) => s.zoomBy);
   const toggleMarkdownOutline = useAppStore((s) => s.toggleMarkdownOutline);
+  const openMarkdownPrint = useAppStore((s) => s.openMarkdownPrint);
   const togglePdfNavigation = useAppStore((s) => s.togglePdfNavigation);
   const doc = docs.find((d) => d.id === activeId) ?? null;
   if (!doc) return null;
@@ -248,6 +249,16 @@ export function Toolbar(): React.ReactElement | null {
           onClick={() => toggleMarkdownOutline(doc.id)}
         >
           <ToolbarIcon path="M4 5h3m3 0h10M7 12h3m3 0h7M10 19h3m3 0h4" />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          title={t('printMarkdown')}
+          aria-label={t('printMarkdown')}
+          data-testid="markdown-print"
+          onClick={openMarkdownPrint}
+        >
+          <ToolbarIcon path="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1" />
         </button>
       </div>
     );

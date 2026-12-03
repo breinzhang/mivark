@@ -18,6 +18,7 @@ import { useAppEvents } from './useAppEvents';
 import { Settings, useDocumentPreferences } from './Settings';
 import { useTheme } from './theme';
 import { Welcome } from './Welcome';
+import { MarkdownPrintPreview } from '../features/markdown/MarkdownPrintPreview';
 
 export default function App(): React.ReactElement {
   const locale = useLocale();
@@ -33,7 +34,10 @@ export default function App(): React.ReactElement {
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
 
   const dialogOpen = useAppStore(hasBlockingDialog);
+  const markdownPrint = useAppStore((s) => s.markdownPrint);
+  const closeMarkdownPrint = useAppStore((s) => s.closeMarkdownPrint);
   const wasDialogOpen = useRef(false);
+  const wasPrintOpen = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -41,13 +45,17 @@ export default function App(): React.ReactElement {
       // Native dialog restores the invoker if it still exists. Closing a tab or
       // reloading a document can remove it while the dialog is open.
       const fallback =
+        (wasPrintOpen.current
+          ? shell.current?.querySelector<HTMLElement>('[data-testid="markdown-print"]')
+          : null) ??
         shell.current?.querySelector<HTMLElement>('main [contenteditable="true"]') ??
         shell.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
         shell.current?.querySelector('main');
       fallback?.focus();
     }
     wasDialogOpen.current = dialogOpen;
-  }, [dialogOpen]);
+    wasPrintOpen.current = !!markdownPrint;
+  }, [dialogOpen, markdownPrint]);
 
   useTheme();
   useDocumentPreferences();
@@ -115,32 +123,37 @@ export default function App(): React.ReactElement {
   const doc = docs.find((d) => d.id === activeId) ?? null;
 
   return (
-    <div className="app-shell" ref={shell}>
-      <div className="app-main-row">
-        {workspaceDir ? <Explorer key={workspaceDir} root={workspaceDir} /> : null}
-        <div className="app-column">
-          <div className="tab-row">
-            <TabBar />
-            <Toolbar />
+    <>
+      <div className="app-shell" ref={shell} inert={!!markdownPrint}>
+        <div className="app-main-row">
+          {workspaceDir ? <Explorer key={workspaceDir} root={workspaceDir} /> : null}
+          <div className="app-column">
+            <div className="tab-row">
+              <TabBar />
+              <Toolbar />
+            </div>
+            <DiskChangeBanner doc={doc} />
+            <GuardBanner />
+            <main className="content" tabIndex={-1}>
+              {doc ? (
+                // Remount on reload (generation bump) so no editor keeps stale
+                // content or can flush stale text over the fresh version (R07).
+                <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
+              ) : welcomeTabOpen ? (
+                <Welcome />
+              ) : null}
+            </main>
           </div>
-          <DiskChangeBanner doc={doc} />
-          <GuardBanner />
-          <main className="content" tabIndex={-1}>
-            {doc ? (
-              // Remount on reload (generation bump) so no editor keeps stale
-              // content or can flush stale text over the fresh version (R07).
-              <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
-            ) : welcomeTabOpen ? (
-              <Welcome />
-            ) : null}
-          </main>
         </div>
+        <StatusBar />
+        <Modals />
+        <DraftRecovery />
+        <Settings />
+        <Toasts />
       </div>
-      <StatusBar />
-      <Modals />
-      <DraftRecovery />
-      <Settings />
-      <Toasts />
-    </div>
+      {markdownPrint && (
+        <MarkdownPrintPreview snapshot={markdownPrint} dismiss={closeMarkdownPrint} />
+      )}
+    </>
   );
 }

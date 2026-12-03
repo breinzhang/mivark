@@ -9,6 +9,7 @@ mod image_import;
 mod locale;
 mod menu;
 mod paths;
+mod printing;
 mod quick_open;
 mod session;
 mod types;
@@ -208,6 +209,7 @@ pub fn run() {
             session::save_unsaved_session,
             session::load_unsaved_session,
             session::forget_unsaved_tab,
+            printing::print_markdown,
             commands::pick_folder,
             commands::list_directory,
             quick_open::begin_quick_open,

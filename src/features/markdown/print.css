@@ -1,0 +1,172 @@
+.markdown-print-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chrome);
+}
+
+.markdown-print-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 24px;
+  padding: 12px 24px;
+  border-block-end: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.markdown-print-controls h1,
+.markdown-print-controls p {
+  margin: 0;
+}
+
+.markdown-print-controls h1 {
+  font-size: 1rem;
+}
+
+.markdown-print-controls p {
+  overflow-wrap: anywhere;
+  color: var(--fg-secondary);
+}
+
+.markdown-print-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.markdown-print-controls .markdown-print-status {
+  flex-basis: 100%;
+}
+
+.markdown-print-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 24px;
+}
+
+#markdown-print-paper {
+  color-scheme: light;
+  --fg: #181818;
+  --fg-secondary: #333;
+  --fg-muted: #555;
+  --accent: #254b7c;
+  --bg-chrome: #f3f3f3;
+  --bg-subtle: #eee;
+  --border: #aaa;
+  --markdown-table-line: #bbb;
+  --syntax-property: #333;
+
+  max-inline-size: 210mm;
+  padding: 14mm;
+  color: var(--fg);
+  background: white;
+  box-shadow: var(--shadow-md);
+  font-size: 11pt;
+  line-height: 1.55;
+}
+
+#markdown-print-paper [data-print-content] > :first-child {
+  margin-block-start: 0;
+}
+
+#markdown-print-paper .table-scroll {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+
+  > table {
+    inline-size: 100%;
+    min-inline-size: 0;
+    table-layout: fixed;
+
+    :is(th, td) {
+      min-inline-size: 0;
+      padding: 0.32em 0.45em;
+      overflow-wrap: anywhere;
+      border: 1px solid var(--markdown-table-line);
+    }
+  }
+}
+
+#markdown-print-paper pre {
+  white-space: pre-wrap;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+#markdown-print-paper .mermaid-diagram {
+  overflow: visible;
+}
+
+#markdown-print-paper :is(img, .mermaid-diagram svg) {
+  max-inline-size: 100%;
+  max-block-size: 175mm;
+  block-size: auto;
+  object-fit: contain;
+}
+
+@page {
+  margin: 14mm;
+}
+
+@media print {
+  html:has(.markdown-print-preview),
+  body:has(.markdown-print-preview),
+  #root:has(.markdown-print-preview) {
+    height: auto;
+    background: white;
+  }
+
+  #root:has(.markdown-print-preview) > .app-shell,
+  .markdown-print-controls,
+  .mermaid-render-staging {
+    display: none;
+  }
+
+  .markdown-print-preview,
+  .markdown-print-scroll {
+    position: static;
+    display: block;
+    overflow: visible;
+    padding: 0;
+    background: white;
+  }
+
+  #markdown-print-paper {
+    max-inline-size: none;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  #markdown-print-paper [data-print-content] > :last-child {
+    margin-block-end: 0;
+  }
+
+  #markdown-print-paper :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+  }
+
+  #markdown-print-paper :is(p, li, pre) {
+    orphans: 2;
+    widows: 2;
+  }
+
+  #markdown-print-paper thead {
+    display: table-header-group;
+    break-inside: avoid;
+  }
+
+  #markdown-print-paper :is(tr, img, .mermaid-diagram) {
+    break-inside: avoid;
+  }
+
+  #markdown-print-paper .mermaid-diagram {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

@@ -20,6 +20,11 @@ export function useShortcuts(): void {
       const key = e.key.toLowerCase();
       if (hasBlockingDialog(store)) {
         foldChordAt = 0;
+        if (store.markdownPrint && key === 'escape' && !e.isComposing) {
+          e.preventDefault();
+          store.closeMarkdownPrint();
+          return;
+        }
         if (
           !e.isComposing &&
           ((mod &&

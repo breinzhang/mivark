@@ -52,9 +52,9 @@ export function sanitizeMermaidSvg(svg: string): string {
 let mermaidPromise: Promise<typeof import('mermaid')> | null = null;
 let configuredTheme: ThemeId | undefined;
 
-function configureMermaid(mermaid: (typeof import('mermaid'))['default']): void {
+function configureMermaid(mermaid: (typeof import('mermaid'))['default'], print: boolean): void {
   const root = document.documentElement;
-  const { id, scheme } = getTheme(root.dataset.theme) ?? themes[0];
+  const { id, scheme } = getTheme(print ? 'light' : root.dataset.theme) ?? themes[0];
   if (configuredTheme === id) return;
 
   let appearance: Pick<MermaidConfig, 'theme' | 'themeVariables'>;
@@ -99,10 +99,10 @@ function configureMermaid(mermaid: (typeof import('mermaid'))['default']): void 
 /** Render ids must be unique per call; a monotonic counter does it. */
 let idCounter = 0;
 
-async function renderUnchecked(code: string): Promise<string> {
+async function renderUnchecked(code: string, print = false): Promise<string> {
   const { default: mermaid } = await (mermaidPromise ??= import('mermaid'));
   // Mermaid uses global configuration. Only reconfigure inside the render queue.
-  configureMermaid(mermaid);
+  configureMermaid(mermaid, print);
   idCounter += 1;
   // Mermaid needs a mounted element for text measurement. Own the staging
   // node so a failed render can never leave its temporary SVG in the window.
@@ -140,10 +140,14 @@ function enqueueRender<T>(task: () => Promise<T>): Promise<T> {
  * Render `code` to an SVG string (Reader path). Skip work superseded by the
  * same caller while it was queued; other diagrams still receive their results.
  */
-export async function renderMermaidSvg(code: string, signal?: AbortSignal): Promise<string> {
+export async function renderMermaidSvg(
+  code: string,
+  signal?: AbortSignal,
+  print = false,
+): Promise<string> {
   return enqueueRender(() => {
     if (signal?.aborted) throw signal.reason;
-    return renderUnchecked(code);
+    return renderUnchecked(code, print);
   });
 }
 
