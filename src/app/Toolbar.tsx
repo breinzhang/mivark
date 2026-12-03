@@ -112,14 +112,17 @@ const ZOOM_OUT = 'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm4.5 10.5L21 21M7.5 10h5';
 const ZOOM_IN = `${ZOOM_OUT}M10 7.5v5`;
 
 function ViewerControls({
+  children,
   label,
   buttons,
 }: {
   label: string;
   buttons: ViewerButton[];
+  children?: React.ReactNode;
 }): React.ReactElement {
   return (
     <div className="mode-switch" role="toolbar" aria-label={label}>
+      {children}
       {buttons.map(({ label, path, active, disabled, run }) => (
         <button
           key={label}
@@ -344,7 +347,9 @@ export function Toolbar(): React.ReactElement | null {
       },
     );
     return (
-      <ViewerControls label={image ? t('imageControls') : t('pdfControls')} buttons={buttons} />
+      <ViewerControls label={image ? t('imageControls') : t('pdfControls')} buttons={buttons}>
+        {image ? null : <SearchButton />}
+      </ViewerControls>
     );
   }
 

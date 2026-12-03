@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { installMockIpc } from './helpers/mock-ipc';
+import { installMockIpc, readAttempts } from './helpers/mock-ipc';
+import { asciiPdf, textPdf } from './helpers/pdf-fixtures';
 
 function twoPagePdf(withOutline: boolean): string {
   const objects = [
@@ -18,14 +19,7 @@ function twoPagePdf(withOutline: boolean): string {
         ]
       : []),
   ];
-  let pdf = '%PDF-1.4\n';
-  const offsets = objects.map((object, index) => {
-    const offset = pdf.length;
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return `${String(offset).padStart(10, '0')} 00000 n \n`;
-  });
-  const size = objects.length + 1;
-  return `${pdf}xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
+  return asciiPdf(objects);
 }
 
 async function openPdf(page: Page, withOutline = false): Promise<void> {
@@ -93,9 +87,14 @@ test('uses an embedded PDF outline to jump to the destination page', async ({ pa
 
 test('restores the PDF reading position after switching tabs', async ({ page }) => {
   await openPdf(page);
-  const pages = page.getByTestId('pdf-viewer').getByLabel('PDF 页面');
+  const pdf = page.getByTestId('pdf-viewer');
+  const pages = pdf.getByLabel('PDF 页面');
+  const currentPage = pdf.getByRole('textbox', { name: '页码' });
   await expect(pages.getByLabel('第 1 页', { exact: true })).toHaveAttribute('data-ready', 'true');
-  await pages.evaluate((element) => (element.scrollTop = 1400));
+  await currentPage.fill('2');
+  await currentPage.press('Enter');
+  await expect(currentPage).toHaveValue('2');
+  await pages.evaluate((element) => (element.scrollTop += 60));
   const position = await pages.evaluate((element) => element.scrollTop);
   expect(position).toBeGreaterThan(1000);
 
@@ -103,6 +102,7 @@ test('restores the PDF reading position after switching tabs', async ({ page }) 
   await expect(pages).toHaveCount(0);
   await page.getByRole('tab', { name: 'example.pdf', exact: true }).click();
   await expect.poll(() => pages.evaluate((element) => element.scrollTop)).toBe(position);
+  await expect(currentPage).toHaveValue('2');
 });
 
 test('renders a PDF when the viewer runtime lacks Promise.withResolvers', async ({ page }) => {
@@ -113,4 +113,326 @@ test('renders a PDF when the viewer runtime lacks Promise.withResolvers', async 
   await expect(
     page.getByTestId('pdf-viewer').getByLabel('第 1 页', { exact: true }),
   ).toHaveAttribute('data-ready', 'true');
+});
+
+async function openTextPdf(page: Page, text: string): Promise<void> {
+  await installMockIpc(page, {
+    files: { '/proj/text.pdf': { kind: 'pdf', text } },
+    allowPdfAssets: true,
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await expect(page.getByTestId('pdf-viewer')).toBeVisible();
+}
+
+test('selects and copies PDF text, then keeps CJK and cross-page highlights aligned through zoom', async ({
+  page,
+  browserName,
+  context,
+  baseURL,
+}) => {
+  const localAssets: string[] = [];
+  const remoteRequests: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== new URL(baseURL!).origin) {
+      remoteRequests.push(url.href);
+      return route.abort();
+    }
+    if (url.pathname.includes('/cmaps/')) localAssets.push(url.pathname);
+    return route.continue();
+  });
+  await openTextPdf(page, textPdf());
+  const pdf = page.getByTestId('pdf-viewer');
+  const first = pdf.locator('[data-pdf-page="1"]');
+  const text = first.locator('.pdf-text-layer').getByText('Common page 1');
+  await expect(text).toBeVisible();
+  const box = (await text.boundingBox())!;
+  await page.mouse.move(box.x + 1, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 12 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('Common page 1');
+
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.keyboard.press('ControlOrMeta+c');
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe('Common page 1');
+  }
+  await page.keyboard.press('ControlOrMeta+f');
+  const find = page.getByRole('textbox', { name: '查找', exact: true });
+  await expect(find).toBeFocused();
+  await find.fill('中文查找');
+  const count = pdf.locator('.search-count');
+  await expect(count).toHaveText('0/2');
+  await find.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(count).toHaveText('0/2');
+  await find.press('Enter');
+  await expect(count).toHaveText('1/2');
+  const measure = () =>
+    pdf.evaluate((viewer) => {
+      const range = Array.from(CSS.highlights.get('mivark-pdf-current') ?? [])[0];
+      if (!(range instanceof Range)) return null;
+      const rect = range.getBoundingClientRect();
+      const canvas = range.startContainer.parentElement
+        ?.closest('.pdf-page')
+        ?.querySelector('canvas');
+      if (!canvas || !viewer.contains(canvas)) return null;
+      const pageBox = canvas.getBoundingClientRect();
+      return {
+        left: (rect.left - pageBox.left) / pageBox.width,
+        top: (rect.top - pageBox.top) / pageBox.height,
+        width: rect.width / pageBox.width,
+      };
+    });
+  await expect.poll(measure).not.toBeNull();
+  const before = (await measure())!;
+  expect(before.left).toBeCloseTo(32 / 300, 2);
+  expect(before.top).toBeCloseTo((600 - 470 - 15) / 600, 2);
+  expect(before.width).toBeGreaterThan(0.15);
+
+  const cjk = first.locator('.pdf-text-layer').getByText('中文查找');
+  await cjk.evaluate((element) => getSelection()?.selectAllChildren(element));
+  await page
+    .getByRole('button', { name: '放大', exact: true })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page.getByTestId('status-bar')).toContainText('125%');
+  await expect.poll(async () => (await measure())?.width).toBeCloseTo(before.width, 2);
+  expect(await measure()).toMatchObject({
+    left: expect.closeTo(before.left, 2),
+    top: expect.closeTo(before.top, 2),
+  });
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('中文查找');
+
+  const currentPage = pdf.getByRole('textbox', { name: '页码' });
+  await find.press('Enter');
+  await expect(count).toHaveText('2/2');
+  await expect(currentPage).toHaveValue('2');
+  await find.press('Shift+Enter');
+  await expect(count).toHaveText('1/2');
+  await expect(currentPage).toHaveValue('1');
+  await find.fill('Bottom marker');
+  await expect(count).toHaveText('0/2');
+  await find.press('Enter');
+  await expect(count).toHaveText('1/2');
+  await expect(first.getByText('Bottom marker')).toBeInViewport();
+  await expect(currentPage).toHaveValue('1');
+  await find.fill('Separate runs');
+  await expect(count).toHaveText('0/2');
+  await find.press('Escape');
+  await expect(find).toBeHidden();
+  await expect
+    .poll(() => pdf.evaluate(() => CSS.highlights.get('mivark-pdf-current')?.size ?? 0))
+    .toBe(0);
+  expect(localAssets).toContainEqual(expect.stringContaining('/UniGB-UCS2-H.bcmap'));
+  expect(remoteRequests).toEqual([]);
+  expect(await readAttempts(page)).toEqual([]);
+});
+
+test('validates PDF page input and keeps a long document without an outline virtualized', async ({
+  page,
+}) => {
+  await openTextPdf(page, textPdf({ pageCount: 180 }));
+  const pdf = page.getByTestId('pdf-viewer');
+  const number = pdf.getByRole('textbox', { name: '页码' });
+  await expect(number).toHaveValue('1');
+  await expect(pdf.getByText('/ 180 页')).toBeVisible();
+  await expect(pdf.getByRole('complementary', { name: 'PDF 缩略图' })).toBeVisible();
+  for (const invalid of ['0', '181', '1.5', '2e1']) {
+    await number.fill(invalid);
+    await number.press('Enter');
+    await expect(number).toHaveAttribute('aria-invalid', 'true');
+    await expect(pdf.getByText('请输入 1–180 的整数页码')).toBeVisible();
+    await expect(pdf.locator('[data-pdf-page="180"]')).toHaveCount(0);
+  }
+  await number.fill('180');
+  await pdf.getByRole('button', { name: '前往' }).click();
+  await expect(number).toHaveValue('180');
+  await expect(number).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(pdf.getByLabel('第 180 页', { exact: true })).toHaveAttribute('data-ready', 'true');
+  expect(await pdf.locator('.pdf-text-layer').count()).toBeLessThan(10);
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  const find = pdf.getByRole('textbox', { name: '查找', exact: true });
+  await find.fill('中文查找');
+  await expect(pdf.locator('.search-count')).toHaveText('0/1');
+  await find.press('Enter');
+  await expect(pdf.locator('.search-count')).toHaveText('1/1');
+  await expect(number).toHaveValue('180');
+});
+
+test('keeps image-only PDF scans readable and reports that they contain no searchable text', async ({
+  page,
+}) => {
+  await openTextPdf(page, textPdf({ pageCount: 1, scan: true }));
+  const pdf = page.getByTestId('pdf-viewer');
+  await expect(pdf.getByLabel('第 1 页', { exact: true })).toHaveAttribute('data-ready', 'true');
+  await expect(pdf.locator('.pdf-text-layer span')).toHaveCount(0);
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  await pdf.getByRole('textbox', { name: '查找', exact: true }).fill('文字');
+  await expect(pdf.getByText('无可搜索文字')).toBeVisible();
+  await expect(pdf.getByRole('button', { name: '下一个匹配' })).toBeDisabled();
+  await expect(pdf.getByRole('button', { name: '上一个匹配' })).toBeDisabled();
+});
+
+test('keeps the open PDF search and page controls localized when switching languages', async ({
+  page,
+}) => {
+  await openTextPdf(page, textPdf({ pageCount: 1, scan: true }));
+  const pdf = page.getByTestId('pdf-viewer');
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  const search = pdf.getByRole('search');
+  await search.getByRole('textbox', { name: '查找' }).fill('draft');
+  await expect(search.getByText('无可搜索文字')).toBeVisible();
+
+  await page.keyboard.press('Control+,');
+  const settings = page.getByRole('dialog');
+  await settings.getByRole('button', { name: /^界面语言 / }).click();
+  await settings.getByRole('radio', { name: 'English' }).click();
+  await settings.getByRole('button', { name: 'Done' }).click();
+
+  await expect(pdf).toHaveAccessibleName('PDF viewer');
+  await expect(search.getByRole('textbox', { name: 'Find' })).toHaveValue('draft');
+  await expect(search.getByText('No searchable text')).toBeVisible();
+  const number = pdf.getByRole('textbox', { name: 'Page number' });
+  await number.fill('2');
+  await number.press('Enter');
+  await expect(pdf.getByText('Enter a whole number from 1 to 1')).toBeVisible();
+
+  await page.keyboard.press('Control+,');
+  await settings.getByRole('button', { name: /^Language / }).click();
+  await settings.getByRole('radio', { name: '日本語' }).click();
+  await settings.getByRole('button', { name: '完了' }).click();
+
+  await expect(search.getByRole('textbox', { name: '検索' })).toHaveValue('draft');
+  await expect(search.getByText('検索できるテキストがありません')).toBeVisible();
+  await expect(pdf.getByRole('textbox', { name: 'ページ番号' })).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  );
+});
+
+test('aligns fallback highlights on a rotated PDF when CSS Highlights is unavailable', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(CSS, 'highlights', { configurable: true, value: undefined });
+  });
+  await openTextPdf(page, textPdf({ rotate: true }));
+  const pdf = page.getByTestId('pdf-viewer');
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  const search = pdf.getByRole('textbox', { name: '查找', exact: true });
+  await search.fill('Common');
+  await expect(pdf.locator('.search-count')).toHaveText('0/2');
+  await search.press('Enter');
+  const mark = pdf.locator('[data-pdf-page="1"] .pdf-match.current');
+  await expect(mark).toBeVisible();
+  const rectangle = (await mark.boundingBox())!;
+  const canvas = (await pdf.getByLabel('第 1 页', { exact: true }).boundingBox())!;
+  expect(rectangle.height).toBeGreaterThan(rectangle.width);
+  expect((rectangle.x - canvas.x) / canvas.width).toBeCloseTo(550 / 600, 1);
+  expect((rectangle.y - canvas.y) / canvas.height).toBeCloseTo(32 / 300, 2);
+  await search.press('Escape');
+  await expect(mark).toHaveCount(0);
+});
+
+test('cancels an in-flight text stream when search closes and the worker when switching or closing tabs', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const calls = { started: 0, cancelled: 0, terminated: 0 };
+    Object.assign(window, { pdfCancellation: calls });
+    const PdfWorker = Worker;
+    window.Worker = class extends PdfWorker {
+      private heldStreams = new Set<number>();
+      private pdf = false;
+
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (options?.name !== 'mivark-pdf') return;
+        this.pdf = true;
+        this.addEventListener('message', (event) => {
+          const { stream, streamId } = event.data ?? {};
+          // Leave request and cancellation acknowledgements intact. Hold the
+          // text response for a page outside the visible/overscan range.
+          if (this.heldStreams.has(streamId) && (stream === 3 || stream === 4)) {
+            event.stopImmediatePropagation();
+          }
+        });
+      }
+
+      postMessage(
+        message: {
+          action?: string;
+          stream?: number;
+          streamId: number;
+          data?: { pageIndex?: number };
+        },
+        options?: StructuredSerializeOptions | Transferable[],
+      ): void {
+        if (this.pdf && message.action === 'GetTextContent' && message.data?.pageIndex === 8) {
+          this.heldStreams.add(message.streamId);
+          calls.started++;
+        }
+        if (this.heldStreams.has(message.streamId) && message.stream === 1) calls.cancelled++;
+        if (Array.isArray(options)) super.postMessage(message, options);
+        else super.postMessage(message, options);
+      }
+
+      terminate(): void {
+        if (this.pdf) calls.terminated++;
+        super.terminate();
+      }
+    };
+  });
+  await installMockIpc(page, {
+    files: {
+      '/proj/long.pdf': { kind: 'pdf', text: textPdf({ pageCount: 20 }) },
+      '/proj/scan.pdf': { kind: 'pdf', text: textPdf({ pageCount: 1, scan: true }) },
+    },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+
+  const numbers = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            pdfCancellation: { started: number; cancelled: number; terminated: number };
+          }
+        ).pdfCancellation,
+    );
+  const find = page.getByRole('textbox', { name: '查找', exact: true });
+  const openSearch = async (term: string) => {
+    await page.getByRole('button', { name: '搜索文档' }).click();
+    await find.fill(term);
+  };
+  await page.getByRole('tab', { name: 'long.pdf' }).click();
+  await expect(page.getByTestId('pdf-viewer')).toBeVisible();
+  const initial = await numbers();
+
+  await openSearch('Common');
+  await expect.poll(async () => (await numbers()).started).toBe(1);
+  await find.press('Escape');
+  await expect.poll(async () => (await numbers()).cancelled).toBe(1);
+  await expect(find).toBeHidden();
+
+  await openSearch('Separate');
+  await expect.poll(async () => (await numbers()).started).toBe(2);
+  await page.getByRole('tab', { name: 'scan.pdf' }).click();
+  await expect.poll(async () => (await numbers()).terminated).toBeGreaterThan(initial.terminated);
+  await openSearch('Separate');
+  await expect(page.getByText('无可搜索文字')).toBeVisible();
+
+  const beforeClosing = await numbers();
+  await page.getByRole('tab', { name: 'long.pdf' }).click();
+  await openSearch('Common');
+  await expect.poll(async () => (await numbers()).started).toBe(3);
+  await page.getByRole('button', { name: '关闭 long.pdf' }).click();
+  await expect(page.getByRole('tab', { name: 'long.pdf' })).toHaveCount(0);
+  await expect
+    .poll(async () => (await numbers()).terminated)
+    .toBeGreaterThan(beforeClosing.terminated + 1);
 });

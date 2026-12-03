@@ -9,6 +9,7 @@ export interface MockFile {
 export interface MockSpec {
   files: Record<string, MockFile>;
   shareOpenerDisk?: boolean;
+  allowPdfAssets?: boolean;
 }
 
 /**
@@ -18,7 +19,7 @@ export interface MockSpec {
  * assertions (no remote fetches) can be made.
  */
 export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec): Promise<void> {
-  await page.addInitScript(({ files: seedFiles, shareOpenerDisk }) => {
+  await page.addInitScript(({ files: seedFiles, shareOpenerDisk, allowPdfAssets }) => {
     const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
     const files: Record<string, MockFile> = openerFiles ?? seedFiles;
     const sha = (s: string): string => {
@@ -269,11 +270,23 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
     (window as unknown as Record<string, unknown>).__MIVARK_MOCK_FILES__ = files;
     (window as unknown as Record<string, unknown>).__MIVARK_ATTEMPTS__ = attempts;
     (window as unknown as Record<string, unknown>).__MIVARK_CALLS__ = calls;
-    // Count any attempt to touch the network.
-    window.fetch = ((...args: unknown[]) => {
+    const fetchLocal = window.fetch.bind(window);
+    // Allow only bundled PDF assets in opted-in tests. Continue blocking external access.
+    window.fetch = (...args) => {
+      if (allowPdfAssets && typeof args[0] === 'string') {
+        const target = new URL(args[0], location.href);
+        if (
+          target.origin === location.origin &&
+          /^\/(?:node_modules\/pdfjs-dist|pdf-assets)\/(?:cmaps|standard_fonts|iccs|wasm)\//.test(
+            target.pathname,
+          )
+        ) {
+          return fetchLocal(...args);
+        }
+      }
       attempts.push(`fetch:${String(args[0])}`);
       return Promise.reject(new TypeError('network disabled in e2e'));
-    }) as typeof window.fetch;
+    };
   }, spec);
 }
 

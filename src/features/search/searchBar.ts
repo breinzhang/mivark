@@ -1,4 +1,5 @@
 import { subscribeLocale, t } from '../../shared/i18n/locale';
+import type { MessageKey } from '../../shared/i18n/messages';
 import { SearchQuery } from '@codemirror/search';
 
 const icons = {
@@ -55,6 +56,7 @@ function field(name: string): HTMLInputElement {
 
 export function createSearchBar({
   query: initialQuery,
+  literal = false,
   onQuery,
   navigate,
   close,
@@ -62,13 +64,15 @@ export function createSearchBar({
   replace,
 }: {
   query?: SearchQuery;
+  literal?: boolean;
   onQuery(query: SearchQuery): void;
   navigate(direction: 1 | -1): void;
   close(): void;
   selectAll?: () => void;
   replace?: (all: boolean) => void;
 }) {
-  let query = initialQuery ?? new SearchQuery({ search: '' });
+  let query = initialQuery ?? new SearchQuery({ search: '', literal });
+  let countStatus: MessageKey | undefined;
   const dom = element('div', 'document-search');
   dom.setAttribute('role', 'search');
 
@@ -83,8 +87,11 @@ export function createSearchBar({
     wholeWord: { icon: 'word', label: 'wholeWord' },
     regexp: { icon: 'regex', label: 'regexp' },
   } as const;
-  const toggles = Object.entries(options).map(([key, option]) => {
-    const flag = key as keyof typeof options;
+  const flags = literal
+    ? (['caseSensitive'] as const)
+    : (Object.keys(options) as (keyof typeof options)[]);
+  const toggles = flags.map((flag) => {
+    const option = options[flag];
     const control = button(option.icon, () => {
       commit({ [flag]: !query[flag] });
     });
@@ -185,17 +192,23 @@ export function createSearchBar({
     labelButton(replaceAll, t('replaceAll'));
     updateReplaceLabel();
     updateValidity();
+    if (countStatus) count.value = t(countStatus);
   }
 
-  function setCount(index: number, total: number, capped = false) {
-    count.value = query.search && !query.valid ? '—' : `${index}/${total}${capped ? '+' : ''}`;
+  function setCount(index: number, total: number, capped = false, status?: MessageKey) {
+    countStatus = status;
+    count.value = status
+      ? t(status)
+      : query.search && !query.valid
+        ? '—'
+        : `${index}/${total}${capped ? '+' : ''}`;
     previous.disabled = next.disabled = replaceOne.disabled = replaceAll.disabled = total === 0;
     if (select) select.disabled = total === 0;
   }
 
   find.oninput = replacement.oninput = () => commit();
   dom.onkeydown = (event) => {
-    if (event.isComposing) return;
+    if (event.isComposing || (event.key === 'Enter' && event.keyCode === 229)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

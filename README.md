@@ -39,7 +39,8 @@
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
 - **PDF Viewer (Read-Only)**
-  - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
+  - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom. Enter a page number to jump directly to it.
+  - Use the toolbar or **⌘/Ctrl+F** to find embedded text across pages. Select text on a page and use **⌘/Ctrl+C** to copy it. Image-only scans require a text layer from an OCR tool for these features.
 - **Desktop Workflow**
   - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.

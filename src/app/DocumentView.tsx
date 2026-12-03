@@ -86,7 +86,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
     case 'pdf':
       content = doc.file ? (
         <PdfViewer
-          key={doc.file.path}
+          key={JSON.stringify([doc.file.path, doc.file.fileToken])}
           docId={doc.id}
           path={doc.file.path}
           fileToken={doc.file.fileToken}
@@ -123,7 +123,13 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       className="document-view"
       data-kind={doc.kind}
       data-search-scope={
-        doc.kind === 'markdown' ? doc.mode : doc.kind === 'json' ? doc.jsonMode : undefined
+        doc.kind === 'markdown'
+          ? doc.mode
+          : doc.kind === 'json'
+            ? doc.jsonMode
+            : doc.kind === 'pdf'
+              ? 'pdf'
+              : undefined
       }
       onFocusCapture={rememberPane}
       onPointerDownCapture={rememberPane}

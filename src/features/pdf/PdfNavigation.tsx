@@ -1,5 +1,5 @@
 import { useTranslation } from '../../shared/i18n/react';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PdfCanvas } from './PdfCanvas';
@@ -82,16 +82,24 @@ export function PdfNavigation({
   reportError(): void;
 }): React.ReactElement {
   const t = useTranslation();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const follow = async (destination: OutlineNode['dest']) => {
     try {
       const target =
         typeof destination === 'string' ? await pdf.getDestination(destination) : destination;
       const page = target?.[0];
       const index = typeof page === 'number' ? page : page ? await pdf.getPageIndex(page) : -1;
+      if (!mounted.current) return;
       if (Number.isInteger(index) && index >= 0 && index < pdf.numPages) jump(index);
       else reportError();
     } catch {
-      reportError();
+      if (mounted.current) reportError();
     }
   };
 

@@ -15,6 +15,9 @@ import { useAppStore } from '../../documents/store';
 import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { pageRatio, PdfCanvas } from './PdfCanvas';
 import { PdfNavigation, type OutlineNode } from './PdfNavigation';
+import { PdfPageNumber } from './PdfPageNumber';
+import { PdfTextLayer } from './PdfTextLayer';
+import { usePdfSearch } from './pdfSearch';
 
 const assets = new URL(
   import.meta.env.DEV ? '/node_modules/pdfjs-dist/' : 'pdf-assets/',
@@ -52,24 +55,33 @@ function PdfPages({
   const scroll = useRef<HTMLDivElement>(null);
   const pageList = useRef<HTMLDivElement>(null);
   const viewer = useRef<HTMLElement>(null);
+  const searchHost = useRef<HTMLDivElement>(null);
   const ratios = useRef(new Map<number, number>());
   const previousWidth = useRef(0);
-  const [availableWidth, setAvailableWidth] = useState(0);
+  const [{ width: availableWidth, height: availableHeight }, setAvailableSize] = useState({
+    width: 0,
+    height: 0,
+  });
   const pageWidth = Math.max(1, Math.min(900, availableWidth - 32) * zoom);
   const zoomBy = useAppStore((s) => s.zoomBy);
   const pushToast = useAppStore((s) => s.pushToast);
+  const lastPageHeight = Math.round(pageWidth * (ratios.current.get(pdf.numPages - 1) ?? ratio));
   const pages = useVirtualizer({
     count: pdf.numPages,
     getScrollElement: () => scroll.current,
     estimateSize: (index) =>
       Math.round(pageWidth * (ratios.current.get(index) ?? ratio)) + PAGE_GAP,
     overscan: 2,
+    paddingStart: PAGE_GAP,
+    scrollPaddingStart: PAGE_GAP,
+    // A short last page still needs enough scroll range to align with the top.
+    paddingEnd: pdf.numPages > 1 ? Math.max(0, availableHeight - lastPageHeight - 2 * PAGE_GAP) : 0,
   });
 
   useLayoutEffect(() => {
     const pane = scroll.current;
     if (!pane) return;
-    const measure = () => setAvailableWidth(pane.clientWidth);
+    const measure = () => setAvailableSize({ width: pane.clientWidth, height: pane.clientHeight });
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
     measure();
@@ -81,8 +93,9 @@ function PdfPages({
     const oldWidth = previousWidth.current;
     previousWidth.current = pageWidth;
     if (!pane || oldWidth === pageWidth) return;
-    const anchor = oldWidth > 1 ? pages.getVirtualItemForOffset(pane.scrollTop) : undefined;
-    const offset = anchor ? pane.scrollTop - anchor.start : 0;
+    const anchor =
+      oldWidth > 1 ? pages.getVirtualItemForOffset(pane.scrollTop + PAGE_GAP) : undefined;
+    const offset = anchor ? pane.scrollTop + PAGE_GAP - anchor.start : 0;
     pages.measure();
     if (!anchor || pane.scrollTop === 0) return;
     const frame = requestAnimationFrame(() => {
@@ -115,6 +128,21 @@ function PdfPages({
     [pageWidth, pages],
   );
 
+  const jump = useCallback(
+    (index: number) => pages.scrollToIndex(index, { align: 'start' }),
+    [pages],
+  );
+  const reveal = useCallback(
+    (index: number) => {
+      const top = (pages.scrollOffset ?? 0) + PAGE_GAP;
+      // On the current page the text layer can scroll directly to the match.
+      if (pages.getVirtualItemForOffset(top)?.index !== index) jump(index);
+    },
+    [jump, pages],
+  );
+  const search = usePdfSearch(pdf, searchHost, scroll, reveal);
+  const currentPage =
+    (pages.getVirtualItemForOffset((pages.scrollOffset ?? 0) + PAGE_GAP)?.index ?? 0) + 1;
   return (
     <section
       className="pdf-viewer"
@@ -122,31 +150,45 @@ function PdfPages({
       data-testid="pdf-viewer"
       ref={viewer}
     >
-      {navigationOpen ? (
-        <PdfNavigation
-          pdf={pdf}
-          outline={outline}
-          jump={(index) => pages.scrollToIndex(index, { align: 'start' })}
-          reportError={() => pushToast(t('pdfOutlineFailed'))}
-        />
-      ) : null}
-      <div className="pdf-scroll" ref={scroll} tabIndex={0} aria-label={t('pdfPages')}>
-        <div
-          className="pdf-virtual-list pdf-pages"
-          ref={pageList}
-          style={{ height: pages.getTotalSize(), minWidth: pageWidth + 32 }}
-        >
-          {availableWidth > 0
-            ? pages.getVirtualItems().map(({ index, start, size }) => (
-                <div
-                  className="pdf-page"
-                  key={index}
-                  style={{ top: start, width: pageWidth, height: size - PAGE_GAP }}
-                >
-                  <PdfCanvas pdf={pdf} index={index} width={pageWidth} onSize={setPageRatio} />
-                </div>
-              ))
-            : null}
+      <PdfPageNumber current={currentPage} total={pdf.numPages} jump={jump} />
+      <div ref={searchHost} />
+      <div className="pdf-content">
+        {navigationOpen ? (
+          <PdfNavigation
+            pdf={pdf}
+            outline={outline}
+            jump={jump}
+            reportError={() => pushToast(t('pdfOutlineFailed'))}
+          />
+        ) : null}
+        <div className="pdf-scroll" ref={scroll} tabIndex={0} aria-label={t('pdfPages')}>
+          <div
+            className="pdf-virtual-list pdf-pages"
+            ref={pageList}
+            style={{ height: pages.getTotalSize(), minWidth: pageWidth + 32 }}
+          >
+            {availableWidth > 0
+              ? pages.getVirtualItems().map(({ index, start, size }) => (
+                  <div
+                    className="pdf-page"
+                    key={index}
+                    data-pdf-page={index + 1}
+                    style={{ top: start, width: pageWidth, height: size - PAGE_GAP }}
+                  >
+                    <PdfCanvas pdf={pdf} index={index} width={pageWidth} onSize={setPageRatio} />
+                    <PdfTextLayer
+                      pdf={pdf}
+                      index={index}
+                      width={pageWidth}
+                      height={size - PAGE_GAP}
+                      matches={search.byPage.get(index)}
+                      current={search.current?.page === index ? search.current : undefined}
+                      scroll={scroll}
+                    />
+                  </div>
+                ))
+              : null}
+          </div>
         </div>
       </div>
     </section>
