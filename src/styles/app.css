@@ -2609,6 +2609,92 @@
 }
 
 @layer overlays {
+  .quick-open {
+    inset: min(14vh, 110px) 0 auto;
+    width: min(560px, calc(100% - 32px));
+    max-height: calc(100% - min(14vh, 110px) - 24px);
+    margin: 0 auto;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg-elevated);
+    color: var(--fg);
+    box-shadow: var(--shadow-lg);
+  }
+  .quick-open[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .quick-open:modal {
+    overscroll-behavior: contain;
+  }
+  .quick-open::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(12 15 24 / 28%);
+  }
+  .quick-open h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .quick-open input {
+    flex: none;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+  }
+  .quick-open ul {
+    min-height: 0;
+    max-height: 360px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .quick-open li {
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .quick-open li:hover {
+    background: var(--bg-hover);
+  }
+  .quick-open li[aria-selected='true'] {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .quick-open li > * {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .quick-open small,
+  .quick-open [role='status'] {
+    color: var(--fg-muted);
+    font-size: 12px;
+  }
+  .quick-open small:empty {
+    display: none;
+  }
+  .quick-open footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .quick-open footer button {
+    flex: none;
+  }
+
   /* ---------- banners ---------- */
   .guard-banner {
     padding: 8px 14px;

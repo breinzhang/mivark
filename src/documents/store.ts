@@ -48,7 +48,13 @@ import {
 
 export interface ModalState {
   kind:
-    'about' | 'conflict' | 'confirm-close' | 'overwrite' | 'confirm-folder' | 'open-folder-window';
+    | 'conflict'
+    | 'about'
+    | 'quick-open'
+    | 'confirm-close'
+    | 'overwrite'
+    | 'confirm-folder'
+    | 'open-folder-window';
   docId: string;
   targetPath?: string;
   /** Version observed at targetPath. Null when the target cannot be overwritten. */
@@ -189,13 +195,14 @@ function serializeDiskChange<T>(docId: string, task: () => Promise<T>): Promise<
  */
 const openInFlight = new Map<string, Promise<OpenResult>>();
 
-function openDocumentOnce(path: string): Promise<OpenResult> {
-  const existing = openInFlight.get(path);
+function openDocumentOnce(path: string, exactPath?: boolean): Promise<OpenResult> {
+  const key = exactPath ? 'exact:' + path : path;
+  const existing = openInFlight.get(key);
   if (existing) return existing;
-  const call = invoke('open_document', { path }).finally(() => {
-    if (openInFlight.get(path) === call) openInFlight.delete(path);
+  const call = invoke('open_document', exactPath ? { path, exactPath } : { path }).finally(() => {
+    if (openInFlight.get(key) === call) openInFlight.delete(key);
   });
-  openInFlight.set(path, call);
+  openInFlight.set(key, call);
   return call;
 }
 
@@ -258,6 +265,7 @@ export interface AppStore {
       markdownFragment?: string;
       editNewMarkdown?: boolean;
       restoredTab?: RememberedTab;
+      exactPath?: boolean;
       canOpen?: () => boolean;
     },
   ): Promise<void>;
@@ -309,6 +317,7 @@ export interface AppStore {
       | 'settings'
       | 'about'
       | 'open'
+      | 'quick-open'
       | 'new'
       | 'new-json'
       | 'save'
@@ -329,7 +338,7 @@ export interface AppStore {
   syncPrefsFromStorage(): void;
   clearRecentFiles(): void;
   syncRecentFiles(): void;
-  openRecent(entry: RecentEntry): Promise<void>;
+  openRecent(entry: RecentEntry, canOpen?: () => boolean): Promise<void>;
   workspaceAction(root: string, action: WorkspaceAction): Promise<string | null>;
 }
 
@@ -1231,7 +1240,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           continue;
         }
         try {
-          const open = await openDocumentOnce(path);
+          const open = await openDocumentOnce(path, opts?.exactPath);
           if (!canOpen()) return;
           if (mutatingPath && pathsWithin(open.identity.path, mutatingPath)) continue;
           if (targetIsBeingSaved(open.identity.path, !!restored)) continue;
@@ -1535,7 +1544,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       if (!get().workspaceDir) return;
       workspaceEpoch++;
       restoringWorkspace = false;
-      set({ workspaceDir: null });
+      set(({ modal }) => ({
+        workspaceDir: null,
+        modal: modal?.kind === 'quick-open' ? null : modal,
+      }));
     },
     setExplorerVisible: (explorerVisible) => set({ explorerVisible }),
 
@@ -1896,6 +1908,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     requestWindowClose: async () => {
       if (closingWindow) return;
       closingWindow = true;
+      if (get().modal?.kind === 'quick-open') set({ modal: null });
       try {
         while (true) {
           flushAllEditors();
@@ -1977,6 +1990,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const { kind, docId } = modal;
       if (kind === 'conflict') {
         if (action === 'cancel' && !resolvingDiskChange) set({ modal: modal.returnTo ?? null });
+        return;
+      }
+      if (kind === 'quick-open') {
+        if (action === 'cancel') set({ modal: null });
         return;
       }
       if (kind === 'about') {
@@ -2122,6 +2139,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     runMenuAction: async (action) => {
       const store = get();
+      if (
+        store.modal?.kind === 'quick-open' &&
+        action !== 'open-folder' &&
+        action !== 'close-folder'
+      )
+        return;
       const activeId = store.activeId;
       switch (action) {
         case 'settings':
@@ -2129,6 +2152,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           break;
         case 'about':
           set({ modal: { kind: 'about', docId: '' } });
+          break;
+        case 'quick-open':
+          if (!closingWindow && !store.modal && !store.settingsOpen && !store.recoveryOpen)
+            set({ modal: { kind: 'quick-open', docId: '' } });
           break;
         case 'open': {
           const paths = await invoke('pick_open_files');
@@ -2242,11 +2269,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     syncRecentFiles: () => set({ recentFiles: loadRecent() }),
 
-    openRecent: async (entry) => {
+    openRecent: async (entry, canOpen) => {
+      const epoch = workspaceEpoch;
       const [path] = await invoke('authorize_paths', { paths: [entry.path] });
-      if (!path) return;
+      if (!path || (canOpen && (epoch !== workspaceEpoch || !canOpen()))) return;
       if (!entry.directory) {
-        await get().openPaths([path]);
+        await get().openPaths([path], { canOpen });
         return;
       }
       if (!(await invoke('path_is_directory', { path }))) throw new Error(t('notFolder'));

@@ -30,6 +30,7 @@ export default defineConfig({
         '**/markdown-outline.spec.ts',
         '**/milkdown-roundtrip.spec.ts',
         '**/pdf.spec.ts',
+        '**/quick-open.spec.ts',
         '**/smoke.spec.ts',
         '**/theme.spec.ts',
         '**/typora-wysiwyg.spec.ts',

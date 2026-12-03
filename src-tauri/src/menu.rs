@@ -173,6 +173,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<M
     let open = MenuItemBuilder::with_id("mivark-open", t("menuOpenFile"))
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let quick_open = MenuItemBuilder::with_id("mivark-quick-open", t("menuQuickOpen"))
+        .accelerator("CmdOrCtrl+P")
+        .build(app)?;
     let open_folder = MenuItemBuilder::with_id("mivark-open-folder", t("menuOpenFolder"))
         // Alt-based: "Ctrl+CmdOrCtrl+O" degenerates to Ctrl+O on Windows and
         // collides with 打开文件 (N7).
@@ -218,6 +221,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<M
 
     let file = SubmenuBuilder::with_id(app, FILE_MENU, t("menuFile"))
         .item(&open)
+        .item(&quick_open)
         .item(&open_folder)
         .item(&recent_files)
         .item(&recent_folders)
@@ -269,6 +273,7 @@ pub fn setup_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             .or_else(|| action.strip_prefix(RECENT_FOLDER_ITEM).map(|path| (path, true)));
         let payload = match action {
             "mivark-open" => Some("open"),
+            "mivark-quick-open" => Some("quick-open"),
             "mivark-open-folder" => Some("open-folder"),
             "mivark-new" => Some("new"),
             "mivark-new-json" => Some("new-json"),

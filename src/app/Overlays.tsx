@@ -4,6 +4,7 @@ import { describeGuardBanner } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
 import { DiskConflict } from './DiskConflict';
+import { QuickOpen } from './QuickOpen';
 
 export function Modals(): React.ReactElement | null {
   const t = useTranslation();
@@ -16,7 +17,7 @@ export function Modals(): React.ReactElement | null {
   const [overwriting, setOverwriting] = useState(false);
 
   useEffect(() => {
-    if (!modal || modal.kind === 'conflict') return;
+    if (!modal || modal.kind === 'conflict' || modal.kind === 'quick-open') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') void resolve('cancel');
     };
@@ -25,6 +26,7 @@ export function Modals(): React.ReactElement | null {
   }, [modal, resolve]);
 
   if (!modal) return null;
+  if (modal.kind === 'quick-open') return <QuickOpen modal={modal} />;
   const doc = docs.find((d) => d.id === modal.docId);
   if (modal.kind === 'conflict') return <DiskConflict key={modal.docId} modal={modal} doc={doc} />;
   const title = doc?.file?.displayName ?? t('untitled');

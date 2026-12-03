@@ -147,7 +147,7 @@ export function useAppEvents(): void {
                   (item) => item.path === recent.path && item.directory === recent.directory,
                 )
               : undefined;
-        if (entry) {
+        if (entry && (entry.directory || store.modal?.kind !== 'quick-open')) {
           void fireOnce(`${action}:${entry.path}`, () =>
             store.openRecent(entry).catch((error: unknown) =>
               store.pushToast(

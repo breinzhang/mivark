@@ -95,7 +95,35 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       save_text_document: 0,
       confirm_close: 0,
     };
+    let nextScan = 0;
+    const scans = new Map<string, string>();
     const backend = {
+      begin_quick_open: async ({ root }: { root: string }) => {
+        const id = String(++nextScan);
+        scans.set(id, root);
+        return id;
+      },
+      scan_quick_open: async ({ id }: { id: string }) => {
+        const root = scans.get(id);
+        if (!root) return null;
+        scans.delete(id);
+        const prefix = root.endsWith('/') ? root : root + '/';
+        return {
+          files: Object.keys(files).flatMap((path) => {
+            const relativePath = path.slice(prefix.length);
+            return path.startsWith(prefix) &&
+              kindOf(path) &&
+              !relativePath.split('/').some((part) => part.startsWith('.'))
+              ? [{ path, relativePath }]
+              : [];
+          }),
+          truncated: false,
+          skipped: 0,
+        };
+      },
+      cancel_quick_open: async ({ id }: { id: string }) => {
+        scans.delete(id);
+      },
       list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
       path_is_directory: ({ path }: { path: string }) =>
         Promise.resolve(listDir(path).entries.length > 0 || path === '/proj'),

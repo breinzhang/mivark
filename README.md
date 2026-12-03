@@ -45,6 +45,7 @@
   - Use the toolbar or **⌘/Ctrl+F** to find embedded text across pages. Select text on a page and use **⌘/Ctrl+C** to copy it. Image-only scans require a text layer from an OCR tool for these features.
 - **Desktop Workflow**
   - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
+  - Press **⌘/Ctrl+P** to find a file by name or relative path in the current project. Use the arrow keys and Enter to open it. With no project open, the same shortcut searches open tabs and recent files. Esc closes the panel. Project scanning skips dotfiles and symbolic links and indicates when its limits are reached.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
   - Drop files and folders together, or pass several paths to the CLI. Mivark handles folder choices first, then opens the files in input order in the receiving window. Choosing a new window opens the folder there. Cancelling a folder or encountering an invalid item lets the rest of the batch continue.
   - **Crash recovery** keeps local checkpoints of edited Markdown and JSON tabs, including untitled tabs. The status bar shows the latest checkpoint and opens the recovery list. Recover or discard individual drafts after restart. If the source changed or disappeared, use the disk comparison to decide how to proceed. Recovery leaves source files untouched until you explicitly save.

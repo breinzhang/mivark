@@ -14,8 +14,25 @@ export function useShortcuts(): void {
     let foldChordAt = 0;
     const onKey = (e: KeyboardEvent) => {
       const store = useAppStore.getState();
-      if (store.modal?.kind === 'conflict' || store.recoveryOpen) return;
       const mod = e.metaKey || e.ctrlKey;
+      if (
+        mod &&
+        !(e.metaKey && e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'p'
+      ) {
+        if (e.isComposing) return;
+        e.preventDefault();
+        if (!e.repeat) fireOnce('quick-open', () => void store.runMenuAction('quick-open'));
+        return;
+      }
+      if (
+        store.modal?.kind === 'conflict' ||
+        store.modal?.kind === 'quick-open' ||
+        store.recoveryOpen
+      )
+        return;
       const activeId = store.activeId;
       // Ctrl+Tab cycles tabs (both platforms per spec). Must be checked
       // BEFORE the mod branch: mod includes ctrlKey, so the old placement

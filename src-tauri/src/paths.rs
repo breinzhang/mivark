@@ -61,6 +61,14 @@ impl PathRegistry {
             .insert(path.to_path_buf());
     }
 
+    pub fn has_directory(&self, path: &Path) -> bool {
+        self.dirs
+            .lock()
+            .expect("path registry poisoned")
+            .iter()
+            .any(|dir| dir == path)
+    }
+
     pub fn has_exact(&self, path: &Path) -> bool {
         self.inner
             .lock()

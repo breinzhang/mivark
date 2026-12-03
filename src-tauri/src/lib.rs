@@ -8,6 +8,7 @@ mod fonts;
 mod locale;
 mod menu;
 mod paths;
+mod quick_open;
 mod session;
 mod types;
 mod watch;
@@ -205,6 +206,9 @@ pub fn run() {
             session::forget_unsaved_tab,
             commands::pick_folder,
             commands::list_directory,
+            quick_open::begin_quick_open,
+            quick_open::scan_quick_open,
+            quick_open::cancel_quick_open,
             drafts::draft_list,
             drafts::draft_checkpoint,
             drafts::draft_claim_session,

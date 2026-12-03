@@ -28,6 +28,18 @@ export type WorkspaceAction =
   | { kind: 'transfer'; path: string; parent: string; cut: boolean }
   | { kind: 'trash'; path: string };
 
+export interface QuickOpenIndex {
+  files: { path: string; relativePath: string }[];
+  truncated: boolean;
+  skipped: number;
+}
+
+interface QuickOpenIpcBackend {
+  begin_quick_open(args: { root: string }): Promise<string>;
+  scan_quick_open(args: { id: string }): Promise<QuickOpenIndex | null>;
+  cancel_quick_open(args: { id: string }): Promise<void>;
+}
+
 interface DraftIpcBackend {
   forget_unsaved_tab(args: { id: string }): Promise<void>;
   draft_claim_session(args: { id: string; version: string | null }): Promise<void>;
@@ -38,7 +50,7 @@ interface DraftIpcBackend {
   draft_clear(args: { id: string }): Promise<void>;
 }
 
-export interface IpcBackend extends Partial<DraftIpcBackend> {
+export interface IpcBackend extends Partial<DraftIpcBackend & QuickOpenIpcBackend> {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
     locale: Locale;
@@ -103,7 +115,7 @@ export interface IpcBackend extends Partial<DraftIpcBackend> {
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
 }
 
-type Commands = IpcBackend & DraftIpcBackend;
+type Commands = IpcBackend & DraftIpcBackend & QuickOpenIpcBackend;
 export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;

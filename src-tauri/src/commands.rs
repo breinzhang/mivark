@@ -18,6 +18,7 @@ use crate::watch::WatchService;
 
 pub struct AppState {
     pub paths: PathRegistry,
+    pub quick_open: crate::quick_open::QuickOpenScans,
     pub workspace_files: Mutex<()>,
     pub drafts: crate::drafts::DraftStore,
     pub assets: AssetRegistry,
@@ -35,6 +36,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             paths: PathRegistry::new(),
+            quick_open: crate::quick_open::QuickOpenScans::default(),
             workspace_files: Mutex::new(()),
             drafts: crate::drafts::DraftStore::default(),
             assets: AssetRegistry::new(),
@@ -87,6 +89,7 @@ impl AppState {
 
     pub fn remove_pending_for_window(&self, label: &str) {
         self.take_pending_for_window(label);
+        self.quick_open.cancel(label, None);
         self.pending_folders
             .lock()
             .expect("pending folders poisoned")
