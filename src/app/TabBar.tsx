@@ -318,6 +318,7 @@ export function TabBar(): React.ReactElement {
           aria-label={doc ? t('closeNamedTab', { title }) : t('closeWelcomeTab')}
           onClick={(event) => {
             event.stopPropagation();
+            event.currentTarget.focus({ preventScroll: true });
             closeTabs([id]);
           }}
         >

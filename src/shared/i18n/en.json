@@ -199,6 +199,7 @@
   "mixedLineEndings": "Mixed line endings",
   "formatChanged": "The document changed during formatting. Try again.",
   "openWindowFailed": "Could not open a new window: {error}",
+  "windowActionFailed": "Window action failed: {error}",
   "saveTabChanged": "The document changed while saving. The tab is still open. Save again.",
   "pagedOverwriteDenied": "This read-only preview cannot replace the file.",
   "saveWindowChanged": "A document changed while saving. The window is still open. Save again.",

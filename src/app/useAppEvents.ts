@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { draftsSupported, hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
 import { isDirty, isTextDocument } from '../documents/model';
-import { PROJECTS_KEY, useAppStore } from '../documents/store';
+import { hasBlockingDialog, PROJECTS_KEY, useAppStore } from '../documents/store';
 import { isFileError, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { fireOnce } from './actionDedup';
@@ -132,9 +132,9 @@ export function useAppEvents(): void {
     void listen('mivark://menu', (payload) => {
       const p = payload as { action?: string; recent?: RecentEntry; project?: string } | null;
       const action = p?.action;
-      if (!action) return;
+      const store = useAppStore.getState();
+      if (!action || hasBlockingDialog(store)) return;
       if (action === 'open-recent' || action === 'open-project') {
-        const store = useAppStore.getState();
         const recent = p?.recent;
         const project = p?.project;
         const entry =
@@ -147,7 +147,7 @@ export function useAppEvents(): void {
                   (item) => item.path === recent.path && item.directory === recent.directory,
                 )
               : undefined;
-        if (entry && (entry.directory || store.modal?.kind !== 'quick-open')) {
+        if (entry) {
           void fireOnce(`${action}:${entry.path}`, () =>
             store.openRecent(entry).catch((error: unknown) =>
               store.pushToast(
@@ -160,7 +160,7 @@ export function useAppEvents(): void {
         }
         return;
       }
-      const { runMenuAction } = useAppStore.getState();
+      const { runMenuAction } = store;
       // Same dedup window as the keydown channel (actionDedup.ts): an
       // accelerator delivered as both menu event and keydown fires once.
       const a = action as Parameters<typeof runMenuAction>[0];

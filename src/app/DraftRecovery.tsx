@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslation } from '../shared/i18n/react';
 import { useAppStore } from '../documents/store';
 import type { DraftEntry } from '../shared/types';
+import { Dialog } from './Dialog';
 
 export function useDraftTime(): Intl.DateTimeFormat {
   const locale = useLocale();
@@ -23,7 +24,6 @@ export function DraftRecovery() {
 function RecoveryDialog() {
   const t = useTranslation();
   const draftTime = useDraftTime();
-  const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const heading = useId();
   const entries = useAppStore((state) => state.recoveryEntries);
@@ -34,35 +34,24 @@ function RecoveryDialog() {
   const discard = useAppStore((state) => state.discardRecoveredDraft);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    close.current?.focus();
-    return () => element?.close();
-  }, []);
+  const dismiss = () => {
+    if (!busy) closeRecovery();
+  };
 
   async function choose(entry: DraftEntry, action: typeof recover) {
     if (busy) return;
+    close.current?.focus();
     setBusy(true);
     try {
       await action(entry);
     } finally {
       setBusy(false);
-      if (dialog.current?.open) close.current?.focus();
     }
   }
 
   return (
-    <dialog
-      ref={dialog}
-      className="modal draft-recovery"
-      aria-labelledby={heading}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) closeRecovery();
-      }}
-    >
-      <h2 id={heading}>{t('draftRecoveryTitle')}</h2>
+    <Dialog className="modal draft-recovery" labelledBy={heading} dismiss={dismiss}>
+      <h1 id={heading}>{t('draftRecoveryTitle')}</h1>
       <p role="status" className="error-text draft-recovery-error">
         {error}
       </p>
@@ -119,10 +108,16 @@ function RecoveryDialog() {
         <button type="button" disabled={busy} onClick={() => void loadRecovery('always')}>
           {t('draftRefresh')}
         </button>
-        <button ref={close} type="button" disabled={busy} onClick={closeRecovery}>
+        <button
+          ref={close}
+          type="button"
+          data-dialog-autofocus
+          aria-disabled={busy}
+          onClick={dismiss}
+        >
           {t('close')}
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

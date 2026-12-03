@@ -13,8 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 /// desktop (the JS keydown handler stays as fallback with a 30 ms dedup).
 /// Quit accelerator follows each platform's convention (user goal
 /// 2026-11-04): ⌘Q on macOS, Alt+F4 on Windows/Linux. Both paths funnel into
-/// the ExitRequested guard in lib.rs, so unsaved edits still hit the
-/// confirm-quit flow before anything closes.
+/// the ExitRequested guard in lib.rs, so each window persists its Hot Exit session.
 #[cfg(target_os = "macos")]
 const QUIT_ACCELERATOR: &str = "Cmd+Q";
 #[cfg(not(target_os = "macos"))]
@@ -292,19 +291,6 @@ pub fn setup_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             _ => recent.map(|_| "open-recent"),
         };
         if let Some(action) = payload {
-            if action == "quit" {
-                // ExitRequested (lib.rs) intercepts: every window confirms no
-                // unsaved changes first; the exit only goes through once all
-                // of them called confirm_close.
-                app.exit(0);
-                return;
-            }
-            if action == "new-window" {
-                // New windows are created natively so they work even when the
-                // originating webview is busy.
-                let _ = crate::commands::create_window(app);
-                return;
-            }
             // Route to the focused window; fall back to the main window.
             let target = app
                 .webview_windows()

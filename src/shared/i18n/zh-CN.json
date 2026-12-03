@@ -199,6 +199,7 @@
   "mixedLineEndings": "混合换行符",
   "formatChanged": "格式化期间文档已更改，请重试。",
   "openWindowFailed": "新窗口打开失败:{error}",
+  "windowActionFailed": "窗口操作失败：{error}",
   "saveTabChanged": "保存期间有新的输入,标签页已保留;请再次保存。",
   "pagedOverwriteDenied": "分页预览为只读，无法覆盖保存。",
   "saveWindowChanged": "保存期间有新的输入,窗口已保留;请再次保存。",

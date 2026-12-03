@@ -201,6 +201,7 @@ pub fn run() {
             commands::open_external_file,
             commands::take_pending_open_paths,
             commands::confirm_close,
+            commands::window_menu_action,
             session::save_unsaved_session,
             session::load_unsaved_session,
             session::forget_unsaved_tab,
@@ -268,12 +269,9 @@ pub fn run() {
                     }
                 }
                 RunEvent::ExitRequested { api, .. } => {
-                    // App-level quit (Cmd+Q): hold the exit until every window
-                    // has confirmed it has no unsaved changes (R03). Windows
-                    // drive their own confirmation via `mivark://close-requested`
-                    // and then call `confirm_close`, which closes them; when
-                    // the last one closes, this fires again with no windows
-                    // left and the exit goes through.
+                    // App-level quit (Cmd+Q): let each window persist Hot Exit
+                    // via `mivark://close-requested` and close with
+                    // `confirm_close`. The final exit can then go through.
                     let state: State<AppState> = app.state();
                     let confirmed = state
                         .close_confirmed

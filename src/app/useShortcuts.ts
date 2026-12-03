@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
-import { useAppStore } from '../documents/store';
-import { invoke } from '../shared/ipc';
+import { hasBlockingDialog, useAppStore } from '../documents/store';
 import { fireOnce } from './actionDedup';
 import { requestDocumentSearch } from '../features/search/searchRouting';
+
+// Keep the default browser behavior for editing keys such as Cmd/Ctrl+A or Z.
+const blockedKeys = new Set(['p', 'n', 'o', 's', 'w', 'q', ',', 'f', 'h', '=', '+', '-', '0']);
 
 /**
  * Global keyboard shortcuts (01-PRODUCT-SPEC §3.2). fireOnce shares its dedup
@@ -15,24 +17,28 @@ export function useShortcuts(): void {
     const onKey = (e: KeyboardEvent) => {
       const store = useAppStore.getState();
       const mod = e.metaKey || e.ctrlKey;
-      if (
-        mod &&
-        !(e.metaKey && e.ctrlKey) &&
-        !e.altKey &&
-        !e.shiftKey &&
-        e.key.toLowerCase() === 'p'
-      ) {
+      const key = e.key.toLowerCase();
+      if (hasBlockingDialog(store)) {
+        foldChordAt = 0;
+        if (
+          !e.isComposing &&
+          ((mod &&
+            (blockedKeys.has(key) ||
+              (e.ctrlKey && key === 'tab') ||
+              (e.shiftKey && key === 'e'))) ||
+            (e.altKey && key === 'f4'))
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (mod && !(e.metaKey && e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'p') {
         if (e.isComposing) return;
         e.preventDefault();
         if (!e.repeat) fireOnce('quick-open', () => void store.runMenuAction('quick-open'));
         return;
       }
-      if (
-        store.modal?.kind === 'conflict' ||
-        store.modal?.kind === 'quick-open' ||
-        store.recoveryOpen
-      )
-        return;
       const activeId = store.activeId;
       // Ctrl+Tab cycles tabs (both platforms per spec). Must be checked
       // BEFORE the mod branch: mod includes ctrlKey, so the old placement
@@ -53,7 +59,6 @@ export function useShortcuts(): void {
       if (!mod) {
         return;
       }
-      const key = e.key.toLowerCase();
       // These are distinct native commands (new window, open folder, save all,
       // fullscreen), not variants of the simple webview fallback shortcuts.
       if (e.altKey || (e.metaKey && e.ctrlKey) || (key === 'n' && e.shiftKey)) return;
@@ -66,18 +71,18 @@ export function useShortcuts(): void {
         return;
       }
       if (key === 'e' && e.shiftKey) {
-        if (!store.workspaceDir || store.settingsOpen || store.modal || e.isComposing) return;
+        if (!store.workspaceDir || e.isComposing) return;
         e.preventDefault();
         if (!e.repeat) fireOnce('toggle-sidebar', () => void store.runMenuAction('toggle-sidebar'));
       } else if (key === ',') {
         e.preventDefault();
-        useAppStore.setState({ settingsOpen: true });
+        fireOnce('settings', () => void store.runMenuAction('settings'));
       } else if (['=', '+', '-', '0'].includes(key)) {
         e.preventDefault();
         store.updatePrefs({
           fontSize: key === '0' ? 16 : store.prefs.fontSize + (key === '-' ? -1 : 1),
         });
-      } else if ((key === 'f' || key === 'h') && !store.settingsOpen && !store.modal) {
+      } else if (key === 'f' || key === 'h') {
         if (e.shiftKey) return;
         const doc = store.docs.find((entry) => entry.id === activeId);
         if (key === 'h' && doc?.kind === 'json' && doc.jsonMode === 'visual' && !doc.paged) {
@@ -88,19 +93,16 @@ export function useShortcuts(): void {
         e.stopPropagation();
       } else if (key === 's' && !e.shiftKey) {
         e.preventDefault();
-        if (activeId) void fireOnce('save', () => void store.save(activeId));
+        fireOnce('save', () => void store.runMenuAction('save'));
       } else if (key === 's' && e.shiftKey) {
         e.preventDefault();
-        if (activeId) void fireOnce('save-as', () => void store.saveAs(activeId));
+        fireOnce('save-as', () => void store.runMenuAction('save-as'));
       } else if (key === 'o') {
         e.preventDefault();
-        void fireOnce('open', async () => {
-          const paths = await invoke('pick_open_files');
-          await store.openPaths(paths as string[]);
-        });
+        fireOnce('open', () => void store.runMenuAction('open'));
       } else if (key === 'n') {
         e.preventDefault();
-        fireOnce('new', () => store.openNewMarkdown());
+        fireOnce('new', () => void store.runMenuAction('new'));
       } else if (key === 'w') {
         e.preventDefault();
         fireOnce('close-tab', () => void store.runMenuAction('close-tab'));

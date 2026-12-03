@@ -4,6 +4,7 @@ import { describeFileError } from '../shared/errors';
 import { useTranslation } from '../shared/i18n/react';
 import { invoke, type QuickOpenIndex } from '../shared/ipc';
 import { isFileError, type RecentEntry } from '../shared/types';
+import { Dialog } from './Dialog';
 
 type Candidate = { name: string; displayPath: string } & (
   { tabId: string } | { path: string } | { recent: RecentEntry }
@@ -64,7 +65,6 @@ export function QuickOpen({ modal }: { modal: ModalState }): React.ReactElement 
   const t = useTranslation();
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
-  const dialog = useRef<HTMLDialogElement>(null);
   const selected = useRef<HTMLLIElement>(null);
   const id = useId();
   const listId = id + '-files';
@@ -153,11 +153,6 @@ export function QuickOpen({ modal }: { modal: ModalState }): React.ReactElement 
   };
 
   useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
-  useLayoutEffect(() => {
     selected.current?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex]);
 
@@ -179,9 +174,10 @@ export function QuickOpen({ modal }: { modal: ModalState }): React.ReactElement 
     .join(' ');
 
   return (
-    <dialog className="quick-open" ref={dialog} aria-labelledby={id} onCancel={close}>
+    <Dialog className="quick-open" labelledBy={id} dismiss={close}>
       <h1 id={id}>{t('quickOpen')}</h1>
       <input
+        data-dialog-autofocus
         role="combobox"
         aria-label={t('quickOpenQuery')}
         aria-autocomplete="list"
@@ -235,6 +231,6 @@ export function QuickOpen({ modal }: { modal: ModalState }): React.ReactElement 
           {t('cancel')}
         </button>
       </footer>
-    </dialog>
+    </Dialog>
   );
 }

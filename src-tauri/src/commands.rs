@@ -942,9 +942,31 @@ fn next_window_position<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<(f64, f
     Some((x, y))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowMenuAction {
+    NewWindow,
+    Quit,
+}
+
+/// Run native window operations after the focused WebView handles the menu event.
+#[tauri::command]
+pub async fn window_menu_action(app: AppHandle, action: WindowMenuAction) -> Result<(), String> {
+    match action {
+        WindowMenuAction::NewWindow => create_window(&app)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        WindowMenuAction::Quit => {
+            // ExitRequested lets each window persist its Hot Exit session.
+            app.exit(0);
+            Ok(())
+        }
+    }
+}
+
 /// Create an additional main-style window (menu: 新窗口). The new webview
 /// runs the same frontend with its own independent document store.
-pub fn create_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<String> {
+fn create_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<String> {
     let state = app.state::<AppState>();
     let label = state.next_window_label();
     let mut builder =

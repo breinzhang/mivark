@@ -185,15 +185,36 @@ test('save conflict compares both versions and saves the draft as a copy', async
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.type('\nLocal edit.');
   await externalWrite(page, '/docs/readme.md', '# External writer\n');
-  await page.keyboard.press('ControlOrMeta+s');
+  await page.keyboard.press('ControlOrMeta+w');
+  const closePrompt = page.getByRole('dialog', { name: '关闭「readme.md」？' });
+  await expect(closePrompt.getByRole('button', { name: '取消' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
 
-  const conflict = page.getByTestId('modal-conflict');
-  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue(/Local edit\./);
+  const conflict = page.getByRole('dialog', { name: '「readme.md」的磁盘版本有变动' });
+  const editor = page.locator('.cm-content');
+  const localVersion = conflict.getByRole('textbox', { name: '本地未保存版本' });
+  await expect(localVersion).toHaveValue(/Local edit\./);
   await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
     '# External writer\n',
   );
   await expect(conflict.getByRole('button', { name: '返回' })).toBeFocused();
-  await conflict.getByRole('button', { name: '另存为' }).click();
+  await page.keyboard.press('Tab');
+  await expect(localVersion).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(conflict).toBeHidden();
+  await expect(closePrompt.getByRole('button', { name: '取消' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(closePrompt).toBeHidden();
+  await expect(editor).toBeFocused();
+  await page.keyboard.type(' Continued.');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(localVersion).toHaveValue(/Local edit\. Continued\./);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(conflict.getByRole('button', { name: '另存为' })).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(conflict).toBeHidden();
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
   await expect(page.locator('.cm-content')).toContainText('Local edit.');
@@ -254,14 +275,18 @@ test('Save As shows the selected target and requires fresh consent after it chan
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
   expect(await diskText(target)).toBe('# Changed after confirmation was shown\n');
 
-  await dialog.getByRole('button', { name: 'Replace' }).click();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByRole('button', { name: 'Replace' })).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
   expect(await diskText(target)).toContain('Draft for the copy.');
   expect(await diskText('/docs/readme.md')).toBe(original);
 });
 
-test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
+test('dirty close confines focus, cancels to the editor and confirms by keyboard', async ({
+  page,
+}) => {
   await page.goto('/');
   await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => {
@@ -270,15 +295,93 @@ test('close dirty tab cancel keeps buffer (T-007 shape)', async ({ page }) => {
     ).__mivark.openPaths(['/docs/readme.md']);
   });
   await page.getByTestId('mode-source').click();
-  await page.locator('.cm-content').click();
+  const editor = page.locator('.cm-content');
+  await editor.focus();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.type('\nUnsaved.');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
-  await page.getByTestId('tab-close').click();
-  await expect(page.getByTestId('modal-confirm-close')).toBeVisible();
-  await page.getByTestId('modal-cancel').click();
+
+  await page.keyboard.press('ControlOrMeta+w');
+  const dialog = page.getByRole('dialog', { name: '关闭「readme.md」？' });
+  const cancel = dialog.getByRole('button', { name: '取消' });
+  const save = dialog.getByRole('button', { name: '保存并关闭' });
+  await expect(cancel).toBeFocused();
+  await editor.evaluate((element) => (element as HTMLElement).focus());
+  await expect(cancel).toBeFocused();
+  for (const shortcut of ['ControlOrMeta+s', 'ControlOrMeta+n', 'ControlOrMeta+p', 'Control+Tab']) {
+    await page.keyboard.press(shortcut);
+    await expect(cancel).toBeFocused();
+  }
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(save).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(editor).toBeFocused();
+  await page.keyboard.type(' Continued.');
+  await expect(editor).toContainText('Unsaved. Continued.');
   await expect(page.getByTestId('tab')).toHaveCount(1);
-  await expect(page.locator('.cm-content')).toContainText('Unsaved.');
+
+  await page.getByTestId('tab-close').focus();
+  await page.keyboard.press('Enter');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(save).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('tab')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '起始页' })).toBeFocused();
+  expect((await readMockFile(page, '/docs/readme.md'))?.text).toContain('Unsaved. Continued.');
+});
+
+test('draft recovery keeps keyboard focus and opens the chosen draft', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(async () => {
+    const { __MIVARK_MOCK_IPC__: ipc } = window as unknown as {
+      __MIVARK_MOCK_IPC__: import('../../src/shared/ipc').IpcBackend;
+    };
+    const document = {
+      file: null,
+      kind: 'markdown',
+      eol: 'lf',
+      hasBom: false,
+      mixedEol: false,
+    } as const;
+    ipc.draft_list = async () => [{ id: 'recovery-entry', version: '1', savedAtMs: 1, document }];
+    ipc.draft_recover = async () => ({ document, text: '# Recovered draft\n' });
+    // A preference update rerenders the status bar after the mock gains draft support.
+    const { __mivark } = window as unknown as {
+      __mivark: { setPref(prefs: { keepDrafts: boolean }): void };
+    };
+    __mivark.setPref({ keepDrafts: true });
+  });
+  const invoker = page.getByRole('button', { name: '本地草稿', exact: true });
+  await invoker.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '恢复本地草稿' });
+  const close = dialog.getByRole('button', { name: '关闭', exact: true });
+  const recover = dialog.getByRole('button', { name: '恢复草稿 未命名文档' });
+  await expect(close).toBeFocused();
+  await expect(recover).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(recover).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(invoker).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(recover).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(recover).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('.cm-content')).toContainText('Recovered draft');
+  await expect(invoker).toBeFocused();
 });
 
 test('raw HTML stays inert in WYSIWYG; script never executes (ADR-0002)', async ({ page }) => {

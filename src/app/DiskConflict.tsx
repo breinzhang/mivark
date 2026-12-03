@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { isDirty, isTextDocument, normalizeToLf, type DocRecord } from '../documents/model';
 import { useAppStore, type ModalState } from '../documents/store';
 import { describeFileError } from '../shared/errors';
 import { useTranslation } from '../shared/i18n/react';
+import { Dialog } from './Dialog';
 
 export function DiskChangeBanner({ doc }: { doc: DocRecord | null }): React.ReactElement | null {
   const t = useTranslation();
@@ -51,9 +52,8 @@ function firstChangedLine(local: string, disk: string): number | null {
 
 export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecord }) {
   const t = useTranslation();
-  const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
-  const returnButton = useRef<HTMLButtonElement>(null);
+  const description = useId();
   const [busy, setBusy] = useState(false);
   const resolve = useAppStore((state) => state.resolveDiskChange);
   const cancel = useAppStore((state) => state.resolveModal);
@@ -83,16 +83,8 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
               ? t('diskConflictSameText')
               : t('diskConflictFirstLine', { line });
 
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    element.showModal();
-    returnButton.current?.focus();
-    return () => element.close();
-  }, []);
-
   async function choose(action: Parameters<typeof resolve>[0]) {
-    if (!change) return;
+    if (busy || !change) return;
     setBusy(true);
     try {
       await resolve(action, change);
@@ -103,25 +95,21 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
 
   function dismiss() {
     if (busy) return;
-    dialog.current?.close();
     void cancel('cancel');
   }
 
   return (
-    <dialog
-      ref={dialog}
+    <Dialog
       className="modal disk-conflict"
-      aria-labelledby={heading}
-      data-testid="modal-conflict"
-      onCancel={(event) => {
-        event.preventDefault();
-        dismiss();
-      }}
+      labelledBy={heading}
+      describedBy={description}
+      testId="modal-conflict"
+      dismiss={dismiss}
     >
-      <h2 id={heading}>
+      <h1 id={heading}>
         {t('diskConflictTitle', { name: doc?.file?.displayName ?? t('untitled') })}
-      </h2>
-      <p>{message}</p>
+      </h1>
+      <p id={description}>{message}</p>
       <div className="disk-conflict-versions">
         <label>
           {t('diskConflictLocalVersion')}
@@ -146,7 +134,7 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
           <button
             type="button"
             className="btn-primary"
-            disabled={busy}
+            aria-disabled={busy}
             onClick={() => void choose('save-as')}
           >
             {t('diskConflictSaveCopy')}
@@ -156,7 +144,7 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
           <button
             type="button"
             className="btn-danger"
-            disabled={busy}
+            aria-disabled={busy}
             onClick={() => void choose('overwrite')}
           >
             {t('diskConflictOverwrite')}
@@ -166,21 +154,21 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
           <button
             type="button"
             className="btn-danger"
-            disabled={busy}
+            aria-disabled={busy}
             onClick={() => void choose('discard')}
           >
             {t(change.kind === 'missing' ? 'discardAndClose' : 'diskConflictDiscardReload')}
           </button>
         ) : null}
         {change?.kind === 'unavailable' ? (
-          <button type="button" disabled={busy} onClick={() => void choose('retry')}>
+          <button type="button" aria-disabled={busy} onClick={() => void choose('retry')}>
             {t('diskConflictReadRetry')}
           </button>
         ) : null}
-        <button ref={returnButton} type="button" disabled={busy} onClick={dismiss}>
+        <button data-dialog-autofocus type="button" aria-disabled={busy} onClick={dismiss}>
           {t('diskConflictReturn')}
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

@@ -50,7 +50,13 @@ interface DraftIpcBackend {
   draft_clear(args: { id: string }): Promise<void>;
 }
 
-export interface IpcBackend extends Partial<DraftIpcBackend & QuickOpenIpcBackend> {
+interface WindowMenuIpcBackend {
+  window_menu_action(args: { action: 'new-window' | 'quit' }): Promise<void>;
+}
+
+export interface IpcBackend extends Partial<
+  DraftIpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend
+> {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
     locale: Locale;
@@ -115,7 +121,7 @@ export interface IpcBackend extends Partial<DraftIpcBackend & QuickOpenIpcBacken
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
 }
 
-type Commands = IpcBackend & DraftIpcBackend & QuickOpenIpcBackend;
+type Commands = IpcBackend & DraftIpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend;
 export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;

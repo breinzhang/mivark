@@ -378,16 +378,17 @@
       transform var(--dur-fast) var(--ease-out);
   }
 
-  button:hover:not(:disabled) {
+  button:hover:not(:disabled, [aria-disabled='true']) {
     background: var(--bg-hover);
     border-color: var(--accent);
   }
 
-  button:active:not(:disabled) {
+  button:active:not(:disabled, [aria-disabled='true']) {
     transform: scale(0.97);
   }
 
-  button:disabled {
+  button:disabled,
+  .modal button[aria-disabled='true'] {
     opacity: 0.48;
     cursor: default;
   }
@@ -2762,20 +2763,9 @@
   }
 
   /* ---------- modals & settings ---------- */
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgb(10 14 24 / 0.42);
-    -webkit-backdrop-filter: blur(4px);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-    z-index: 100;
-  }
-
   .modal {
+    color: var(--fg);
+    overscroll-behavior: contain;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -2788,7 +2778,15 @@
     box-shadow: var(--shadow-lg);
   }
 
-  .modal h2 {
+  .modal::backdrop {
+    background: rgb(10 14 24 / 0.42);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .modal h1 {
     margin: 0 0 10px;
     font-size: 1.0625rem;
     font-weight: 650;
@@ -2836,14 +2834,6 @@
 
   .disk-conflict {
     width: min(900px, calc(100vw - 32px));
-    color: var(--fg);
-    overscroll-behavior: contain;
-  }
-
-  .disk-conflict::backdrop {
-    background: rgb(10 14 24 / 0.42);
-    overflow: hidden;
-    overscroll-behavior: contain;
   }
 
   .disk-conflict-versions {

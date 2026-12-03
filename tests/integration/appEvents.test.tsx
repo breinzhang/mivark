@@ -354,3 +354,87 @@ it('syncs saved projects and opens menu selections independently of recent histo
     });
   }
 });
+
+it('blocks native menu actions while dialogs are open and still handles a system window close', async () => {
+  const initial = useAppStore.getState();
+  const callbacks = new Map<string, (event: { payload: unknown }) => void>();
+  const handlers: Array<(event: { payload: unknown }) => void> = [];
+  const invoke = vi.fn((command: string, args?: { event: string; handler: number }) => {
+    if (command === 'plugin:event|listen' && args) {
+      callbacks.set(args.event, handlers[args.handler]!);
+      return Promise.resolve(args.handler);
+    }
+    if (command === 'take_pending_folder') return Promise.resolve(null);
+    return Promise.resolve([]);
+  });
+  const openRecent = vi.fn(() => Promise.resolve());
+  setIpcBackend(null);
+  Reflect.set(window, '__TAURI_INTERNALS__', {
+    invoke,
+    transformCallback: (callback: (event: { payload: unknown }) => void) =>
+      handlers.push(callback) - 1,
+    metadata: { currentWindow: { label: 'main-1' } },
+  });
+  Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
+
+  useAppStore.setState({ docs: [], projects: ['/project'], openRecent });
+  const view = renderHook(() => useAppEvents());
+  const sendMenu = (action: string, project?: string) =>
+    callbacks.get('mivark://menu')!({ payload: { action, project } });
+  const requestClose = () => callbacks.get('mivark://close-requested')!({ payload: null });
+  try {
+    await waitFor(() => expect(callbacks.size).toBe(4));
+    for (const dialog of [
+      { modal: { kind: 'confirm-close', docId: 'doc' } } as const,
+      { modal: { kind: 'quick-open', docId: '' } } as const,
+      { settingsOpen: true },
+      { recoveryOpen: true },
+    ]) {
+      act(() => {
+        useAppStore.setState({ modal: null, settingsOpen: false, recoveryOpen: false, ...dialog });
+        for (const action of [
+          'quick-open',
+          'open',
+          'new',
+          'new-window',
+          'quit',
+          'settings',
+          'close-tab',
+        ]) {
+          sendMenu(action);
+        }
+        sendMenu('open-project', '/project');
+      });
+      expect(useAppStore.getState()).toMatchObject(dialog);
+    }
+    expect(useAppStore.getState().docs).toEqual([]);
+    expect(openRecent).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith('confirm_close', undefined);
+    expect(invoke).not.toHaveBeenCalledWith('save_unsaved_session', expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith('pick_open_files', undefined);
+    expect(invoke).not.toHaveBeenCalledWith('window_menu_action', expect.anything());
+
+    act(() => {
+      useAppStore.setState({ recoveryOpen: false });
+      sendMenu('new-window');
+      sendMenu('quit');
+      sendMenu('open-project', '/project');
+    });
+    expect(invoke).toHaveBeenCalledWith('window_menu_action', { action: 'new-window' });
+    expect(invoke).toHaveBeenCalledWith('window_menu_action', { action: 'quit' });
+    expect(openRecent).toHaveBeenCalledWith({ path: '/project', directory: true });
+
+    act(() => {
+      useAppStore.setState({ modal: { kind: 'quick-open', docId: '' } });
+      requestClose();
+    });
+    expect(useAppStore.getState().modal).toBeNull();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('confirm_close', undefined));
+    expect(invoke).toHaveBeenCalledWith('save_unsaved_session', {
+      snapshot: expect.objectContaining({ tabs: [] }),
+    });
+  } finally {
+    view.unmount();
+    useAppStore.setState(initial);
+  }
+});

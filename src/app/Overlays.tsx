@@ -3,6 +3,7 @@ import { version } from '../../package.json';
 import { describeGuardBanner } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
+import { Dialog } from './Dialog';
 import { DiskConflict } from './DiskConflict';
 import { QuickOpen } from './QuickOpen';
 
@@ -11,19 +12,10 @@ export function Modals(): React.ReactElement | null {
   const modal = useAppStore((s) => s.modal);
   const docs = useAppStore((s) => s.docs);
   const resolve = useAppStore((s) => s.resolveModal);
-  const overwriteTitleId = useId();
+  const heading = useId();
+  const description = useId();
   const overwritePathId = useId();
-  const overwriteMessageId = useId();
   const [overwriting, setOverwriting] = useState(false);
-
-  useEffect(() => {
-    if (!modal || modal.kind === 'conflict' || modal.kind === 'quick-open') return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void resolve('cancel');
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [modal, resolve]);
 
   if (!modal) return null;
   if (modal.kind === 'quick-open') return <QuickOpen modal={modal} />;
@@ -42,146 +34,143 @@ export function Modals(): React.ReactElement | null {
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      data-testid={`modal-${modal.kind}`}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={overwrite ? overwriteTitleId : undefined}
-      aria-describedby={overwrite ? overwritePathId + ' ' + overwriteMessageId : undefined}
+    <Dialog
+      key={JSON.stringify([modal.kind, modal.docId, modal.targetPath, modal.targetToken])}
+      testId={`modal-${modal.kind}`}
+      labelledBy={heading}
+      describedBy={overwrite ? overwritePathId + ' ' + description : description}
+      dismiss={() => void resolve('cancel')}
     >
-      <div className="modal" key={overwrite ? modal.targetToken : undefined}>
-        {modal.kind === 'about' ? (
-          <>
-            <h2>{t('about')}</h2>
-            <p>Mivark {version}</p>
-            <p>{t('aboutDescription')}</p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => void resolve('cancel')}
-                autoFocus
-              >
-                {t('ok')}
-              </button>
-            </div>
-          </>
-        ) : null}
-        {modal.kind === 'open-folder-window' ? (
-          <>
-            <h2>{t('openFolder')}</h2>
-            <p className="modal-path">{modal.targetPath}</p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => void resolve('currentWindow')}
-              >
-                {t('openHere')}
-              </button>
-              <button type="button" onClick={() => void resolve('newWindow')}>
-                {t('openNewWindow')}
-              </button>
-              <button type="button" onClick={() => void resolve('cancel')} autoFocus>
-                {t('cancel')}
-              </button>
-            </div>
-          </>
-        ) : null}
-        {modal.kind === 'confirm-folder' ? (
-          <>
-            <h2>{t('confirmFolderChange')}</h2>
-            <p>{t('confirmFolderDescription')}</p>
-            <div className="modal-actions">
-              <button type="button" className="btn-primary" onClick={() => void resolve('save')}>
-                {t('saveAndSwitch')}
-              </button>
-              <button type="button" className="btn-danger" onClick={() => void resolve('discard')}>
-                {t('discardAndSwitch')}
-              </button>
-              <button type="button" onClick={() => void resolve('cancel')} autoFocus>
-                {t('cancel')}
-              </button>
-            </div>
-          </>
-        ) : null}
-        {modal.kind === 'confirm-close' ? (
-          <>
-            <h2>{t('confirmClose', { title })}</h2>
-            <p>{t('unsavedDocument')}</p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                data-testid="modal-save"
-                onClick={() => void resolve('save')}
-              >
-                {t('saveAndClose')}
-              </button>
+      {modal.kind === 'about' ? (
+        <>
+          <h1 id={heading}>{t('about')}</h1>
+          <p>Mivark {version}</p>
+          <p id={description}>{t('aboutDescription')}</p>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void resolve('cancel')}
+              data-dialog-autofocus
+            >
+              {t('ok')}
+            </button>
+          </div>
+        </>
+      ) : null}
+      {modal.kind === 'open-folder-window' ? (
+        <>
+          <h1 id={heading}>{t('openFolder')}</h1>
+          <p className="modal-path" id={description}>
+            {modal.targetPath}
+          </p>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void resolve('currentWindow')}
+            >
+              {t('openHere')}
+            </button>
+            <button type="button" onClick={() => void resolve('newWindow')}>
+              {t('openNewWindow')}
+            </button>
+            <button type="button" onClick={() => void resolve('cancel')} data-dialog-autofocus>
+              {t('cancel')}
+            </button>
+          </div>
+        </>
+      ) : null}
+      {modal.kind === 'confirm-folder' ? (
+        <>
+          <h1 id={heading}>{t('confirmFolderChange')}</h1>
+          <p id={description}>{t('confirmFolderDescription')}</p>
+          <div className="modal-actions">
+            <button type="button" className="btn-primary" onClick={() => void resolve('save')}>
+              {t('saveAndSwitch')}
+            </button>
+            <button type="button" className="btn-danger" onClick={() => void resolve('discard')}>
+              {t('discardAndSwitch')}
+            </button>
+            <button type="button" onClick={() => void resolve('cancel')} data-dialog-autofocus>
+              {t('cancel')}
+            </button>
+          </div>
+        </>
+      ) : null}
+      {modal.kind === 'confirm-close' ? (
+        <>
+          <h1 id={heading}>{t('confirmClose', { title })}</h1>
+          <p id={description}>{t('unsavedDocument')}</p>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              data-testid="modal-save"
+              onClick={() => void resolve('save')}
+            >
+              {t('saveAndClose')}
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              data-testid="modal-discard"
+              onClick={() => void resolve('discard')}
+            >
+              {t('discardChanges')}
+            </button>
+            <button
+              type="button"
+              data-testid="modal-cancel"
+              onClick={() => void resolve('cancel')}
+              data-dialog-autofocus
+            >
+              {t('cancel')}
+            </button>
+          </div>
+        </>
+      ) : null}
+      {overwrite ? (
+        <>
+          <h1 id={heading}>{t(modal.targetToken ? 'targetExists' : 'saveAsTargetUnavailable')}</h1>
+          <p className="modal-path" id={overwritePathId}>
+            {modal.targetPath}
+          </p>
+          <p id={description} role="status">
+            {t(
+              overwriting
+                ? 'saveAsChecking'
+                : (modal.message ??
+                    (modal.targetToken ? 'confirmOverwrite' : 'saveAsChooseAnotherTarget')),
+            )}
+          </p>
+          <div className="modal-actions">
+            {modal.targetToken ? (
               <button
                 type="button"
                 className="btn-danger"
-                data-testid="modal-discard"
-                onClick={() => void resolve('discard')}
-              >
-                {t('discardChanges')}
-              </button>
-              <button
-                type="button"
-                data-testid="modal-cancel"
-                onClick={() => void resolve('cancel')}
-                autoFocus
-              >
-                {t('cancel')}
-              </button>
-            </div>
-          </>
-        ) : null}
-        {overwrite ? (
-          <>
-            <h2 id={overwriteTitleId}>
-              {t(modal.targetToken ? 'targetExists' : 'saveAsTargetUnavailable')}
-            </h2>
-            <p className="modal-path" id={overwritePathId}>
-              {modal.targetPath}
-            </p>
-            <p id={overwriteMessageId} role="status">
-              {t(
-                overwriting
-                  ? 'saveAsChecking'
-                  : (modal.message ??
-                      (modal.targetToken ? 'confirmOverwrite' : 'saveAsChooseAnotherTarget')),
-              )}
-            </p>
-            <div className="modal-actions">
-              {modal.targetToken ? (
-                <button
-                  type="button"
-                  className="btn-danger"
-                  data-testid="modal-overwrite"
-                  disabled={overwriting}
-                  onClick={(event) => {
-                    if (event.detail <= 1) void confirmOverwrite();
-                  }}
-                >
-                  {t('overwrite')}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                data-testid="modal-cancel"
+                data-testid="modal-overwrite"
                 aria-disabled={overwriting}
-                onClick={() => void resolve('cancel')}
-                autoFocus
+                onClick={(event) => {
+                  if (event.detail <= 1) void confirmOverwrite();
+                }}
               >
-                {t('cancel')}
+                {t('overwrite')}
               </button>
-            </div>
-          </>
-        ) : null}
-      </div>
-    </div>
+            ) : null}
+            <button
+              type="button"
+              data-testid="modal-cancel"
+              aria-disabled={overwriting}
+              onClick={() => void resolve('cancel')}
+              data-dialog-autofocus
+            >
+              {t('cancel')}
+            </button>
+          </div>
+        </>
+      ) : null}
+    </Dialog>
   );
 }
 

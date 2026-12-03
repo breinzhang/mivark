@@ -328,6 +328,7 @@ export interface AppStore {
       | 'toggle-sidebar'
       | 'save-all'
       | 'new-window'
+      | 'quit'
       | 'open-welcome',
   ): Promise<void>;
   markExternalChange(path: string): Promise<void>;
@@ -340,6 +341,12 @@ export interface AppStore {
   syncRecentFiles(): void;
   openRecent(entry: RecentEntry, canOpen?: () => boolean): Promise<void>;
   workspaceAction(root: string, action: WorkspaceAction): Promise<string | null>;
+}
+
+export function hasBlockingDialog(
+  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'recoveryOpen'>,
+): boolean {
+  return Boolean(state.modal || state.settingsOpen || state.recoveryOpen);
 }
 
 function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): DocRecord[] {
@@ -646,10 +653,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   };
 
   const waitUntilModalCloses = () => {
-    if (!get().modal) return Promise.resolve();
+    if (!hasBlockingDialog(get())) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      const off = api.subscribe(({ modal }) => {
-        if (!modal) {
+      const off = api.subscribe((state) => {
+        if (!hasBlockingDialog(state)) {
           off();
           resolve();
         }
@@ -1908,6 +1915,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     requestWindowClose: async () => {
       if (closingWindow) return;
       closingWindow = true;
+      // A system close persists the current session even when a dialog is open.
+      // Quick Open has no pending decision to persist, so cancel its scan now.
       if (get().modal?.kind === 'quick-open') set({ modal: null });
       try {
         while (true) {
@@ -2139,12 +2148,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     runMenuAction: async (action) => {
       const store = get();
-      if (
-        store.modal?.kind === 'quick-open' &&
-        action !== 'open-folder' &&
-        action !== 'close-folder'
-      )
-        return;
+      if (closingWindow || hasBlockingDialog(store)) return;
       const activeId = store.activeId;
       switch (action) {
         case 'settings':
@@ -2154,8 +2158,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           set({ modal: { kind: 'about', docId: '' } });
           break;
         case 'quick-open':
-          if (!closingWindow && !store.modal && !store.settingsOpen && !store.recoveryOpen)
-            set({ modal: { kind: 'quick-open', docId: '' } });
+          set({ modal: { kind: 'quick-open', docId: '' } });
           break;
         case 'open': {
           const paths = await invoke('pick_open_files');
@@ -2173,8 +2176,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           store.closeFolder();
           break;
         case 'toggle-sidebar':
-          if (store.workspaceDir && !store.settingsOpen && !store.modal)
-            store.setExplorerVisible(!store.explorerVisible);
+          if (store.workspaceDir) store.setExplorerVisible(!store.explorerVisible);
           break;
         case 'new':
           store.openNewMarkdown();
@@ -2183,7 +2185,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           store.openNewDocument('json');
           break;
         case 'new-window':
-          // Handled natively by the Rust menu handler; nothing to do here.
+        case 'quit':
+          if (isTauriRuntime()) {
+            await invoke('window_menu_action', { action }).catch((error: unknown) =>
+              store.pushToast(t('windowActionFailed', { error: String(error) })),
+            );
+          }
           break;
         case 'save':
           if (activeId) void store.save(activeId);

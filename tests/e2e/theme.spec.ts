@@ -156,6 +156,12 @@ test('settings apply each palette immediately and sync it across windows and rel
   await installMockIpc(secondWindow, { files: {} });
   await secondWindow.goto('/');
   const dialog = await openSettings(page);
+  const done = dialog.getByRole('button', { name: '完成' });
+  await expect(done).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(settingsThemePicker(dialog)).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(done).toBeFocused();
   await expect(dialog.getByRole('radio')).toHaveCount(0);
   const variants = [
     ['Mivark 浅色', 'light', 'light', 'rgb(255, 255, 255)'],
@@ -291,6 +297,9 @@ test('settings place theme in the group, align all controls at a 2:1 ratio, and 
   expect(languageMenuBox.x).toBeCloseTo(languageTriggerBox.x, 0);
   expect(languageMenuBox.width).toBeCloseTo(languageTriggerBox.width, 0);
   await page.keyboard.press('Escape');
+  await expect(languageMenu).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await expect(language).toBeFocused();
 
   await font.press('ArrowDown');
   await expect(font).toHaveCSS('outline-style', 'none');
@@ -370,8 +379,8 @@ test('switching themes keeps the Markdown source editor, its edits, selection an
   expect(await scroller.evaluate((node) => node.scrollTop)).toBe(scrollTop);
   await expect(page.getByTestId('status-bar')).toContainText('修改未保存');
   await dialog.getByRole('button', { name: '完成' }).click();
-  // Typing replaces the preserved one-character selection instead of inserting beside it.
-  await content.focus();
+  // Typing immediately after closing replaces the preserved selection.
+  await expect(content).toBeFocused();
   await page.keyboard.insertText('-');
   await expect(content).toContainText('draft-');
   await content.press('ControlOrMeta+z');

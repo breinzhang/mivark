@@ -199,6 +199,7 @@
   "mixedLineEndings": "改行コードが混在",
   "formatChanged": "整形中にドキュメントが変更されました。もう一度お試しください。",
   "openWindowFailed": "新しいウィンドウを開けませんでした：{error}",
+  "windowActionFailed": "ウィンドウ操作に失敗しました：{error}",
   "saveTabChanged": "保存中に内容が変更されたため、タブは開いたままです。もう一度保存してください。",
   "pagedOverwriteDenied": "この読み取り専用プレビューからはファイルを上書きできません。",
   "saveWindowChanged": "保存中に内容が変更されたため、ウィンドウは開いたままです。もう一度保存してください。",

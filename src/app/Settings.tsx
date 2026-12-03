@@ -1,16 +1,18 @@
 import { useLocale, useTranslation } from '../shared/i18n/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { isAutoSaveCandidate } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { draftsSupported, invoke } from '../shared/ipc';
 import { setLocale } from '../shared/i18n/locale';
 import { locales, type Locale } from '../shared/i18n/messages';
+import { Dialog } from './Dialog';
 import { PreferencePicker } from './PreferencePicker';
 import { ThemePicker } from './ThemePicker';
 
 export function Settings(): React.ReactElement | null {
   const t = useTranslation();
-  const open = useAppStore((s) => s.settingsOpen);
+  const open = useAppStore((s) => s.settingsOpen && !s.modal);
+  const heading = useId();
   const prefs = useAppStore((s) => s.prefs);
   const update = useAppStore((s) => s.updatePrefs);
   const [fonts, setFonts] = useState<string[]>([]);
@@ -37,119 +39,105 @@ export function Settings(): React.ReactElement | null {
   const systemFonts = new Set([...fonts.filter((font) => font !== 'Geist'), prefs.fontFamily]);
   systemFonts.delete('');
   systemFonts.delete('Geist Mono');
+  const dismiss = () => useAppStore.setState({ settingsOpen: false });
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="settings-title"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') useAppStore.setState({ settingsOpen: false });
-      }}
-    >
-      <section className="modal settings">
-        <h2 id="settings-title">{t('settings')}</h2>
-        <div className="settings-group">
-          <ThemePicker value={prefs.theme} onChange={(theme) => update({ theme })} />
-          <PreferencePicker
-            label={t('language')}
-            value={locale}
-            choices={(Object.entries(locales) as [Locale, string][]).map(([value, label]) => ({
-              value,
-              label,
-              lang: value,
-            }))}
-            onChange={(next) => setLocale(next)}
+    <Dialog className="modal settings" labelledBy={heading} dismiss={dismiss}>
+      <h1 id={heading}>{t('settings')}</h1>
+      <div className="settings-group">
+        <ThemePicker value={prefs.theme} onChange={(theme) => update({ theme })} />
+        <PreferencePicker
+          label={t('language')}
+          value={locale}
+          choices={(Object.entries(locales) as [Locale, string][]).map(([value, label]) => ({
+            value,
+            label,
+            lang: value,
+          }))}
+          onChange={(next) => setLocale(next)}
+        />
+        <PreferencePicker
+          label={t('font')}
+          value={prefs.fontFamily}
+          choices={[
+            { value: '', label: t('defaultFont') },
+            { value: 'Geist Mono', label: t('monoFont') },
+            ...Array.from(systemFonts, (font) => ({ value: font, label: font })),
+          ]}
+          onChange={(fontFamily) => update({ fontFamily })}
+        />
+        <label className="settings-row">
+          <span>{t('fontSize')}</span>
+          <input
+            className="settings-control"
+            aria-label={t('fontSize')}
+            type="number"
+            min="10"
+            max="40"
+            value={prefs.fontSize}
+            onChange={(e) => update({ fontSize: Number(e.target.value) })}
           />
-          <PreferencePicker
-            label={t('font')}
-            value={prefs.fontFamily}
-            choices={[
-              { value: '', label: t('defaultFont') },
-              { value: 'Geist Mono', label: t('monoFont') },
-              ...Array.from(systemFonts, (font) => ({ value: font, label: font })),
-            ]}
-            onChange={(fontFamily) => update({ fontFamily })}
+        </label>
+        <label className="settings-row settings-checkbox">
+          <input
+            type="checkbox"
+            checked={prefs.autoSave}
+            onChange={(e) => update({ autoSave: e.target.checked })}
           />
-          <label className="settings-row">
-            <span>{t('fontSize')}</span>
+          {t('autoSave')}
+        </label>
+        {draftsSupported() && (
+          <label className="settings-row settings-checkbox">
             <input
-              className="settings-control"
-              aria-label={t('fontSize')}
-              type="number"
-              min="10"
-              max="40"
-              value={prefs.fontSize}
-              onChange={(e) => update({ fontSize: Number(e.target.value) })}
+              type="checkbox"
+              checked={prefs.keepDrafts}
+              onChange={(event) => update({ keepDrafts: event.target.checked })}
             />
+            {t('draftKeepAutomatically')}
+          </label>
+        )}
+        <label className="settings-row">
+          <span>{t('autoSaveDelayMs')}</span>
+          <input
+            className="settings-control"
+            aria-label={t('autoSaveDelay')}
+            type="number"
+            min="500"
+            max="60000"
+            step="500"
+            value={prefs.autoSaveDelay}
+            onChange={(e) => update({ autoSaveDelay: Number(e.target.value) })}
+          />
+        </label>
+      </div>
+      <fieldset className="settings-rich-tools">
+        <legend>{t('richEditing')}</legend>
+        <div className="settings-group">
+          <label className="settings-row settings-checkbox">
+            <input
+              type="checkbox"
+              checked={prefs.showSelectionToolbar}
+              onChange={(e) => update({ showSelectionToolbar: e.target.checked })}
+            />
+            {t('selectionToolbar')}
           </label>
           <label className="settings-row settings-checkbox">
             <input
               type="checkbox"
-              checked={prefs.autoSave}
-              onChange={(e) => update({ autoSave: e.target.checked })}
+              checked={prefs.showBlockEditButtons}
+              onChange={(e) => update({ showBlockEditButtons: e.target.checked })}
             />
-            {t('autoSave')}
-          </label>
-          {draftsSupported() && (
-            <label className="settings-row settings-checkbox">
-              <input
-                type="checkbox"
-                checked={prefs.keepDrafts}
-                onChange={(event) => update({ keepDrafts: event.target.checked })}
-              />
-              {t('draftKeepAutomatically')}
-            </label>
-          )}
-          <label className="settings-row">
-            <span>{t('autoSaveDelayMs')}</span>
-            <input
-              className="settings-control"
-              aria-label={t('autoSaveDelay')}
-              type="number"
-              min="500"
-              max="60000"
-              step="500"
-              value={prefs.autoSaveDelay}
-              onChange={(e) => update({ autoSaveDelay: Number(e.target.value) })}
-            />
+            {t('blockEditButtons')}
           </label>
         </div>
-        <fieldset className="settings-rich-tools">
-          <legend>{t('richEditing')}</legend>
-          <div className="settings-group">
-            <label className="settings-row settings-checkbox">
-              <input
-                type="checkbox"
-                checked={prefs.showSelectionToolbar}
-                onChange={(e) => update({ showSelectionToolbar: e.target.checked })}
-              />
-              {t('selectionToolbar')}
-            </label>
-            <label className="settings-row settings-checkbox">
-              <input
-                type="checkbox"
-                checked={prefs.showBlockEditButtons}
-                onChange={(e) => update({ showBlockEditButtons: e.target.checked })}
-              />
-              {t('blockEditButtons')}
-            </label>
-          </div>
-        </fieldset>
-        {fontsUnavailable ? <p className="muted settings-hint">{t('fontsUnavailable')}</p> : null}
-        <p className="muted settings-hint">{t('preferencesHint')}</p>
-        <div className="modal-actions">
-          <button
-            type="button"
-            className="btn-primary"
-            autoFocus
-            onClick={() => useAppStore.setState({ settingsOpen: false })}
-          >
-            {t('done')}
-          </button>
-        </div>
-      </section>
-    </div>
+      </fieldset>
+      {fontsUnavailable ? <p className="muted settings-hint">{t('fontsUnavailable')}</p> : null}
+      <p className="muted settings-hint">{t('preferencesHint')}</p>
+      <div className="modal-actions">
+        <button type="button" className="btn-primary" data-dialog-autofocus onClick={dismiss}>
+          {t('done')}
+        </button>
+      </div>
+    </Dialog>
   );
 }
 

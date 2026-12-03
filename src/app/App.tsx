@@ -2,8 +2,8 @@ import { describeGuardBanner } from '../documents/model';
 import { describeGuardReasons } from '../features/markdown/guard';
 import { t } from '../shared/i18n/locale';
 import { useLocale } from '../shared/i18n/react';
-import { useEffect, useLayoutEffect } from 'react';
-import { useAppStore } from '../documents/store';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { hasBlockingDialog, useAppStore } from '../documents/store';
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
 import { DocumentView } from './DocumentView';
 import Explorer from './Explorer';
@@ -31,6 +31,23 @@ export default function App(): React.ReactElement {
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
+
+  const dialogOpen = useAppStore(hasBlockingDialog);
+  const wasDialogOpen = useRef(false);
+  const shell = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (wasDialogOpen.current && !dialogOpen && document.activeElement === document.body) {
+      // Native dialog restores the invoker if it still exists. Closing a tab or
+      // reloading a document can remove it while the dialog is open.
+      const fallback =
+        shell.current?.querySelector<HTMLElement>('main [contenteditable="true"]') ??
+        shell.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+        shell.current?.querySelector('main');
+      fallback?.focus();
+    }
+    wasDialogOpen.current = dialogOpen;
+  }, [dialogOpen]);
 
   useTheme();
   useDocumentPreferences();
@@ -98,7 +115,7 @@ export default function App(): React.ReactElement {
   const doc = docs.find((d) => d.id === activeId) ?? null;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" ref={shell}>
       <div className="app-main-row">
         {workspaceDir ? <Explorer key={workspaceDir} root={workspaceDir} /> : null}
         <div className="app-column">
@@ -108,7 +125,7 @@ export default function App(): React.ReactElement {
           </div>
           <DiskChangeBanner doc={doc} />
           <GuardBanner />
-          <main className="content">
+          <main className="content" tabIndex={-1}>
             {doc ? (
               // Remount on reload (generation bump) so no editor keeps stale
               // content or can flush stale text over the fresh version (R07).

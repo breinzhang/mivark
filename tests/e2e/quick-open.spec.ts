@@ -15,6 +15,7 @@ type QuickOpenHarness = {
     pending: Record<string, () => void>;
     cancelled: string[];
     exactOpens: string[];
+    finishProjectPicker?: () => void;
   };
 };
 
@@ -131,7 +132,16 @@ test('cancels a pending scan on Escape and after switching projects', async ({ p
   await root.focus();
   await shortcuts(page);
   await waitForScan(page, '1');
-  await search(page).pressSequentially('still typing');
+  await search(page).pressSequentially('first query');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('still typing');
+  await page.keyboard.press('ControlOrMeta+n');
+  await expect(dialog(page)).toBeVisible();
+  const cancel = dialog(page).getByRole('button', { name: '取消' });
+  await page.keyboard.press('Shift+Tab');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(search(page)).toBeFocused();
   await expect(search(page)).toHaveValue('still typing');
   await search(page).press('Escape');
   await expect(dialog(page)).toBeHidden();
@@ -140,12 +150,20 @@ test('cancels a pending scan on Escape and after switching projects', async ({ p
     .poll(() => page.evaluate(() => (window as unknown as QuickOpenHarness).scans.cancelled))
     .toEqual(['1']);
 
+  // A folder picker that was already open can finish after quick open starts.
+  await page.evaluate(() => {
+    const { __mivark, __MIVARK_MOCK_IPC__, scans } = window as unknown as QuickOpenHarness;
+    __MIVARK_MOCK_IPC__.pick_folder = () =>
+      new Promise((resolve) => {
+        scans.finishProjectPicker = () => resolve('/other');
+      });
+    void __mivark.runMenuAction('open-folder');
+  });
   await menu(page, 'quick-open');
   await waitForScan(page, '2');
-  await page.evaluate(() => {
-    (window as unknown as QuickOpenHarness).__MIVARK_MOCK_IPC__.pick_folder = async () => '/other';
-  });
   await menu(page, 'open-folder');
+  await expect(search(page)).toBeFocused();
+  await page.evaluate(() => (window as unknown as QuickOpenHarness).scans.finishProjectPicker?.());
   await expect(dialog(page)).toBeHidden();
   await expect(page.getByRole('treeitem', { name: 'other', exact: true })).toBeVisible();
   await expect
