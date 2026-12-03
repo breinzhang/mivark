@@ -27,6 +27,21 @@ export function isEditorMounted(docId: string): boolean {
   return flushers.has(docId);
 }
 
+type InsertImage = (reference: string, alt: string) => boolean;
+
+const imageInserters = new Map<string, InsertImage>();
+
+export function registerImageInserter(docId: string, insert: InsertImage): () => void {
+  imageInserters.set(docId, insert);
+  return () => {
+    if (imageInserters.get(docId) === insert) imageInserters.delete(docId);
+  };
+}
+
+export function getImageInserter(docId: string): InsertImage | undefined {
+  return imageInserters.get(docId);
+}
+
 // ---------- editor state cache (R13) ----------
 // Undo history / selection / scroll survive mode and tab switches for the
 // source editor: the CodeMirror EditorState is immutable and view-independent,

@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cap_fs_ext::DirExt;
-use cap_std::ambient_authority;
 use cap_std::fs::{Dir, ReadDir};
 use serde::Serialize;
 use tauri::{State, WebviewWindow};
 
+use crate::asset_file::{open_child, open_dir};
 use crate::commands::AppState;
 use crate::error::{FileError, FileErrorCode, io_error};
 use crate::files::kind_for_extension;
@@ -115,35 +113,6 @@ fn authorized_root(paths: &PathRegistry, root: &str) -> Result<PathBuf, FileErro
     Ok(path.to_path_buf())
 }
 
-// Open by directory handle, one component at a time. A renamed or swapped
-// ancestor must never turn an authorized spelling into an unrelated directory.
-fn open_root(path: &Path) -> io::Result<Dir> {
-    let mut ancestors = path.ancestors().collect::<Vec<_>>();
-    let base = ancestors.pop().unwrap();
-    let mut dir = Dir::open_ambient_dir(base, ambient_authority())?;
-    for path in ancestors.into_iter().rev() {
-        dir = open_child(&dir, path.file_name().unwrap())?;
-    }
-    Ok(dir)
-}
-
-fn open_child(dir: &Dir, name: &OsStr) -> io::Result<Dir> {
-    let child = dir.open_dir_nofollow(name)?;
-    // Windows junctions and other reparse points can be distinct from symlinks.
-    #[cfg(windows)]
-    {
-        use cap_fs_ext::OsMetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if child.dir_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                crate::locale::text("quickOpenReparsePoint"),
-            ));
-        }
-    }
-    Ok(child)
-}
-
 struct Walker<'a> {
     root: &'a Path,
     limits: Limits,
@@ -234,7 +203,7 @@ fn scan_root(
         return Ok(None);
     }
     let read_error = |error| io_error(&root.to_string_lossy(), &error);
-    let dir = open_root(root).map_err(read_error)?;
+    let dir = open_dir(root).map_err(read_error)?;
     let entries = dir.entries().map_err(read_error)?;
     let mut walker = Walker {
         root,

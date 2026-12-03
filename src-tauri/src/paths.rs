@@ -101,6 +101,35 @@ impl PathRegistry {
     }
 }
 
+/// Minimal percent-decoding for link references (`%20` etc.). Invalid escape
+/// sequences stay literal; `+` is NOT treated as space (this is a path, not
+/// a form query). Operates on bytes so multi-byte UTF-8 passes through.
+pub fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let hex = |b: u8| {
+        if b.is_ascii_hexdigit() {
+            (b as char).to_digit(16)
+        } else {
+            None
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Canonicalize a path; when the leaf itself does not exist yet (save target),
 /// canonicalize its parent and re-attach the leaf name. This resolves symlink
 /// and `..` games for both cases while rejecting garbage.

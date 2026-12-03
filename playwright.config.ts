@@ -31,6 +31,7 @@ export default defineConfig({
         '**/milkdown-roundtrip.spec.ts',
         '**/pdf.spec.ts',
         '**/quick-open.spec.ts',
+        '**/relative-image-import.spec.ts',
         '**/smoke.spec.ts',
         '**/theme.spec.ts',
         '**/typora-wysiwyg.spec.ts',

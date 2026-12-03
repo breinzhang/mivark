@@ -26,7 +26,11 @@ export function subscribeLocale(listener: () => void): () => void {
 function applyLocale(next: Locale): void {
   if (locale === next) return;
   locale = next;
-  for (const listener of listeners) listener();
+  // Reconfiguring an editor can tear down and register its locale listener.
+  // Notify the subscriptions from before the change once.
+  for (const listener of [...listeners]) {
+    if (listeners.has(listener)) listener();
+  }
 }
 
 export function setLocale(next: Locale): void {

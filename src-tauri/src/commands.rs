@@ -9,7 +9,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::assets::AssetRegistry;
 use crate::error::{FileError, FileErrorCode, io_error};
 use crate::files::{self, AtomicWrite, PAGE_MAX_BYTES};
-use crate::paths::{PathRegistry, canonicalize_lenient, ensure_regular_file};
+use crate::paths::{PathRegistry, canonicalize_lenient, ensure_regular_file, percent_decode};
 use crate::types::{
     AssetInfo, Eol, FileIdentity, FileKind, OpenBatch, OpenItem, OpenResult, OpenSource,
     OverwritePolicy, PageResult, SaveAsResult, SaveResult,
@@ -686,35 +686,6 @@ pub fn sync_document_watches(
         .collect()
 }
 
-/// Minimal percent-decoding for link references (`%20` etc.). Invalid escape
-/// sequences stay literal; `+` is NOT treated as space (this is a path, not
-/// a form query). Operates on bytes so multi-byte UTF-8 passes through.
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let hex = |b: u8| {
-        if b.is_ascii_hexdigit() {
-            (b as char).to_digit(16)
-        } else {
-            None
-        }
-    };
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-        {
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Resolve a relative link target (`./next.md`, `../up.md`, `%20` encodings,
 /// `#frag`/`?query` suffixes) against the current document's directory using
 /// REAL path semantics (RR08). The frontend cannot replicate this: Windows
@@ -758,6 +729,58 @@ pub fn bind_document_root(
 ) -> Result<(), FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
     state.assets.bind_root(&document_id, &canonical)
+}
+
+#[tauri::command]
+pub async fn pick_markdown_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, FileError> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog()
+        .file()
+        .add_filter(crate::locale::text("image"), files::IMAGE_EXTS)
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let Some(picked) = rx.await.map_err(|_| {
+        FileError::new(
+            FileErrorCode::Unknown,
+            crate::locale::text("openDialogInterrupted"),
+            true,
+        )
+    })?
+    else {
+        return Ok(None);
+    };
+    let raw = picked
+        .into_path()
+        .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), false))?;
+    let canonical = canonicalize_lenient(&raw)?;
+    ensure_regular_file(&canonical)?;
+    state.paths.remember_file(&canonical);
+    Ok(Some(canonical.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn import_markdown_image(
+    app: AppHandle,
+    document_id: String,
+    document_path: String,
+    source_path: String,
+) -> Result<String, FileError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        crate::image_import::import(
+            &state.paths,
+            &state.assets,
+            &document_id,
+            Path::new(&document_path),
+            Path::new(&source_path),
+        )
+    })
+    .await
+    .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?
 }
 
 #[tauri::command]

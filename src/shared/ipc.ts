@@ -54,8 +54,17 @@ interface WindowMenuIpcBackend {
   window_menu_action(args: { action: 'new-window' | 'quit' }): Promise<void>;
 }
 
+interface MarkdownImageIpcBackend {
+  pick_markdown_image(): Promise<string | null>;
+  import_markdown_image(args: {
+    documentId: string;
+    documentPath: string;
+    sourcePath: string;
+  }): Promise<string>;
+}
+
 export interface IpcBackend extends Partial<
-  DraftIpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend
+  DraftIpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend
 > {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
@@ -121,7 +130,11 @@ export interface IpcBackend extends Partial<
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
 }
 
-type Commands = IpcBackend & DraftIpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend;
+type Commands = IpcBackend &
+  DraftIpcBackend &
+  QuickOpenIpcBackend &
+  WindowMenuIpcBackend &
+  MarkdownImageIpcBackend;
 export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;

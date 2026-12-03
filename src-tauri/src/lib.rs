@@ -5,6 +5,7 @@ mod drafts;
 mod error;
 mod files;
 mod fonts;
+mod image_import;
 mod locale;
 mod menu;
 mod paths;
@@ -195,6 +196,8 @@ pub fn run() {
             commands::sync_document_watches,
             commands::resolve_relative_target,
             commands::bind_document_root,
+            commands::pick_markdown_image,
+            commands::import_markdown_image,
             commands::register_asset,
             commands::release_document_assets,
             commands::open_external_url,

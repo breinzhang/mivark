@@ -28,15 +28,15 @@ pub const ALLOWED_MIME: &[&str] = &[
 pub struct AssetRegistry {
     /// (documentId, assetId) -> entry
     assets: Mutex<HashMap<(String, String), AssetEntry>>,
-    /// documentId -> bound root directory (canonical parent of the document).
-    roots: Mutex<HashMap<String, PathBuf>>,
+    /// documentId -> canonical document path.
+    documents: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl AssetRegistry {
     pub fn new() -> Self {
         Self {
             assets: Mutex::new(HashMap::new()),
-            roots: Mutex::new(HashMap::new()),
+            documents: Mutex::new(HashMap::new()),
         }
     }
 
@@ -45,24 +45,29 @@ impl AssetRegistry {
     /// canonical parent directory.
     pub fn bind_root(&self, document_id: &str, document_path: &Path) -> Result<(), FileError> {
         let canonical = crate::paths::canonicalize_lenient(document_path)?;
-        let root = canonical
-            .parent()
-            .ok_or_else(|| {
-                FileError::new(
-                    FileErrorCode::InvalidPath,
-                    crate::locale::text("documentParentMissing"),
-                    false,
-                )
-            })?
-            .to_path_buf();
-        self.roots
+        if canonical.parent().is_none() {
+            return Err(FileError::new(
+                FileErrorCode::InvalidPath,
+                crate::locale::text("documentParentMissing"),
+                false,
+            ));
+        }
+        self.documents
             .lock()
-            .expect("asset roots poisoned")
-            .insert(document_id.to_string(), root);
+            .expect("asset documents poisoned")
+            .insert(document_id.to_string(), canonical);
         Ok(())
     }
 
-    fn check_entry(path: &Path, bytes: &[u8]) -> Result<(String, u64), FileError> {
+    pub fn bound_document(&self, document_id: &str) -> Option<PathBuf> {
+        self.documents
+            .lock()
+            .expect("asset documents poisoned")
+            .get(document_id)
+            .cloned()
+    }
+
+    pub fn check_entry(path: &Path, bytes: &[u8]) -> Result<(String, u64), FileError> {
         let mime = files::sniff_image_kind(bytes).ok_or_else(|| {
             FileError::new(
                 FileErrorCode::AssetTypeDenied,
@@ -109,23 +114,32 @@ impl AssetRegistry {
         let canonical = if raw.is_absolute() {
             ensure_authorized(raw)?
         } else {
-            let root = self
-                .roots
-                .lock()
-                .expect("asset roots poisoned")
-                .get(document_id)
-                .cloned()
-                .ok_or_else(|| {
-                    FileError::new(
-                        FileErrorCode::AssetOutsideRoot,
-                        crate::locale::text("documentRootMissing"),
-                        false,
-                    )
-                })?;
+            let decoded = crate::paths::percent_decode(reference);
+            let raw = Path::new(&decoded);
+            if raw.has_root()
+                || matches!(
+                    raw.components().next(),
+                    Some(std::path::Component::Prefix(_))
+                )
+            {
+                return Err(FileError::new(
+                    FileErrorCode::AssetOutsideRoot,
+                    crate::locale::detail("referenceOutsideRoot", reference),
+                    false,
+                ));
+            }
+            let document = self.bound_document(document_id).ok_or_else(|| {
+                FileError::new(
+                    FileErrorCode::AssetOutsideRoot,
+                    crate::locale::text("documentRootMissing"),
+                    false,
+                )
+            })?;
+            let root = document.parent().expect("bound document has a parent");
             let joined = root.join(raw);
             let canonical = crate::paths::canonicalize_lenient(&joined)?;
             // Containment check AFTER canonicalization (symlink/`..` escape guard).
-            if !canonical.starts_with(&root) {
+            if !canonical.starts_with(root) {
                 return Err(FileError::new(
                     FileErrorCode::AssetOutsideRoot,
                     crate::locale::detail("referenceOutsideRoot", reference),
@@ -212,15 +226,15 @@ impl AssetRegistry {
             .lock()
             .expect("assets poisoned")
             .retain(|(doc, _), _| doc != document_id);
-        self.roots
+        self.documents
             .lock()
-            .expect("asset roots poisoned")
+            .expect("asset documents poisoned")
             .remove(document_id);
     }
 }
 
 // Bound allocation even if the file grows after the metadata check.
-fn read_bounded_asset(path: &Path) -> std::io::Result<Vec<u8>> {
+pub fn read_bounded_asset(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let file = crate::asset_file::open(path)?;
     let meta = file.metadata()?;
@@ -287,6 +301,34 @@ mod tests {
             .set_len(files::IMAGE_INLINE_MAX + 1)
             .unwrap();
         assert!(read_bounded_asset(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relative_references_decode_unicode_and_escaped_filename_characters_once() {
+        let (dir, _, assets) = setup("encoded");
+        assets.bind_root("docs", &dir.join("文档.md")).unwrap();
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+        std::fs::write(dir.join("画像.svg"), svg).unwrap();
+        std::fs::write(dir.join("画像 #(%20)+.svg"), svg).unwrap();
+        for reference in [
+            "画像.svg",
+            "%E7%94%BB%E5%83%8F.svg",
+            "%E7%94%BB%E5%83%8F%20%23%28%2520%29%2B.svg",
+        ] {
+            let asset = assets.register("docs", reference, no_auth).unwrap();
+            let entry = assets.lookup("docs", &asset.asset_id).unwrap();
+            assert_eq!(AssetRegistry::verified_bytes(&entry).unwrap(), svg);
+        }
+        for reference in ["%2e%2e%2fout.svg", "%2Fetc/passwd"] {
+            assert_eq!(
+                assets
+                    .register("docs", reference, no_auth)
+                    .unwrap_err()
+                    .code,
+                FileErrorCode::AssetOutsideRoot,
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

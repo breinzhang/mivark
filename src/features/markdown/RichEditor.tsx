@@ -2,7 +2,7 @@ import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useRef, useState } from 'react';
 import type { MarkdownHeading, MarkdownHeadingTarget } from './headings';
 import { createRichMarkdownAdapter, type RichMarkdownAdapterLike } from './richAdapter';
-import { registerFlush } from '../../documents/editorRegistry';
+import { registerFlush, registerImageInserter } from '../../documents/editorRegistry';
 import { stashRichEditor, takeStashedRichEditor } from './richStash';
 import { useAppStore } from '../../documents/store';
 import { useDocumentScroll } from '../../documents/useDocumentScroll';
@@ -134,7 +134,16 @@ export default function RichEditor(props: {
           syncIfChanged();
         }, 200);
       });
-      cleanupFns.push(offSync);
+      cleanupFns.push(
+        offSync,
+        registerImageInserter(docId, (reference, alt) => {
+          if (isStale() || !adapter.insertImage(reference, alt)) return false;
+          if (timer) clearTimeout(timer);
+          timer = null;
+          syncIfChanged();
+          return true;
+        }),
+      );
       const offSearch = adapter.attachSearch(pane, host);
       if (offSearch) cleanupFns.push(offSearch);
       mountedOk = true;

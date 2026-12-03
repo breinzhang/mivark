@@ -26,6 +26,7 @@
   - Markdown opens in **Reader**. Switch to **Rich (WYSIWYG)**, **Source**, or **Split** to edit the same document.
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, the round-trip guard blocks rich editing so your original bytes are preserved.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
+  - In Rich, Source, or Split, use **Insert relative image** to copy a selected image up to 50 MiB into the saved Markdown file’s `assets/` folder. The editor adds a relative reference and gives duplicate filenames a suffix. Undo removes the link and leaves the copy available. Keep Markdown and `assets/` together when moving them.
   - Use **Markdown Outline** in the toolbar to jump to headings in Reader, Rich, Source, or both panes of Split. Relative links such as `./guide.md#setup` can open another Markdown file at a heading. Paged previews above 5 MiB have no outline.
   - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
   - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown files without a disk conflict. Writes check the disk version and replace files atomically. JSON uses manual save.

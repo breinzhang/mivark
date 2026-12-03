@@ -3,7 +3,13 @@ import { captureEditorScroll } from '../../documents/editorRegistry';
 // SourceMarkdownAdapter over CodeMirror 6 (04-INTERFACES §3).
 import { Compartment, EditorState, StateEffect, type Extension } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, highlightActiveLine } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  isolateHistory,
+} from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import {
   closeCodeMirrorSearch,
@@ -34,6 +40,7 @@ export interface SourceMarkdownAdapterLike extends MarkdownHeadingTarget {
   onTransaction(cb: (text: string) => void): () => void;
   /** Synchronously pull the final doc text (before save/mode switch). */
   flush(): string;
+  insertImage(reference: string, alt: string): boolean;
   getViewState(): SourceViewState;
   /** The live EditorState (undo history), for caching across mode switches. */
   exportState(): EditorState | null;
@@ -121,6 +128,24 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
 
   flush(): string {
     return this.view ? this.view.state.doc.toString() : this.initialText;
+  }
+
+  insertImage(reference: string, alt: string): boolean {
+    const view = this.view;
+    if (!view) return false;
+    const pos = view.state.selection.main.to;
+    const escapedAlt = alt.replace(/&/g, '&amp;').replace(/[\\[\]]/g, '\\$&');
+    const line = view.state.doc.lineAt(pos);
+    const after = pos === line.from && line.length > 0 ? '\n\n' : '';
+    const insert = `![${escapedAlt}](${reference})${after}`;
+    view.dispatch({
+      changes: { from: pos, insert },
+      selection: { anchor: pos + insert.length },
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    });
+    view.focus();
+    return true;
   }
 
   getViewState(): SourceViewState {

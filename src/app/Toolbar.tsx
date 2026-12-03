@@ -3,6 +3,7 @@ import type { MessageKey } from '../shared/i18n/messages';
 import { useAppStore } from '../documents/store';
 import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from '../documents/model';
 import type { MarkdownMode } from '../shared/types';
+import { MarkdownImageButton } from '../features/markdown/MarkdownImageButton';
 import { requestDocumentSearch } from '../features/search/searchRouting';
 
 /**
@@ -236,6 +237,7 @@ export function Toolbar(): React.ReactElement | null {
         ))}
         <span className="toolbar-divider" aria-hidden="true" />
         <SearchButton />
+        {doc.mode !== 'read' ? <MarkdownImageButton key={doc.id} doc={doc} /> : null}
         <button
           type="button"
           className={doc.markdownOutlineOpen ? 'icon-button active' : 'icon-button'}

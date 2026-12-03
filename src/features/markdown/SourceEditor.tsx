@@ -6,7 +6,12 @@ import {
   type SourceMarkdownAdapterLike,
   type SourceViewState,
 } from './sourceAdapter';
-import { loadEditorState, registerFlush, saveEditorState } from '../../documents/editorRegistry';
+import {
+  loadEditorState,
+  registerFlush,
+  registerImageInserter,
+  saveEditorState,
+} from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
 import { alignTabNavigationWithGutter } from '../../shared/cmLineNumbers';
 import { registerSearchTarget } from '../search/searchRouting';
@@ -71,6 +76,13 @@ export default function SourceEditor(props: {
     // A stale editor (document reloaded underneath) flushes to null: the
     // store's canonical text is already the fresh disk version (R07).
     const unregisterFlush = registerFlush(docId, () => (isStale() ? null : adapter.flush()));
+    const unregisterImage = registerImageInserter(docId, (reference, alt) => {
+      if (isStale() || !adapter.insertImage(reference, alt)) return false;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      push(adapter.flush());
+      return true;
+    });
     const off = adapter.onTransaction((doc) => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
@@ -93,6 +105,7 @@ export default function SourceEditor(props: {
       viewState.current = undefined;
       off();
       unregisterFlush();
+      unregisterImage();
       stopGutterAlignment?.();
       adapter.dispose();
       unregisterSearch();

@@ -1,7 +1,41 @@
 //! Open a canonical asset without following replacement links at any component.
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path};
+
+use cap_fs_ext::DirExt;
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+
+// Open by directory handle, one component at a time. A renamed or swapped
+// ancestor must never turn an authorized spelling into an unrelated directory.
+pub fn open_dir(path: &Path) -> io::Result<Dir> {
+    let mut ancestors = path.ancestors().collect::<Vec<_>>();
+    let base = ancestors.pop().unwrap();
+    let mut dir = Dir::open_ambient_dir(base, ambient_authority())?;
+    for path in ancestors.into_iter().rev() {
+        dir = open_child(&dir, path.file_name().unwrap())?;
+    }
+    Ok(dir)
+}
+
+pub fn open_child(dir: &Dir, name: &OsStr) -> io::Result<Dir> {
+    let child = dir.open_dir_nofollow(name)?;
+    // Windows junctions and other reparse points can be distinct from symlinks.
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::OsMetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if child.dir_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::locale::text("quickOpenReparsePoint"),
+            ));
+        }
+    }
+    Ok(child)
+}
 
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "unsafe asset path")

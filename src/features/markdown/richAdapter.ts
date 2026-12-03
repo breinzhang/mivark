@@ -18,6 +18,7 @@ import {
   isMarkSelectedCommand,
   syncHeadingIdPlugin,
 } from '@milkdown/kit/preset/commonmark';
+import { closeHistory } from '@milkdown/kit/prose/history';
 import { lift, wrapIn } from '@milkdown/kit/prose/commands';
 import { uploadConfig } from '@milkdown/kit/plugin/upload';
 import { imageBlockConfig, imageBlockSchema } from '@milkdown/kit/component/image-block';
@@ -201,6 +202,7 @@ export interface RichMarkdownAdapterLike extends StashableRichEditor, MarkdownHe
   exportMarkdownBody(): string;
   /** Frontmatter kept verbatim outside the Milkdown document. */
   getHeaderRaw(): string;
+  insertImage(reference: string, alt: string): boolean;
   focus(): void;
   setHeadings(headings: readonly MarkdownHeading[]): void;
   attachSearch(pane: HTMLElement, scroller: HTMLElement): (() => void) | undefined;
@@ -456,6 +458,41 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
           return t('confirm');
         },
       }));
+      // Crepe uses numeric image alt text for its resize ratio. Preserve
+      // descriptive alt text in the same schema for portable Markdown.
+      ctx.update(imageBlockSchema.key, (getSchema) => (schemaCtx) => {
+        const schema = getSchema(schemaCtx);
+        return {
+          ...schema,
+          attrs: { ...schema.attrs, alt: { default: null } },
+          parseMarkdown: {
+            ...schema.parseMarkdown,
+            runner: (state, node, type) => {
+              const alt = typeof node.alt === 'string' ? node.alt : '';
+              const ratio = Number(alt);
+              const numeric = ratio > 0 && Number.isFinite(ratio);
+              state.addNode(type, {
+                src: node.url,
+                caption: node.title ?? '',
+                ratio: numeric ? ratio : 1,
+                alt: numeric ? null : alt,
+              });
+            },
+          },
+          toMarkdown: {
+            ...schema.toMarkdown,
+            runner: (state, node) => {
+              state.openNode('paragraph');
+              state.addNode('image', undefined, undefined, {
+                title: node.attrs.caption,
+                url: node.attrs.src,
+                alt: node.attrs.alt ?? Number(node.attrs.ratio).toFixed(2),
+              });
+              state.closeNode();
+            },
+          },
+        };
+      });
       ctx.update(remarkStringifyOptionsCtx, (options) => ({
         ...options,
         handlers: {
@@ -584,6 +621,23 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
 
   getHeaderRaw(): string {
     return this.headerRaw;
+  }
+
+  insertImage(reference: string, alt: string): boolean {
+    return (
+      this.crepe?.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        const { state } = view;
+        const { $to } = state.selection;
+        const pos = $to.depth ? $to.after(1) : $to.pos;
+        const image = imageBlockSchema.type(ctx).create({ src: reference, alt });
+        const transaction = closeHistory(state.tr.insert(pos, image));
+        if (!transaction.docChanged) return false;
+        view.dispatch(transaction.scrollIntoView());
+        view.focus();
+        return true;
+      }) ?? false
+    );
   }
 
   setHeadings(headings: readonly MarkdownHeading[]): void {
