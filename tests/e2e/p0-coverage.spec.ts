@@ -5,13 +5,14 @@ import { installMockIpc, readAttempts } from './helpers/mock-ipc';
  * P0 evidence that can be automated in Chromium (T-003/T-005/T-014/T-018).
  * The rich-edit cases type into the REAL Milkdown ProseMirror and verify the
  * serialized text reaching the source mode; the image case fulfills the
- * mdasset.test URL (web test seam of buildAssetUrl) with real PNG bytes.
+ * platform's mdasset URL with real PNG bytes.
  */
 
 const PNG_1PX = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
+const mdassetUrl = /^http:\/\/mdasset\.(?:test|localhost)\//;
 
 test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
   test.beforeEach(async ({ page }) => {
@@ -24,7 +25,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
         '/docs/img.md': { kind: 'markdown', text: '# Pics\n\n![logo](pic.png)\n' },
       },
     });
-    await page.route(/mdasset\.(test|localhost)\/.*/, (route) =>
+    await page.route(mdassetUrl, (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }),
     );
   });
@@ -170,11 +171,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
     await expect(pm).toBeVisible({ timeout: 15000 });
     const img = pm.locator('img');
     await expect(img).toHaveCount(1, { timeout: 10000 });
-    // src is rewritten to the controlled protocol and the bytes load through
-    // the fulfilled mdasset.test route.
-    await expect
-      .poll(async () => img.getAttribute('src'), { timeout: 10000 })
-      .toContain('mdasset.test/');
+    await expect(img).toHaveAttribute('src', mdassetUrl, { timeout: 10000 });
     await expect
       .poll(async () => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
       .toBe(1);
@@ -541,9 +538,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
     const img = pm.locator('img');
     await expect(img).toHaveCount(1, { timeout: 10000 });
     // Initial resolution: first register_asset call → asset-1-… URL.
-    await expect
-      .poll(async () => img.getAttribute('src'), { timeout: 10000 })
-      .toContain('mdasset.test/');
+    await expect(img).toHaveAttribute('src', mdassetUrl, { timeout: 10000 });
     await expect
       .poll(async () => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
       .toBe(1);

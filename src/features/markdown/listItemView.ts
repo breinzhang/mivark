@@ -25,7 +25,9 @@ export const mivarkOrderedListView = $view(orderedListSchema.node, () => (initia
   };
 });
 
-function rightGutterAnchor(view: EditorView, event: PointerEvent): number | null {
+const listParagraph = '.milkdown-list-item-block .content-dom > p';
+
+function listGutterAnchor(view: EditorView, event: PointerEvent): number | null {
   if (
     !event.isPrimary ||
     event.pointerType !== 'mouse' ||
@@ -34,14 +36,27 @@ function rightGutterAnchor(view: EditorView, event: PointerEvent): number | null
     event.metaKey ||
     event.ctrlKey ||
     event.altKey ||
-    !(event.target instanceof HTMLElement)
+    !(event.target instanceof HTMLElement) ||
+    event.target.closest('[contenteditable="false"]')
   )
     return null;
-  const paragraph = event.target.closest('.milkdown-list-item-block .content-dom p');
+  let paragraph = event.target.closest(listParagraph);
+  if (!paragraph && (event.target === view.dom || event.target.closest('ul, ol'))) {
+    paragraph =
+      Array.from(view.dom.querySelectorAll(listParagraph)).find((candidate) => {
+        const bounds = candidate.getBoundingClientRect();
+        return (
+          event.clientX < bounds.left &&
+          event.clientY >= bounds.top &&
+          event.clientY < bounds.bottom
+        );
+      }) ?? null;
+  }
   if (!paragraph) return null;
+  const start = view.state.doc.resolve(view.posAtDOM(paragraph, 0));
+  if (event.clientX < paragraph.getBoundingClientRect().left) return start.start();
   const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (!hit) return null;
-  const start = view.state.doc.resolve(view.posAtDOM(paragraph, 0));
   if (hit.pos < start.start() || hit.pos > start.end()) return null;
   const caret = view.coordsAtPos(hit.pos, -1);
   return event.clientX >= caret.right + 8 ? hit.pos : null;
@@ -51,12 +66,10 @@ export function listGutterSelectionPlugin(): Plugin {
   return new Plugin({
     view(view) {
       let gutterDrag: { pointer: number; anchor: number; doc: EditorState['doc'] } | null = null;
-      // A click in a list paragraph's trailing whitespace can place a caret
-      // without starting a native drag. Anchor that gesture at the same caret
-      // and extend the text selection as the pointer reaches the next items.
+      // Handle margin gestures before the browser can drag previously selected text.
       const startDrag = (event: PointerEvent) => {
         if (!view.editable) return;
-        const anchor = rightGutterAnchor(view, event);
+        const anchor = listGutterAnchor(view, event);
         if (anchor === null) return;
         event.preventDefault();
         view.dom.setPointerCapture(event.pointerId);
@@ -80,12 +93,12 @@ export function listGutterSelectionPlugin(): Plugin {
       const endDrag = (event: PointerEvent) => {
         if (gutterDrag?.pointer === event.pointerId) gutterDrag = null;
       };
-      view.dom.addEventListener('pointerdown', startDrag);
+      view.dom.addEventListener('pointerdown', startDrag, true);
       view.dom.addEventListener('pointermove', moveDrag);
       view.dom.addEventListener('lostpointercapture', endDrag);
       return {
         destroy() {
-          view.dom.removeEventListener('pointerdown', startDrag);
+          view.dom.removeEventListener('pointerdown', startDrag, true);
           view.dom.removeEventListener('pointermove', moveDrag);
           view.dom.removeEventListener('lostpointercapture', endDrag);
         },

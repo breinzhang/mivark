@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -63,10 +64,16 @@ struct PendingUpdate {
     bytes: Vec<u8>,
 }
 
+struct UpdateCheck {
+    manual: bool,
+    task: JoinHandle<()>,
+}
+
 struct UpdaterInner {
     snapshot: UpdateStateSnapshot,
     pending: Option<Arc<PendingUpdate>>,
-    checking_or_downloading: bool,
+    check: Option<UpdateCheck>,
+    check_id: u64,
     installing: bool,
     startup_check_started: bool,
 }
@@ -81,11 +88,27 @@ impl UpdaterManager {
             inner: Mutex::new(UpdaterInner {
                 snapshot: UpdateStateSnapshot::idle(None),
                 pending: None,
-                checking_or_downloading: false,
+                check: None,
+                check_id: 0,
                 installing: false,
                 startup_check_started: false,
             }),
         }
+    }
+
+    fn set_check_snapshot<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        check_id: u64,
+        snapshot: UpdateStateSnapshot,
+    ) -> bool {
+        let mut guard = self.inner.lock().expect("updater state poisoned");
+        if guard.check_id != check_id || guard.check.is_none() {
+            return false;
+        }
+        guard.snapshot = snapshot;
+        emit_state(app, &guard.snapshot);
+        true
     }
 }
 
@@ -147,6 +170,7 @@ fn emit_state<R: Runtime>(app: &AppHandle<R>, snapshot: &UpdateStateSnapshot) {
 
 async fn run_check_and_download<R: Runtime>(
     app: &AppHandle<R>,
+    check_id: u64,
 ) -> Result<Option<(UpdateStateSnapshot, Arc<PendingUpdate>)>, String> {
     let updater = app
         .updater_builder()
@@ -169,12 +193,12 @@ async fn run_check_and_download<R: Runtime>(
         notes: notes.clone(),
         error: None,
     };
+    if !app
+        .state::<UpdaterManager>()
+        .set_check_snapshot(app, check_id, downloading_snapshot)
     {
-        let manager = app.state::<UpdaterManager>();
-        let mut guard = manager.inner.lock().expect("updater state poisoned");
-        guard.snapshot = downloading_snapshot.clone();
+        return Ok(None);
     }
-    emit_state(app, &downloading_snapshot);
 
     struct ProgressTracker {
         downloaded: u64,
@@ -226,12 +250,11 @@ async fn run_check_and_download<R: Runtime>(
                         error: None,
                     };
                     drop(prog);
-                    let manager = app_for_chunk.state::<UpdaterManager>();
-                    {
-                        let mut guard = manager.inner.lock().expect("updater state poisoned");
-                        guard.snapshot = snap.clone();
-                    }
-                    emit_state(&app_for_chunk, &snap);
+                    app_for_chunk.state::<UpdaterManager>().set_check_snapshot(
+                        &app_for_chunk,
+                        check_id,
+                        snap,
+                    );
                 }
             },
             || {},
@@ -273,63 +296,72 @@ pub fn get_update_state(state: State<'_, UpdaterManager>) -> UpdateStateSnapshot
 }
 
 #[tauri::command]
-pub async fn check_for_update(
+pub fn check_for_update(
     app: AppHandle,
     state: State<'_, UpdaterManager>,
     manual: Option<bool>,
 ) -> Result<UpdateStateSnapshot, String> {
     let manual = manual.unwrap_or(false);
-    let initial_snapshot = {
-        let mut guard = state.inner.lock().expect("updater state poisoned");
-        if !manual {
-            if guard.startup_check_started {
-                return Ok(guard.snapshot.clone());
-            }
-            guard.startup_check_started = true;
-        }
-        if guard.checking_or_downloading || guard.installing || guard.pending.is_some() {
+    let mut guard = state.inner.lock().expect("updater state poisoned");
+    if !manual {
+        if guard.startup_check_started {
             return Ok(guard.snapshot.clone());
         }
-        if extract_updater_pubkey(app.config()).is_none() {
-            return Ok(guard.snapshot.clone());
-        }
-        guard.checking_or_downloading = true;
-        guard.snapshot = UpdateStateSnapshot::checking();
-        guard.snapshot.clone()
-    };
-
-    emit_state(&app, &initial_snapshot);
+        guard.startup_check_started = true;
+    }
+    if guard.check.is_some()
+        || guard.installing
+        || guard.pending.is_some()
+        || extract_updater_pubkey(app.config()).is_none()
+    {
+        return Ok(guard.snapshot.clone());
+    }
+    guard.check_id += 1;
+    let check_id = guard.check_id;
+    guard.snapshot = UpdateStateSnapshot::checking();
+    emit_state(&app, &guard.snapshot);
 
     let app_handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let outcome = run_check_and_download(&app_handle).await;
+    let task = tauri::async_runtime::spawn(async move {
+        let outcome = run_check_and_download(&app_handle, check_id).await;
         let manager = app_handle.state::<UpdaterManager>();
-        let next_snapshot = {
-            let mut guard = manager.inner.lock().expect("updater state poisoned");
-            guard.checking_or_downloading = false;
-            match outcome {
-                Ok(Some((ready_snapshot, pending))) => {
-                    guard.pending = Some(pending);
-                    guard.snapshot = ready_snapshot.clone();
-                    ready_snapshot
-                }
-                Ok(None) => {
-                    let idle = UpdateStateSnapshot::idle(None);
-                    guard.snapshot = idle.clone();
-                    idle
-                }
-                Err(err) => {
-                    eprintln!("updater error: {err}");
-                    let idle = UpdateStateSnapshot::idle(manual.then_some(err));
-                    guard.snapshot = idle.clone();
-                    idle
-                }
+        let mut guard = manager.inner.lock().expect("updater state poisoned");
+        if guard.check_id != check_id || guard.check.take().is_none() {
+            return;
+        }
+        guard.snapshot = match outcome {
+            Ok(Some((snapshot, pending))) => {
+                guard.pending = Some(pending);
+                snapshot
+            }
+            Ok(None) => UpdateStateSnapshot::idle(None),
+            Err(err) => {
+                eprintln!("updater error: {err}");
+                UpdateStateSnapshot::idle(manual.then_some(err))
             }
         };
-        emit_state(&app_handle, &next_snapshot);
+        emit_state(&app_handle, &guard.snapshot);
     });
+    guard.check = Some(UpdateCheck { manual, task });
 
-    Ok(initial_snapshot)
+    Ok(guard.snapshot.clone())
+}
+
+#[tauri::command]
+pub fn cancel_automatic_update(
+    app: AppHandle,
+    state: State<'_, UpdaterManager>,
+) -> UpdateStateSnapshot {
+    let mut guard = state.inner.lock().expect("updater state poisoned");
+    guard.startup_check_started = false;
+    if guard.check.as_ref().is_some_and(|check| !check.manual)
+        && let Some(check) = guard.check.take()
+    {
+        check.task.abort();
+        guard.snapshot = UpdateStateSnapshot::idle(None);
+        emit_state(&app, &guard.snapshot);
+    }
+    guard.snapshot.clone()
 }
 
 #[tauri::command]

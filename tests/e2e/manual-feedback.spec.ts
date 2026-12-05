@@ -95,6 +95,7 @@ test('restores each open document’s scroll position after switching tabs', asy
   const scrollTop = (selector: string) => page.locator(selector).evaluate((el) => el.scrollTop);
 
   await second.click();
+  await expect(page.getByRole('heading', { name: 'Second 0', exact: true })).toBeVisible();
   const secondTop = await setScroll('.reader-scroll', 640);
   expect(secondTop).toBe(640);
 
@@ -169,6 +170,7 @@ test('search stays in rich and reading modes and follows focus in split mode', a
   await page.locator('.reader-scroll').focus();
   await page.keyboard.press('Control+f');
   await find.fill('orange');
+  await expect(count).toHaveText('0/2');
   await find.press('Shift+Enter');
   await expect(count).toHaveText('2/2');
   await expect(page.getByTestId('mode-read')).toHaveAttribute('aria-pressed', 'true');

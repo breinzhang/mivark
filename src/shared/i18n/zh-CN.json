@@ -111,6 +111,8 @@
   "autoSaveDelayMs": "自动保存延时（毫秒）",
   "autoSaveDelay": "自动保存延时",
   "richEditing": "富文本编辑",
+  "softwareUpdates": "软件更新",
+  "autoUpdate": "自动检查并下载更新",
   "selectionToolbar": "选中文字时显示工具栏",
   "blockEditButtons": "鼠标划过段落时显示编辑按钮",
   "preferencesHint": "⌘/Ctrl + 加减号或滚轮调整字体，⌘/Ctrl + 0 复位。发生磁盘冲突时自动保存暂停。",

@@ -111,6 +111,8 @@
   "autoSaveDelayMs": "Autosave Delay (ms)",
   "autoSaveDelay": "Autosave Delay",
   "richEditing": "Rich Text Editing",
+  "softwareUpdates": "Software Updates",
+  "autoUpdate": "Automatically check for and download updates",
   "selectionToolbar": "Show toolbar when text is selected",
   "blockEditButtons": "Show edit button when hovering over a paragraph",
   "preferencesHint": "Use ⌘/Ctrl with +, −, or the scroll wheel to change font size. Press ⌘/Ctrl + 0 to reset. Autosave pauses when the file changes on disk.",

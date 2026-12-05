@@ -146,10 +146,10 @@ test('uses the selected language when reviewing both versions of a conflict', as
   await externalWrite(page, path, '# External edit');
   await page.keyboard.press('ControlOrMeta+s');
   const conflict = page.getByRole('dialog', { name: /notes.md.*changed on disk/ });
-  await expect(conflict.getByRole('textbox', { name: 'Unsaved Local Version' })).toHaveValue(
+  await expect(conflict.getByRole('textbox', { name: 'Unsaved Local Version' })).toHaveText(
     /Local draft/,
   );
-  await expect(conflict.getByRole('textbox', { name: 'Disk Version' })).toHaveValue(
+  await expect(conflict.getByRole('textbox', { name: 'Disk Version' })).toHaveText(
     '# External edit',
   );
   await expect(conflict.getByRole('button', { name: 'Back' })).toBeFocused();

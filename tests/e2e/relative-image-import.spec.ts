@@ -20,7 +20,7 @@ const state = (page: Page) =>
 
 test.beforeEach(async ({ page }) => {
   await installMockIpc(page, { files: { [path]: { kind: 'markdown', text: originalDoc } } });
-  await page.route('http://mdasset.test/**', (route) =>
+  await page.route(/^http:\/\/mdasset\.(?:test|localhost)\//, (route) =>
     route.fulfill({
       contentType: 'image/png',
       body: Buffer.from(
@@ -66,7 +66,7 @@ test('inserts a portable Markdown link into the source editor, with undo and spl
   await expect
     .poll(async () => (await state(page)).canonicalText)
     .toBe(originalDoc.replace(/\r/g, ''));
-  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await page.keyboard.press(process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+z');
   await expect.poll(async () => (await state(page)).canonicalText).toContain(encoded);
   await page.getByTestId('mode-split').click();
   const image = page.locator('.split-reader img');

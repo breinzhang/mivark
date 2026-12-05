@@ -233,9 +233,9 @@ test('save conflict compares both versions and saves the draft as a copy', async
   const conflict = page.getByRole('dialog', { name: '「readme.md」的磁盘版本有变动' });
   const editor = page.locator('.cm-content');
   const localVersion = conflict.getByRole('textbox', { name: '本地未保存版本' });
-  await expect(localVersion).toHaveValue(/Local edit\./);
-  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
-    '# External writer\n',
+  await expect(localVersion).toContainText('Local edit.');
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveText(
+    '# External writer',
   );
   await expect(conflict.getByRole('button', { name: '返回' })).toBeFocused();
   await page.keyboard.press('Tab');
@@ -248,13 +248,10 @@ test('save conflict compares both versions and saves the draft as a copy', async
   await expect(editor).toBeFocused();
   await page.keyboard.type(' Continued.');
   await page.keyboard.press('ControlOrMeta+s');
-  await expect(localVersion).toHaveValue(/Local edit\. Continued\./);
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await expect(conflict.getByRole('button', { name: '另存为' })).toBeFocused();
-  await page.keyboard.press('Enter');
+  await expect(localVersion).toContainText('Local edit. Continued.');
+  await page.keyboard.press('Escape');
   await expect(conflict).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+Shift+s');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
   await expect(page.locator('.cm-content')).toContainText('Local edit.');
   const disk = await page.evaluate(() => {

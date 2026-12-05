@@ -5,6 +5,7 @@ import type { UpdateState } from '../../src/shared/types';
 type Harness = {
   __mivark: {
     openPaths(paths: string[]): Promise<void>;
+    runMenuAction(action: string): Promise<void>;
     setPref(patch: Record<string, unknown>): void;
     setUpdateState(next: UpdateState): void;
   };
@@ -99,6 +100,51 @@ test('auto-checks update, shows progress bar, replaces it with install button, a
   const calls = await page.evaluate(() => (window as unknown as Harness).__MIVARK_CALLS__);
   expect(calls.save_unsaved_session).toBe(1);
   expect(calls.install_update).toBe(1);
+});
+
+test('the software update setting stops an automatic download and persists across launches', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {},
+    updater: {
+      checkResult: {
+        status: 'downloading',
+        version: '0.1.8',
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: null,
+        notes: null,
+        error: null,
+      },
+    },
+  });
+  const openSettings = () =>
+    page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  const toggle = page
+    .getByRole('group', { name: '软件更新' })
+    .getByRole('switch', { name: '自动检查并下载更新' });
+  const download = page.getByTestId('update-downloading');
+
+  await page.goto('/');
+  await expect(download).toBeVisible();
+  await openSettings();
+  await expect(toggle).toBeChecked();
+  await toggle.press('Space');
+  await expect(toggle).not.toBeChecked();
+  await expect(download).toHaveCount(0);
+
+  await page.reload();
+  await page.waitForFunction(() => '__mivark' in window);
+  await openSettings();
+  await expect(toggle).not.toBeChecked();
+  const calls = () =>
+    page.evaluate(() => (window as unknown as Harness).__MIVARK_CALLS__.check_for_update);
+  expect(await calls()).toBe(0);
+  await toggle.press('Space');
+  await expect(toggle).toBeChecked();
+  await expect(download).toBeVisible();
+  expect(await calls()).toBe(1);
 });
 
 test('status bar update UI fits desktop and 390x844 mobile viewports without overflow across themes', async ({

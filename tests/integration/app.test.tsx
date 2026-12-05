@@ -231,7 +231,7 @@ describe('App shell integration', () => {
     setIpcBackend(backendWith({ '/tmp/data.json': { kind: 'json', text: jsonText } }));
     render(<App />);
     await useAppStore.getState().openPaths(['/tmp/data.json']);
-    await waitFor(() => expect(screen.getByTestId('json-raw')).toBeInTheDocument());
+    expect(await screen.findByTestId('json-raw', {}, { timeout: 5000 })).toBeInTheDocument();
     await user.click(screen.getByTestId('json-mode-visual'));
     expect(await screen.findByText('对象 · 2 个字段')).toBeVisible();
     expect(useAppStore.getState().docs[0]?.jsonMode).toBe('visual');

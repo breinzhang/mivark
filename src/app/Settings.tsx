@@ -13,6 +13,7 @@ export function Settings(): React.ReactElement | null {
   const t = useTranslation();
   const open = useAppStore((s) => s.settingsOpen && !s.modal);
   const heading = useId();
+  const autoUpdateId = useId();
   const prefs = useAppStore((s) => s.prefs);
   const update = useAppStore((s) => s.updatePrefs);
   const [fonts, setFonts] = useState<string[]>([]);
@@ -99,7 +100,7 @@ export function Settings(): React.ReactElement | null {
           />
         </label>
       </div>
-      <fieldset className="settings-rich-tools">
+      <fieldset className="settings-section">
         <legend>{t('richEditing')}</legend>
         <div className="settings-group">
           <label className="settings-row settings-checkbox">
@@ -117,6 +118,23 @@ export function Settings(): React.ReactElement | null {
               onChange={(e) => update({ showBlockEditButtons: e.target.checked })}
             />
             {t('blockEditButtons')}
+          </label>
+        </div>
+      </fieldset>
+      <fieldset className="settings-section">
+        <legend>{t('softwareUpdates')}</legend>
+        <div className="settings-group">
+          <label className="settings-row" htmlFor={autoUpdateId}>
+            {t('autoUpdate')}
+            <input
+              id={autoUpdateId}
+              className="settings-switch"
+              type="checkbox"
+              {...{ switch: '' }}
+              role="switch"
+              checked={prefs.autoUpdate}
+              onChange={(event) => update({ autoUpdate: event.target.checked })}
+            />
           </label>
         </div>
       </fieldset>

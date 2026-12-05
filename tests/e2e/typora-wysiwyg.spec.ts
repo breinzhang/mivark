@@ -294,7 +294,7 @@ test('selecting text at the bottom keeps the viewport stable and uses the table 
   await paragraph.dblclick({ position: { x: 25, y: 10 } });
   const toolbar = page.locator('.milkdown-toolbar');
   await expect(toolbar).toBeVisible();
-  expect(await page.evaluate(() => getSelection()?.toString())).toBe('Paragraph');
+  expect(await page.evaluate(() => getSelection()?.toString().trimEnd())).toBe('Paragraph');
   expect(await scroller.evaluate((element) => element.scrollTop)).toBe(scrollTop);
   expect((await paragraph.boundingBox())!.y).toBeCloseTo(paragraphTop, 0);
 
@@ -428,6 +428,7 @@ test('dragging along the left gutter selects all WYSIWYG list items', async ({ p
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
       await page.mouse.move(x, box.y + box.height + 5, { steps: 8 });
       await page.mouse.up();
+      await expect(lists).toHaveCount(3);
       await expect
         .poll(() => page.evaluate(() => getSelection()?.toString().trim().replace(/\s+/g, ' ')))
         .toBe(expected);

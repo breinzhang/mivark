@@ -82,6 +82,7 @@ export interface Prefs {
   autoSaveDelay: number;
   showSelectionToolbar: boolean;
   showBlockEditButtons: boolean;
+  autoUpdate: boolean;
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -95,6 +96,7 @@ const DEFAULT_PREFS: Prefs = {
   autoSaveDelay: 1500,
   showSelectionToolbar: true,
   showBlockEditButtons: true,
+  autoUpdate: true,
 };
 
 const RECENT_KEY = 'mivark.recentFiles';
@@ -133,6 +135,8 @@ function loadPrefs(): Prefs {
           typeof stored.showBlockEditButtons === 'boolean'
             ? stored.showBlockEditButtons
             : DEFAULT_PREFS.showBlockEditButtons,
+        autoUpdate:
+          typeof stored.autoUpdate === 'boolean' ? stored.autoUpdate : DEFAULT_PREFS.autoUpdate,
         // Previous versions persisted the fixed 800px default even though
         // no reading-width setting existed. Adopt the requested full width.
         maxReadingWidth: stored.fontSize === undefined ? 0 : (stored.maxReadingWidth ?? 0),
@@ -178,6 +182,7 @@ function nextId(): string {
 // Serialize disk changes per document so saves and reloads use the latest identity.
 const saveQueues = new Map<string, Promise<unknown>>();
 let updateRevision = 0;
+let updatePreferenceTask = Promise.resolve();
 
 function serializeDiskChange<T>(docId: string, task: () => Promise<T>): Promise<T> {
   const prev = saveQueues.get(docId) ?? Promise.resolve();
@@ -1291,6 +1296,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     checkForUpdate: async (manual = false) => {
+      if (!manual && !get().prefs.autoUpdate) return;
       const rev = updateRevision;
       try {
         const next = await invoke('check_for_update', manual ? { manual: true } : undefined);
@@ -2139,24 +2145,41 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
-    updatePrefs: (patch) =>
-      set((s) => {
-        const prefs = { ...s.prefs, ...patch };
-        prefs.fontSize = Math.max(
-          10,
-          Math.min(40, Number.isFinite(prefs.fontSize) ? prefs.fontSize : 16),
-        );
-        prefs.autoSaveDelay = Math.max(
-          500,
-          Math.min(60000, Number.isFinite(prefs.autoSaveDelay) ? prefs.autoSaveDelay : 1500),
-        );
-        try {
-          localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-        } catch {
-          /* best-effort */
-        }
-        return { prefs };
-      }),
+    updatePrefs: (patch) => {
+      const previous = get().prefs;
+      const prefs = { ...previous, ...patch };
+      prefs.fontSize = Math.max(
+        10,
+        Math.min(40, Number.isFinite(prefs.fontSize) ? prefs.fontSize : 16),
+      );
+      prefs.autoSaveDelay = Math.max(
+        500,
+        Math.min(60000, Number.isFinite(prefs.autoSaveDelay) ? prefs.autoSaveDelay : 1500),
+      );
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+      } catch {
+        /* best-effort */
+      }
+      set({ prefs });
+      if (previous.autoUpdate !== prefs.autoUpdate) {
+        if (!prefs.autoUpdate) updateRevision++;
+        // Keep a quick off/on sequence ordered even while the native IPC replies.
+        updatePreferenceTask = updatePreferenceTask.then(async () => {
+          if (prefs.autoUpdate) {
+            await get().checkForUpdate();
+            return;
+          }
+          const rev = updateRevision;
+          try {
+            const next = await invoke('cancel_automatic_update');
+            if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+          } catch {
+            /* updater is unavailable in browser preview */
+          }
+        });
+      }
+    },
 
     syncPrefsFromStorage: () =>
       set((s) => {

@@ -220,6 +220,7 @@ pub fn run() {
             workspace::workspace_file_action,
             updater::get_update_state,
             updater::check_for_update,
+            updater::cancel_automatic_update,
             updater::install_update,
         ])
         .setup(|app| {

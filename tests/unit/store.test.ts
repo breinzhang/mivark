@@ -1694,6 +1694,7 @@ describe('prefs', () => {
         showBlockEditButtons: false,
         showLineNumbers: true,
         recentFilesEnabled: true,
+        autoUpdate: false,
       },
     });
     useAppStore.getState().updatePrefs({ theme: 'dark' });
@@ -1720,6 +1721,7 @@ describe('prefs', () => {
       theme: 'light',
       showSelectionToolbar: true,
       showBlockEditButtons: true,
+      autoUpdate: true,
     });
     useAppStore
       .getState()

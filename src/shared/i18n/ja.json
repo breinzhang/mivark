@@ -111,6 +111,8 @@
   "autoSaveDelayMs": "自動保存の待機時間（ミリ秒）",
   "autoSaveDelay": "自動保存の待機時間",
   "richEditing": "リッチテキスト編集",
+  "softwareUpdates": "ソフトウェアアップデート",
+  "autoUpdate": "アップデートを自動で確認してダウンロード",
   "selectionToolbar": "テキスト選択時にツールバーを表示",
   "blockEditButtons": "段落にカーソルを合わせると編集ボタンを表示",
   "preferencesHint": "⌘/Ctrl と ＋、−、またはマウスホイールで文字サイズを変更できます。⌘/Ctrl + 0 で元に戻ります。ディスク上で変更が競合すると自動保存を一時停止します。",

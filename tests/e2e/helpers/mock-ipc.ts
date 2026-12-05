@@ -31,7 +31,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
     const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
     const files: Record<string, MockFile> = openerFiles ?? seedFiles;
     let startupCheckStarted = false;
-    let currentUpdateState: UpdateState = updater?.initialState ?? {
+    const idleUpdateState: UpdateState = {
       status: 'idle',
       version: null,
       downloadedBytes: 0,
@@ -40,6 +40,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       notes: null,
       error: null,
     };
+    let currentUpdateState = updater?.initialState ?? idleUpdateState;
     const sha = (s: string): string => {
       let h = 0x811c9dc5;
       for (let i = 0; i < s.length; i++) {
@@ -344,6 +345,16 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         calls.check_for_update++;
         if (updater?.checkResult) {
           currentUpdateState = updater.checkResult;
+        }
+        return Promise.resolve(currentUpdateState);
+      },
+      cancel_automatic_update: () => {
+        startupCheckStarted = false;
+        if (
+          currentUpdateState.status === 'checking' ||
+          currentUpdateState.status === 'downloading'
+        ) {
+          currentUpdateState = idleUpdateState;
         }
         return Promise.resolve(currentUpdateState);
       },

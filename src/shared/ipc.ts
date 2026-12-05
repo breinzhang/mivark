@@ -53,8 +53,12 @@ interface MarkdownImageIpcBackend {
   }): Promise<string>;
 }
 
+interface AutomaticUpdateIpcBackend {
+  cancel_automatic_update(): Promise<UpdateState>;
+}
+
 export interface IpcBackend extends Partial<
-  QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend
+  QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend & AutomaticUpdateIpcBackend
 > {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
@@ -124,7 +128,11 @@ export interface IpcBackend extends Partial<
   install_update(): Promise<void>;
 }
 
-type Commands = IpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend;
+type Commands = IpcBackend &
+  QuickOpenIpcBackend &
+  WindowMenuIpcBackend &
+  MarkdownImageIpcBackend &
+  AutomaticUpdateIpcBackend;
 export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;
