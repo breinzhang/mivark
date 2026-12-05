@@ -57,12 +57,14 @@ export function TabBar(): React.ReactElement {
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
   const workspace = useAppStore((s) => s.workspaceDir);
+  const revealInExplorer = useAppStore((s) => s.revealInExplorer);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
   const closeWelcome = useAppStore((s) => s.closeWelcome);
   const activate = useAppStore((s) => s.activate);
   const keepPreview = useAppStore((s) => s.keepPreview);
   const togglePinned = useAppStore((s) => s.togglePinned);
   const moveTab = useAppStore((s) => s.moveTab);
+  const splitTab = useAppStore((s) => s.splitTab);
   const requestCloseTabs = useAppStore((s) => s.requestCloseTabs);
   const pushToast = useAppStore((s) => s.pushToast);
   const [menu, setMenu] = useState<{
@@ -197,6 +199,8 @@ export function TabBar(): React.ReactElement {
           disabled: right?.pinned !== target.pinned,
           run: () => right && moveTab(target.id, right.id),
         },
+        { label: t('splitRight'), run: () => splitTab(target.id, 'right') },
+        { label: t('splitDown'), run: () => splitTab(target.id, 'down') },
       );
     }
     actions.push(
@@ -216,6 +220,10 @@ export function TabBar(): React.ReactElement {
     if (path && !path.startsWith('virtual:')) {
       const relative = relativePath(path, workspace);
       actions.push(
+        {
+          label: t('revealInSidebar'),
+          run: () => void revealInExplorer(path).catch(showError),
+        },
         {
           label: t('copyRelativePath'),
           disabled: relative === null,

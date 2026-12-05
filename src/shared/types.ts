@@ -23,6 +23,8 @@ export interface FileIdentity {
   kind: FileKind;
   /** Opaque backend version id: hex SHA-256 of file bytes, or 'missing'. */
   fileToken: string;
+  /** Opaque native file identity that can survive a rename or move. */
+  fileKey?: string;
   sizeBytes: number;
   modifiedAtMs: number;
 }

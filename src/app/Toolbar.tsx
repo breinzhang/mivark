@@ -245,7 +245,7 @@ export function Toolbar(): React.ReactElement | null {
             className={doc.markdownOutlineOpen ? 'icon-button active' : 'icon-button'}
             aria-label={t('markdownOutline')}
             aria-expanded={!!doc.markdownOutlineOpen}
-            aria-controls={doc.markdownOutlineOpen ? 'markdown-outline' : undefined}
+            aria-controls={doc.markdownOutlineOpen ? `markdown-outline-${doc.id}` : undefined}
             title={t('markdownOutline')}
             onClick={() => toggleMarkdownOutline(doc.id)}
           >

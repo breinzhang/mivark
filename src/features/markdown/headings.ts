@@ -21,10 +21,6 @@ export function slugHeadingText(text: string): string {
   );
 }
 
-export function readerHeadingId(id: string): string {
-  return `reader-h-${id}`;
-}
-
 export function findMarkdownHeading(
   headings: readonly MarkdownHeading[],
   fragment: string,

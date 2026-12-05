@@ -24,7 +24,7 @@ export function registerSearchTarget(
       if (searchTargets.get(host) !== search) return;
       const request = pending.get(view);
       if (request && request.scope === view.dataset.searchScope) {
-        requestDocumentSearch(request.replace);
+        searchInView(view, request.replace);
       }
     });
   }
@@ -36,9 +36,13 @@ export function registerSearchTarget(
 }
 
 export function requestDocumentSearch(replace = false, nextScope?: string): boolean {
-  const view = document.querySelector<HTMLElement>(SEARCHABLE_VIEW);
-  const scope = nextScope ?? view?.dataset.searchScope;
-  if (!view || !scope) return false;
+  const pane = document.querySelector('[data-active-pane="true"]');
+  const view = (pane ?? document).querySelector<HTMLElement>(SEARCHABLE_VIEW);
+  return view ? searchInView(view, replace, nextScope) : false;
+}
+
+function searchInView(view: HTMLElement, replace: boolean, scope = view.dataset.searchScope) {
+  if (!scope) return false;
   if (scope !== view.dataset.searchScope) {
     pending.set(view, { scope, replace });
     return true;

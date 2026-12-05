@@ -210,6 +210,23 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
           delete files[action.path];
           return Promise.resolve(path);
         }
+        if (action.kind === 'transfer' && action.cut) {
+          const name = action.path.split('/').at(-1);
+          const destination = `${action.parent}/${name}`;
+          const affected = Object.keys(files).filter(
+            (path) => path === action.path || path.startsWith(action.path + '/'),
+          );
+          const moves = affected.map(
+            (path) => [path, destination + path.slice(action.path.length)] as const,
+          );
+          if (moves.some(([, path]) => files[path]))
+            return Promise.reject(err('PATH_EXISTS', destination));
+          for (const [source, target] of moves) {
+            files[target] = files[source]!;
+            delete files[source];
+          }
+          return Promise.resolve(destination);
+        }
         return Promise.reject(err('UNKNOWN', 'unsupported workspace action in e2e'));
       },
       pick_open_files: () => Promise.resolve(Object.keys(files)),

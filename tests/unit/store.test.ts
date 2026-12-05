@@ -14,11 +14,12 @@ import { fileKindForPath, isDirty, newUntitledMarkdown } from '../../src/documen
 import { registerFlush } from '../../src/documents/editorRegistry';
 import { sha256Hex } from '../helpers/hash';
 
-const ident = (path: string, bytes: string): FileIdentity => ({
+const ident = (path: string, bytes: string, fileKey?: string): FileIdentity => ({
   path,
   displayName: path.split('/').pop() ?? path,
   kind: fileKindForPath(path) ?? 'markdown',
   fileToken: sha256Hex(bytes),
+  ...(fileKey ? { fileKey } : {}),
   sizeBytes: bytes.length,
   modifiedAtMs: 1,
 });
@@ -27,6 +28,7 @@ interface MockFile {
   bytes: string;
   eol: 'lf' | 'crlf';
   hasBom: boolean;
+  fileKey?: string;
 }
 
 function makeBackend(files: Map<string, MockFile>): IpcBackend {
@@ -39,7 +41,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
       throw err;
     }
     return Promise.resolve({
-      identity: ident(path, f.bytes),
+      identity: ident(path, f.bytes, f.fileKey),
       kind: fileKindForPath(path) ?? 'markdown',
       eol: f.eol,
       hasBom: f.hasBom,
@@ -94,7 +96,7 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     stat_document: ({ path }) => {
       const f = files.get(path);
       if (!f) throw { code: 'NOT_FOUND', message: path, recoverable: false } satisfies FileError;
-      return Promise.resolve(ident(path, f.bytes));
+      return Promise.resolve(ident(path, f.bytes, f.fileKey));
     },
     resolve_relative_target: ({ documentPath, reference }) => {
       // POSIX-flavored mirror of the Rust command (fragment/query strip +
@@ -208,6 +210,46 @@ describe('document watch lifecycle', () => {
     await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [renamed] }));
     await store().switchFolder('/other');
     await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [] }));
+  });
+
+  it('follows an external move on concurrent opens and preserves the pinned draft and disk conflict', async () => {
+    const { files, sync } = setup();
+    files.get(source)!.fileKey = 'original';
+    await store().openPaths([source]);
+    const id = store().activeId!;
+    store().togglePinned(id);
+    store().applyEdit(id, '# draft');
+    const destination = '/workspace/another/a.md';
+    files.set(destination, { ...files.get(source)!, bytes: '# external edit' });
+    files.delete(source);
+    await Promise.all([
+      store().markExternalChange(source),
+      store().openFromExplorer(destination, false),
+      store().openFromExplorer(destination, true),
+    ]);
+
+    expect(store().docs).toHaveLength(1);
+    expect(store().docs[0]).toMatchObject({
+      id,
+      pinned: true,
+      canonicalText: '# draft',
+      file: { path: destination },
+      externalChanged: { kind: 'changed', disk: { text: '# external edit' } },
+    });
+    await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith({ paths: [destination] }));
+  });
+
+  it('keeps separate tabs for an existing hard link and an identical copy', async () => {
+    const { files } = setup();
+    const original = files.get(source)!;
+    original.fileKey = 'original';
+    await store().openPaths([source]);
+    files.set(renamed, original);
+    await store().openPaths([renamed]);
+    files.delete(source);
+    files.set(copy, { ...original, fileKey: 'copy' });
+    await store().openPaths([copy]);
+    expect(store().docs.map((doc) => doc.file?.path)).toEqual([source, renamed, copy]);
   });
 
   it('releases a tab after a late registration reply', async () => {

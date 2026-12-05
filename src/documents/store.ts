@@ -19,6 +19,7 @@ import {
   type UpdateState,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
+import { isPathWithin, joinPath, parentPath, pathName } from '../shared/fileActions';
 import { getTheme, type ThemeId } from '../shared/themes';
 import { assessRichEditEligibility, describeGuardReasons } from '../features/markdown/guard';
 import { createJsonClient } from '../features/json/jsonClient';
@@ -54,6 +55,7 @@ export interface ModalState {
     | 'quick-open'
     | 'confirm-close'
     | 'overwrite'
+    | 'move-entry'
     | 'confirm-folder'
     | 'open-folder-window';
   docId: string;
@@ -236,12 +238,22 @@ export interface MarkdownPrintSnapshot {
   text: string;
 }
 
+export type SplitDirection = 'right' | 'down';
+export type PaneIndex = 0 | 1;
+
+interface DocumentSplit {
+  direction: SplitDirection;
+  activePane: PaneIndex;
+  otherId: string | null;
+}
+
 export interface AppStore {
   markdownPrint: MarkdownPrintSnapshot | null;
   openMarkdownPrint(): void;
   closeMarkdownPrint(): void;
   docs: DocRecord[];
   activeId: string | null;
+  split: DocumentSplit | null;
   welcomeTabOpen: boolean;
   modal: ModalState | null;
   toasts: Toast[];
@@ -256,6 +268,7 @@ export interface AppStore {
   restoreLastSession(canRestore: () => boolean, canOpenLast?: () => boolean): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
+  explorerReveal: { root: string; path: string } | null;
   explorerVisible: boolean;
   settingsOpen: boolean;
   appUpdate: UpdateState;
@@ -281,12 +294,16 @@ export interface AppStore {
   switchFolder(path: string): Promise<void>;
   closeFolder(): void;
   setExplorerVisible(visible: boolean): void;
+  revealInExplorer(path: string): Promise<void>;
   saveAll(): Promise<number>;
   /** Test/E2E-only: open an in-memory markdown document. */
   openTextDoc(name: string, text: string): string;
   openNewMarkdown(): void;
   openNewDocument(kind: TextFileKind): void;
   activate(id: string | null): void;
+  splitTab(id: string, direction: SplitDirection): void;
+  focusPane(pane: PaneIndex): void;
+  closePane(pane: PaneIndex): void;
   closeWelcome(): void;
   applyEdit(id: string, text: string): void;
   setMode(id: string, mode: MarkdownMode): { ok: boolean; reasons?: string[] };
@@ -348,6 +365,7 @@ export interface AppStore {
   syncRecentFiles(): void;
   openRecent(entry: RecentEntry, canOpen?: () => boolean): Promise<void>;
   workspaceAction(root: string, action: WorkspaceAction): Promise<string | null>;
+  chooseMoveDestination(path: string): void;
 }
 
 export function hasBlockingDialog(
@@ -457,7 +475,8 @@ function applyUnsavedOverlay(
 export const useAppStore = create<AppStore>((set, get, api) => {
   let workspaceEpoch = 0;
   let restoringWorkspace = false;
-  let mutatingPath: string | null = null;
+  let mutatingPaths: string[] = [];
+  const isMutatingPath = (path: string) => mutatingPaths.some((root) => isPathWithin(path, root));
   let resolvingDiskChange = false;
   let resolvingDroppedFolder = false;
   let discardingSessionTabs = false;
@@ -524,9 +543,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     }
   });
 
-  const pathsWithin = (path: string, parent: string) =>
-    path === parent || path.startsWith(parent + '/') || path.startsWith(parent + '\\');
-
   const storeRecent = (entries: RecentEntry[]) => {
     set({ recentFiles: entries });
     try {
@@ -536,9 +552,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     }
   };
 
-  const recordRecent = (path: string, directory: boolean) => {
+  const recordRecent = (path: string, directory: boolean, previousPath?: string) => {
     if (!get().prefs.recentFilesEnabled) return;
-    const history = loadRecent().filter((entry) => entry.path !== path);
+    const history = loadRecent().filter(
+      (entry) => entry.path !== path && entry.path !== previousPath,
+    );
     const limit = directory ? 10 : 20;
     let remaining = limit - 1;
     storeRecent([
@@ -563,7 +581,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     set({
       docs: [],
       activeId: null,
+      split: null,
       workspaceDir: path,
+      explorerReveal: null,
       explorerVisible: true,
       welcomeTabOpen: false,
       modal: keepModal ?? null,
@@ -599,7 +619,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
   const switchFolder = async (path: string, keepModal?: ModalState) => {
     if (path === get().workspaceDir) {
-      set({ explorerVisible: true });
+      set({ explorerVisible: true, explorerReveal: null });
       saveLastOpen({ path, directory: true });
       recordRecent(path, true);
       return;
@@ -806,6 +826,85 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     }));
   };
 
+  const rebindMovedDocument = async ({ id, kind }: DocRecord, path: string) => {
+    if (kind !== 'markdown' && kind !== 'image') return;
+    const bound = await rebindDocumentRoot(id, path);
+    const current = () => get().docs.find((doc) => doc.id === id && doc.file?.path === path);
+    const doc = current();
+    if (!doc) return;
+    if (kind === 'markdown') {
+      set((state) => ({
+        docs: updateDoc(state.docs, id, { assetRootRevision: doc.assetRootRevision + 1 }),
+      }));
+      return;
+    }
+    try {
+      if (!bound) throw new Error(t('movedImageReadFailed'));
+      const asset = await invoke('register_asset', { documentId: id, reference: path });
+      if (current()) {
+        set((state) => ({
+          docs: updateDoc(state.docs, id, {
+            assetId: asset.assetId,
+            imageMime: asset.mime,
+            assetError: null,
+          }),
+        }));
+      }
+    } catch (error) {
+      if (current()) {
+        set((state) => ({
+          docs: updateDoc(state.docs, id, {
+            assetError: isFileError(error) ? describeFileError(error) : String(error),
+          }),
+        }));
+      }
+    }
+  };
+
+  const followMovedDocument = async (open: OpenResult, canOpen: () => boolean) => {
+    const { fileKey, path } = open.identity;
+    if (!fileKey) return null;
+    const canMove = (source: string) =>
+      canOpen() &&
+      !get().docs.some((doc) => diskPath(doc) === path) &&
+      !savingAs.has(path) &&
+      !isMutatingPath(source) &&
+      !isMutatingPath(path);
+
+    for (const candidate of get().docs) {
+      const file = candidate.file;
+      if (file?.fileKey !== fileKey || file.path === path || candidate.kind !== open.kind) continue;
+      const moved = await serializeDiskChange(candidate.id, async () => {
+        if (!canMove(file.path)) return null;
+        // A second hard link can have the same file key while both paths exist.
+        const missing = await invoke('stat_document', { path: file.path }).then(
+          () => false,
+          (error: unknown) => isFileError(error) && error.code === 'NOT_FOUND',
+        );
+        if (!missing || !canMove(file.path)) return null;
+        const current = acquireWritableSnapshot(candidate.id);
+        if (current?.file !== file) return null;
+
+        const changed = file.fileToken !== open.identity.fileToken;
+        if (changed && !isDirty(current)) {
+          replaceFromDisk(current, docFromOpenResult(current.id, open));
+        } else {
+          set((state) => ({
+            docs: updateDoc(state.docs, current.id, {
+              file: changed
+                ? { ...file, path, displayName: open.identity.displayName }
+                : open.identity,
+              externalChanged: changed ? { kind: 'changed', disk: open } : null,
+            }),
+          }));
+        }
+        return current;
+      });
+      if (moved) return moved;
+    }
+    return null;
+  };
+
   const refreshFromDisk = async (id: string, path: string, isLatest = () => true) => {
     const before = acquireWritableSnapshot(id);
     if (before?.file?.path !== path) return;
@@ -881,7 +980,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         !isAutoSaveCandidate(doc) ||
         doc.file.path !== automatic.path ||
         doc.generation !== automatic.generation ||
-        (mutatingPath && pathsWithin(doc.file.path, mutatingPath))
+        isMutatingPath(doc.file.path)
       )
         return false;
     }
@@ -950,7 +1049,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       get().pushToast(t('saveAsTargetAlreadyOpen'));
       return null;
     }
-    if (savingAs.has(target) || (mutatingPath && pathsWithin(target, mutatingPath))) {
+    if (savingAs.has(target) || isMutatingPath(target)) {
       get().pushToast(t('saveAsTargetBusy'));
       return null;
     }
@@ -1078,6 +1177,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   return {
     docs: [],
     activeId: null,
+    split: null,
     welcomeTabOpen: true,
     modal: null,
     toasts: [],
@@ -1091,6 +1191,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     removeProject: (path) => storeProjects(loadProjects().filter((project) => project !== path)),
     syncProjects: () => set({ projects: loadProjects() }),
     workspaceDir: null,
+    explorerReveal: null,
     explorerVisible: true,
     settingsOpen: false,
     markdownPrint: null,
@@ -1121,13 +1222,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         // An explicit open upgrades the preview even if it races the first read.
         if (!preview && doc.preview) get().keepPreview(doc.id);
         if (opts?.editNewMarkdown && doc.mode === 'read') get().setMode(doc.id, 'wysiwyg');
-        set({ activeId: doc.id });
+        get().activate(doc.id);
         if (opts?.markdownFragment) get().requestMarkdownNavigation(doc.id, opts.markdownFragment);
       };
       for (const path of paths) {
         if (!canOpen()) return;
         const kind = fileKindForPath(path);
-        if (mutatingPath && pathsWithin(path, mutatingPath)) continue;
+        if (isMutatingPath(path)) continue;
         if (targetIsBeingSaved(path, !!restored)) continue;
         if (!kind) {
           get().pushToast(t('unsupportedPath', { path }));
@@ -1141,7 +1242,17 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         try {
           const open = await openDocumentOnce(path, opts?.exactPath);
           if (!canOpen()) return;
-          if (mutatingPath && pathsWithin(open.identity.path, mutatingPath)) continue;
+          if (isMutatingPath(open.identity.path)) continue;
+          if (targetIsBeingSaved(open.identity.path, !!restored)) continue;
+          const moved = await followMovedDocument(open, canOpen);
+          if (!canOpen()) return;
+          if (moved) {
+            activateExisting(moved);
+            if (!restored) recordRecent(open.identity.path, false, moved.file!.path);
+            await rebindMovedDocument(moved, open.identity.path);
+            continue;
+          }
+          if (isMutatingPath(open.identity.path)) continue;
           if (targetIsBeingSaved(open.identity.path, !!restored)) continue;
           // Re-check duplicates AFTER the await (G02): an equivalent path
           // (different string, same file → same canonical identity) may have
@@ -1159,15 +1270,23 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           // instead of deleted.
           if (preview && restored && get().docs.some((doc) => doc.preview)) continue;
           if (preview) {
-            for (const cand of get().docs.filter((d) => d.preview)) {
+            const previews = () => {
+              const { docs, split } = get();
+              return docs.filter((doc) => doc.preview && doc.id !== split?.otherId);
+            };
+            for (const cand of previews()) {
               const flushed = flushEditor(cand.id);
               if (flushed !== null) get().applyEdit(cand.id, flushed);
             }
-            for (const stale of get().docs.filter((d) => d.preview && !isDirty(d))) {
+            for (const stale of previews().filter((doc) => !isDirty(doc))) {
               get().closeDoc(stale.id);
             }
             set((s) => ({
-              docs: s.docs.map((d) => (d.preview && isDirty(d) ? { ...d, preview: false } : d)),
+              docs: s.docs.map((doc) =>
+                doc.preview && (isDirty(doc) || doc.id === s.split?.otherId)
+                  ? { ...doc, preview: false }
+                  : doc,
+              ),
             }));
           }
           const id = nextId();
@@ -1266,7 +1385,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (pin && existing.preview) {
           set((s) => ({ docs: updateDoc(s.docs, existing.id, { preview: false }) }));
         }
-        set({ activeId: existing.id });
+        get().activate(existing.id);
         return;
       }
       await get().openPaths([path], { preview: !pin });
@@ -1396,6 +1515,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           set((state) => ({
             docs: state.docs.map((doc) => (doc.id === current.id ? fresh : doc)),
             activeId: state.activeId === current.id ? fresh.id : state.activeId,
+            split:
+              state.split?.otherId === current.id
+                ? { ...state.split, otherId: fresh.id }
+                : state.split,
           }));
         } else set((state) => ({ docs: [...state.docs, fresh] }));
         if (opened && fresh.kind === 'markdown') {
@@ -1475,15 +1598,32 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     switchFolder,
 
     closeFolder: () => {
-      if (!get().workspaceDir) return;
+      if (!get().workspaceDir && !get().explorerReveal) return;
       workspaceEpoch++;
       restoringWorkspace = false;
       set(({ modal }) => ({
         workspaceDir: null,
-        modal: modal?.kind === 'quick-open' ? null : modal,
+        explorerReveal: null,
+        modal: modal?.kind === 'quick-open' || modal?.kind === 'move-entry' ? null : modal,
       }));
     },
     setExplorerVisible: (explorerVisible) => set({ explorerVisible }),
+    revealInExplorer: async (path) => {
+      const { workspaceDir } = get();
+      const parent = parentPath(path);
+      if (!parent) return;
+      const [root] =
+        workspaceDir && isPathWithin(path, workspaceDir)
+          ? [workspaceDir]
+          : await invoke('authorize_paths', { paths: [parent] });
+      if (
+        root &&
+        get().workspaceDir === workspaceDir &&
+        get().docs.some((doc) => diskPath(doc) === path)
+      ) {
+        set({ explorerVisible: true, explorerReveal: { root, path } });
+      }
+    },
 
     saveAll: async () => {
       // Flush every text editor first: pending debounced input
@@ -1502,12 +1642,49 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     activate: (id) => {
       // Flush before switching tabs so the outgoing editor's state is captured.
-      const outgoing = get().activeId;
+      const { activeId: outgoing, split } = get();
+      if (id === outgoing) return;
       if (outgoing) {
         const flushed = flushEditor(outgoing);
         if (flushed !== null) get().applyEdit(outgoing, flushed);
       }
-      set({ activeId: id });
+      set({
+        activeId: id,
+        split:
+          split && id === split.otherId
+            ? { ...split, activePane: split.activePane === 0 ? 1 : 0, otherId: outgoing }
+            : split,
+      });
+    },
+
+    splitTab: (id, direction) => {
+      flushAllEditors();
+      const { docs, activeId, split } = get();
+      if (!docs.some((doc) => doc.id === id)) return;
+      const companion = [activeId, split?.otherId, ...docs.map((doc) => doc.id)].find(
+        (candidate) => candidate && candidate !== id,
+      );
+      set({
+        activeId: companion ? id : null,
+        split: { direction, activePane: 1, otherId: companion ?? id },
+        docs: docs.map((doc) =>
+          doc.preview && (doc.id === id || doc.id === companion) ? { ...doc, preview: false } : doc,
+        ),
+      });
+    },
+
+    focusPane: (pane) => {
+      const { activeId, split } = get();
+      if (!split || pane === split.activePane) return;
+      if (activeId === split.otherId) set({ split: { ...split, activePane: pane } });
+      else get().activate(split.otherId);
+    },
+
+    closePane: (pane) => {
+      const { activeId, split } = get();
+      if (!split) return;
+      flushAllEditors();
+      set({ split: null, activeId: pane === split.activePane ? split.otherId : activeId });
     },
 
     keepPreview: (id) => set((state) => ({ docs: updateDoc(state.docs, id, { preview: false }) })),
@@ -1536,11 +1713,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         return { docs };
       }),
 
-    closeWelcome: () =>
-      set((state) => ({
-        welcomeTabOpen: false,
-        activeId: state.activeId ?? state.docs[0]?.id ?? null,
-      })),
+    closeWelcome: () => {
+      const { activeId, docs, split } = get();
+      set({ welcomeTabOpen: false });
+      if (!activeId && !split) get().activate(docs[0]?.id ?? null);
+    },
 
     applyEdit: (id, text) =>
       set((s) => {
@@ -1720,7 +1897,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const { docs, prefs, modal } = get();
       const doc = docs.find((entry) => entry.id === id);
       const path = doc?.file?.path;
-      if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
+      if (path && isMutatingPath(path)) return Promise.resolve(false);
       if (!options?.automatic) return serializeDiskChange(id, () => performSave(id));
       if (!prefs.autoSave || modal || !isAutoSaveCandidate(doc)) return Promise.resolve(false);
       const automatic = {
@@ -1733,7 +1910,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     saveAs: (id, destination) => {
       const path = get().docs.find((doc) => doc.id === id)?.file?.path;
-      if (path && mutatingPath && pathsWithin(path, mutatingPath)) return Promise.resolve(false);
+      if (path && isMutatingPath(path)) return Promise.resolve(false);
       return serializeDiskChange(id, () => performSaveAs(id, destination));
     },
 
@@ -1752,7 +1929,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           const before = acquireWritableSnapshot(id);
           const path = before?.file?.path;
           if (!before || !path || get().modal !== modal || !isDirty(before)) return false;
-          if (mutatingPath && pathsWithin(path, mutatingPath)) return false;
+          if (isMutatingPath(path)) return false;
           if (action === 'save-as') return performSaveAs(id);
           if (before.externalChanged !== reviewed) {
             showMessage('diskConflictChangedAgain');
@@ -1884,11 +2061,20 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       set((s) => {
         const idx = s.docs.findIndex((d) => d.id === id);
         const docs = s.docs.filter((d) => d.id !== id);
-        let activeId = s.activeId;
-        if (s.activeId === id) {
-          activeId = docs[Math.min(idx, docs.length - 1)]?.id ?? null;
-        }
-        return { docs, activeId, modal: options?.keepModal ? s.modal : null };
+        const next = (except?: string | null) =>
+          (
+            docs.slice(idx).find((doc) => doc.id !== except) ??
+            docs
+              .slice(0, idx)
+              .reverse()
+              .find((doc) => doc.id !== except)
+          )?.id ?? null;
+        return {
+          docs,
+          activeId: s.activeId === id ? next(s.split?.otherId) : s.activeId,
+          split: s.split?.otherId === id ? { ...s.split, otherId: next(s.activeId) } : s.split,
+          modal: options?.keepModal ? s.modal : null,
+        };
       });
     },
 
@@ -1900,7 +2086,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (action === 'cancel' && !resolvingDiskChange) set({ modal: modal.returnTo ?? null });
         return;
       }
-      if (kind === 'quick-open') {
+      if (kind === 'quick-open' || kind === 'move-entry') {
         if (action === 'cancel') set({ modal: null });
         return;
       }
@@ -2075,7 +2261,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           store.closeFolder();
           break;
         case 'toggle-sidebar':
-          if (store.workspaceDir) store.setExplorerVisible(!store.explorerVisible);
+          if (store.workspaceDir || store.explorerReveal)
+            store.setExplorerVisible(!store.explorerVisible);
           break;
         case 'new':
           store.openNewMarkdown();
@@ -2127,6 +2314,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             if (!isLatest()) return;
             if (disk?.path === path && disk.fileToken === before.file?.fileToken) {
               acquireWritableSnapshot(id);
+              if (disk.fileKey !== before.file?.fileKey) {
+                set((state) => ({ docs: updateDoc(state.docs, id, { file: disk }) }));
+              }
               setDiskChange(id, null);
               return;
             }
@@ -2211,13 +2401,18 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       if (!('path' in action)) return null;
       const source = action.path;
       const affected = () =>
-        get().docs.filter((doc) => doc.file && pathsWithin(doc.file.path, source));
+        get().docs.filter((doc) => doc.file && isPathWithin(doc.file.path, source));
       const changesKind = (doc: DocRecord) =>
         action.kind === 'rename' &&
         doc.file?.path === source &&
         fileKindForPath(action.name) !== doc.kind;
-      if (mutatingPath) throw new Error(t('fileActionBusy'));
-      mutatingPath = source;
+      if (mutatingPaths.length) throw new Error(t('fileActionBusy'));
+      mutatingPaths = [source];
+      if (action.kind === 'transfer') mutatingPaths.push(joinPath(action.parent, pathName(source)));
+      if (action.kind === 'rename') {
+        const parent = parentPath(source);
+        if (parent) mutatingPaths.push(joinPath(parent, action.name));
+      }
       try {
         await Promise.all(affected().map((doc) => saveQueues.get(doc.id)?.catch(() => undefined)));
         flushAllEditors();
@@ -2226,9 +2421,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         ) {
           throw new Error(t('saveAffectedDocuments'));
         }
-        if (get().workspaceDir !== root) throw new Error(t('workspaceChanged'));
+        if ((get().explorerReveal?.root ?? get().workspaceDir) !== root)
+          throw new Error(t('workspaceChanged'));
         const destination = await invoke('workspace_file_action', { root, action });
         flushAllEditors();
+        const bindings: Promise<void>[] = [];
         for (const doc of affected()) {
           const file = doc.file!;
           if (!destination || changesKind(doc)) {
@@ -2242,56 +2439,21 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             continue;
           }
           const path = destination + file.path.slice(source.length);
-          const displayName = path.split(/[\\/]/).pop() ?? path;
+          const displayName = pathName(path);
           set((state) => ({
             docs: updateDoc(state.docs, doc.id, {
               file: { ...file, path, displayName },
               externalChanged: null,
             }),
           }));
-          if (doc.kind === 'json') continue;
-          await rebindDocumentRoot(doc.id, path).then(async (bound) => {
-            const current = () =>
-              get().docs.find((entry) => entry.id === doc.id && entry.file?.path === path);
-            const active = current();
-            if (!active) return;
-            if (doc.kind === 'markdown') {
-              set((state) => ({
-                docs: updateDoc(state.docs, doc.id, {
-                  assetRootRevision: active.assetRootRevision + 1,
-                }),
-              }));
-            } else {
-              try {
-                if (!bound) throw new Error(t('movedImageReadFailed'));
-                const asset = await invoke('register_asset', {
-                  documentId: doc.id,
-                  reference: path,
-                });
-                if (current())
-                  set((state) => ({
-                    docs: updateDoc(state.docs, doc.id, {
-                      assetId: asset.assetId,
-                      imageMime: asset.mime,
-                      assetError: null,
-                    }),
-                  }));
-              } catch (error) {
-                if (current())
-                  set((state) => ({
-                    docs: updateDoc(state.docs, doc.id, {
-                      assetError: isFileError(error) ? describeFileError(error) : String(error),
-                    }),
-                  }));
-              }
-            }
-          });
+          bindings.push(rebindMovedDocument(doc, path));
         }
+        await Promise.all(bindings);
         const history = loadRecent();
-        if (history.some((entry) => pathsWithin(entry.path, source))) {
+        if (history.some((entry) => isPathWithin(entry.path, source))) {
           storeRecent(
             history.flatMap((entry) => {
-              if (!pathsWithin(entry.path, source)) return [entry];
+              if (!isPathWithin(entry.path, source)) return [entry];
               if (
                 !destination ||
                 (!entry.directory &&
@@ -2304,8 +2466,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }
         return destination;
       } finally {
-        mutatingPath = null;
+        mutatingPaths = [];
       }
+    },
+    chooseMoveDestination: (path) => {
+      if (!hasBlockingDialog(get()))
+        set({ modal: { kind: 'move-entry', docId: '', targetPath: path } });
     },
 
     clearRecentFiles: () => {
