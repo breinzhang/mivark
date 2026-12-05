@@ -2370,6 +2370,7 @@ dependencies = [
 name = "mivark"
 version = "0.1.7"
 dependencies = [
+ "block2",
  "cap-fs-ext",
  "cap-std",
  "hex",

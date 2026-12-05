@@ -986,6 +986,217 @@ pub async fn window_menu_action(app: AppHandle, action: WindowMenuAction) -> Res
 }
 
 #[cfg(target_os = "macos")]
+const MAC_TITLEBAR_HEIGHT: f64 = 36.0;
+#[cfg(target_os = "macos")]
+const MAC_TRAFFIC_LIGHT_WIDTH: f64 = 78.0;
+#[cfg(target_os = "macos")]
+const MAC_RESIZE_EDGE_MARGIN: f64 = 4.0;
+#[cfg(target_os = "macos")]
+const MAC_DOUBLE_CLICK_MOVE_TOLERANCE: f64 = 4.0;
+
+#[cfg(target_os = "macos")]
+fn is_in_macos_titlebar_drag_rect(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    is_fullscreen: bool,
+    has_attached_sheet: bool,
+    control_pressed: bool,
+) -> bool {
+    if is_fullscreen || has_attached_sheet || control_pressed {
+        return false;
+    }
+    if width <= MAC_TRAFFIC_LIGHT_WIDTH + MAC_RESIZE_EDGE_MARGIN || height <= MAC_TITLEBAR_HEIGHT {
+        return false;
+    }
+    let top_y = height - y;
+    (MAC_RESIZE_EDGE_MARGIN..=MAC_TITLEBAR_HEIGHT).contains(&top_y)
+        && (MAC_TRAFFIC_LIGHT_WIDTH..=(width - MAC_RESIZE_EDGE_MARGIN)).contains(&x)
+}
+
+#[cfg(target_os = "macos")]
+fn find_webview_window_by_number(
+    app: &AppHandle,
+    window_number: isize,
+) -> Option<tauri::WebviewWindow> {
+    use objc2_app_kit::NSWindow;
+
+    for window in app.webview_windows().values() {
+        if let Ok(raw) = window.ns_window()
+            && !raw.is_null()
+        {
+            // SAFETY: Called on the AppKit main thread while iterating live Tauri windows.
+            let ns_window = unsafe { &*raw.cast::<NSWindow>() };
+            if ns_window.windowNumber() == window_number {
+                return Some(window.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Install a native AppKit local event monitor on macOS to handle custom titlebar
+/// press-and-hold window dragging and double-click maximize synchronously on the
+/// main thread with the genuine WindowServer `NSEvent`.
+///
+/// Calling `performWindowDragWithEvent:` asynchronously from JavaScript IPC fails
+/// on macOS because `WKWebView` has already completed `mouseDown:` across XPC by
+/// the time the command arrives, leaving `NSApp.currentEvent` cleared/advanced and
+/// causing macOS WindowServer to reject synthetic `NSEvent`s without `CGEvent`
+/// backing. Intercepting `LeftMouseDown` in AppKit before `WKWebView` receives it
+/// passes the genuine hardware event straight to `performWindowDragWithEvent:`.
+#[cfg(target_os = "macos")]
+pub fn install_macos_titlebar_monitor(app: &AppHandle) {
+    use std::cell::{Cell, RefCell};
+    use std::ptr::NonNull;
+    use std::rc::Rc;
+
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWindowStyleMask,
+    };
+
+    thread_local! {
+        static MONITOR_TOKEN: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    }
+
+    struct ResetOnDrop(Rc<Cell<bool>>);
+    impl Drop for ResetOnDrop {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+
+    let already_installed = MONITOR_TOKEN.with(|slot| slot.borrow().is_some());
+    if already_installed {
+        return;
+    }
+
+    let app_handle = app.clone();
+    let in_drag = Rc::new(Cell::new(false));
+    let pending_double_click: Rc<Cell<Option<(isize, f64, f64)>>> = Rc::new(Cell::new(None));
+
+    let block = block2::RcBlock::new(move |event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
+        if in_drag.get() {
+            return event_ptr.as_ptr();
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return event_ptr.as_ptr();
+        };
+        // SAFETY: AppKit guarantees `event_ptr` is a valid `NSEvent` for the duration of the
+        // local monitor callback on the main thread.
+        let event = unsafe { event_ptr.as_ref() };
+        let event_type = event.r#type();
+
+        if event_type == NSEventType::LeftMouseUp {
+            if let Some((saved_window, start_x, start_y)) = pending_double_click.take()
+                && let Some(ns_window) = event.window(mtm)
+                && ns_window.windowNumber() == saved_window
+            {
+                let loc = event.locationInWindow();
+                let frame = ns_window.frame();
+                let moved = (loc.x - start_x).abs() > MAC_DOUBLE_CLICK_MOVE_TOLERANCE
+                    || (loc.y - start_y).abs() > MAC_DOUBLE_CLICK_MOVE_TOLERANCE;
+                let still_in_titlebar = is_in_macos_titlebar_drag_rect(
+                    loc.x,
+                    loc.y,
+                    frame.size.width,
+                    frame.size.height,
+                    ns_window
+                        .styleMask()
+                        .contains(NSWindowStyleMask::FullScreen),
+                    ns_window.attachedSheet().is_some(),
+                    event
+                        .modifierFlags()
+                        .contains(NSEventModifierFlags::Control),
+                );
+                if !moved
+                    && still_in_titlebar
+                    && let Some(webview) = find_webview_window_by_number(&app_handle, saved_window)
+                    && webview.is_resizable().unwrap_or(false)
+                {
+                    if webview.is_maximized().unwrap_or(false) {
+                        let _ = webview.unmaximize();
+                    } else if webview.is_maximizable().unwrap_or(false) {
+                        let _ = webview.maximize();
+                    }
+                }
+                return std::ptr::null_mut();
+            }
+            return event_ptr.as_ptr();
+        }
+
+        if event_type != NSEventType::LeftMouseDown {
+            return event_ptr.as_ptr();
+        }
+
+        pending_double_click.set(None);
+
+        let Some(ns_window) = event.window(mtm) else {
+            return event_ptr.as_ptr();
+        };
+        let window_number = ns_window.windowNumber();
+        if find_webview_window_by_number(&app_handle, window_number).is_none() {
+            return event_ptr.as_ptr();
+        }
+
+        let loc = event.locationInWindow();
+        let frame = ns_window.frame();
+        let modifiers = event.modifierFlags();
+        let in_titlebar = is_in_macos_titlebar_drag_rect(
+            loc.x,
+            loc.y,
+            frame.size.width,
+            frame.size.height,
+            ns_window
+                .styleMask()
+                .contains(NSWindowStyleMask::FullScreen),
+            ns_window.attachedSheet().is_some(),
+            modifiers.contains(NSEventModifierFlags::Control),
+        );
+        if !in_titlebar {
+            return event_ptr.as_ptr();
+        }
+
+        let click_count = event.clickCount();
+        if click_count == 1 {
+            if !ns_window.isKeyWindow() && !modifiers.contains(NSEventModifierFlags::Command) {
+                ns_window.makeKeyAndOrderFront(None);
+            }
+            in_drag.set(true);
+            let _guard = ResetOnDrop(Rc::clone(&in_drag));
+            ns_window.performWindowDragWithEvent(event);
+            return std::ptr::null_mut();
+        }
+        if click_count == 2 {
+            pending_double_click.set(Some((window_number, loc.x, loc.y)));
+            return std::ptr::null_mut();
+        }
+
+        std::ptr::null_mut()
+    });
+
+    // SAFETY: The block returns either `event_ptr.as_ptr()` (valid) or null, and we keep
+    // the returned monitor token retained for the lifetime of the application.
+    let token = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp,
+            &block,
+        )
+    };
+    MONITOR_TOKEN.with(|slot| {
+        *slot.borrow_mut() = token;
+    });
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MacDragEventPlan {
     Skip,
@@ -1746,6 +1957,108 @@ mod tests {
                 preserve_event_number: false,
             }
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_titlebar_drag_rect_excludes_traffic_lights_edges_content_and_sheets() {
+        let (w, h) = (1180.0, 780.0);
+        // Middle of the 36pt custom titlebar (top_y = 18).
+        assert!(is_in_macos_titlebar_drag_rect(
+            300.0,
+            h - 18.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        // Just inside left/right/top/bottom boundaries.
+        assert!(is_in_macos_titlebar_drag_rect(
+            78.0,
+            h - 4.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        assert!(is_in_macos_titlebar_drag_rect(
+            w - 4.0,
+            h - 36.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        // Traffic light area (x < 78) must pass through untouched.
+        assert!(!is_in_macos_titlebar_drag_rect(
+            77.5,
+            h - 18.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        // Top and right 4pt resize borders must pass through untouched.
+        assert!(!is_in_macos_titlebar_drag_rect(
+            300.0,
+            h - 3.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        assert!(!is_in_macos_titlebar_drag_rect(
+            w - 2.0,
+            h - 18.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        // Below the 36pt titlebar (tab bar / editor) must pass through untouched.
+        assert!(!is_in_macos_titlebar_drag_rect(
+            300.0,
+            h - 37.0,
+            w,
+            h,
+            false,
+            false,
+            false
+        ));
+        // Fullscreen, attached sheet, or Control-click must pass through untouched.
+        assert!(!is_in_macos_titlebar_drag_rect(
+            300.0,
+            h - 18.0,
+            w,
+            h,
+            true,
+            false,
+            false
+        ));
+        assert!(!is_in_macos_titlebar_drag_rect(
+            300.0,
+            h - 18.0,
+            w,
+            h,
+            false,
+            true,
+            false
+        ));
+        assert!(!is_in_macos_titlebar_drag_rect(
+            300.0,
+            h - 18.0,
+            w,
+            h,
+            false,
+            false,
+            true
+        ));
     }
 }
 
