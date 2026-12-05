@@ -2,11 +2,14 @@ import { useEffect, useLayoutEffect, useState } from 'react';
 import { isDirty } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
+import { isTauriRuntime } from '../shared/ipc';
 import { MenuBar } from './MenuBar';
 import {
   closeCurrentWindow,
   getWindowChromeMode,
   minimizeWindow,
+  shouldStartTitleBarDrag,
+  startWindowDragging,
   subscribeWindowChromeState,
   toggleMaximizeWindow,
   type WindowChromeState,
@@ -93,62 +96,64 @@ export function TitleBar(): React.ReactElement | null {
     ? (workspaceDir.split(/[\\/]/).filter(Boolean).pop() ?? workspaceDir)
     : null;
 
+  const handleTitleBarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
+    if (!shouldStartTitleBarDrag(event)) return;
+    event.preventDefault();
+    if (isTauriRuntime()) {
+      // Prevent Tauri's document-level drag listener from issuing a duplicate drag request.
+      event.nativeEvent.stopPropagation();
+      void startWindowDragging();
+    }
+  };
+
   if (mode === 'macos') {
     const macTitle = docName ? `${docName} — Mivark` : 'Mivark';
     return (
       <header
         className="titlebar titlebar-mac"
         data-testid="titlebar"
-        data-tauri-drag-region
+        data-tauri-drag-region="deep"
+        onMouseDown={handleTitleBarMouseDown}
         onDoubleClick={() => void toggleMaximizeWindow()}
       >
-        <div className="titlebar-mac-traffic-space" data-tauri-drag-region />
-        <div className="titlebar-title" data-tauri-drag-region title={macTitle}>
-          {dirty ? (
-            <span className="titlebar-dirty-dot" aria-label={t('unsaved')} data-tauri-drag-region />
-          ) : null}
-          <span className="titlebar-title-text" data-tauri-drag-region>
-            {macTitle}
-          </span>
+        <div className="titlebar-mac-traffic-space" data-tauri-drag-region="false" />
+        <div className="titlebar-title" title={macTitle}>
+          {dirty ? <span className="titlebar-dirty-dot" aria-label={t('unsaved')} /> : null}
+          <span className="titlebar-title-text">{macTitle}</span>
         </div>
-        <div className="titlebar-mac-trailing" data-tauri-drag-region />
+        <div className="titlebar-mac-trailing" />
       </header>
     );
   }
 
   const winTitle = docName ?? workspaceName ?? '';
   return (
-    <header className="titlebar titlebar-windows" data-testid="titlebar">
+    <header
+      className="titlebar titlebar-windows"
+      data-testid="titlebar"
+      data-tauri-drag-region="deep"
+      onMouseDown={handleTitleBarMouseDown}
+    >
       <div className="titlebar-left">
         <MenuBar />
-        <div
-          className="titlebar-drag"
-          data-tauri-drag-region
-          onDoubleClick={() => void toggleMaximizeWindow()}
-        />
+        <div className="titlebar-drag" onDoubleClick={() => void toggleMaximizeWindow()} />
       </div>
       <div
         className="titlebar-title"
-        data-tauri-drag-region
         onDoubleClick={() => void toggleMaximizeWindow()}
         title={winTitle || undefined}
       >
-        {dirty ? (
-          <span className="titlebar-dirty-dot" aria-label={t('unsaved')} data-tauri-drag-region />
-        ) : null}
-        {winTitle ? (
-          <span className="titlebar-title-text" data-tauri-drag-region>
-            {winTitle}
-          </span>
-        ) : null}
+        {dirty ? <span className="titlebar-dirty-dot" aria-label={t('unsaved')} /> : null}
+        {winTitle ? <span className="titlebar-title-text">{winTitle}</span> : null}
       </div>
       <div className="titlebar-right">
+        <div className="titlebar-drag" onDoubleClick={() => void toggleMaximizeWindow()} />
         <div
-          className="titlebar-drag"
-          data-tauri-drag-region
-          onDoubleClick={() => void toggleMaximizeWindow()}
-        />
-        <div className="window-controls" role="group" aria-label={t('windowControls')}>
+          className="window-controls"
+          role="group"
+          aria-label={t('windowControls')}
+          data-tauri-drag-region="false"
+        >
           <button
             type="button"
             className="window-control"

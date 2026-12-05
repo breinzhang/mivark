@@ -985,6 +985,141 @@ pub async fn window_menu_action(app: AppHandle, action: WindowMenuAction) -> Res
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacDragEventPlan {
+    Skip,
+    UseCurrentEvent,
+    Synthesize { preserve_event_number: bool },
+}
+
+#[cfg(target_os = "macos")]
+fn plan_macos_window_drag(
+    pressed_mouse_buttons: usize,
+    current_event_kind: Option<objc2_app_kit::NSEventType>,
+    same_window: bool,
+) -> MacDragEventPlan {
+    use objc2_app_kit::NSEventType;
+
+    // Bit 0 represents the primary mouse button in +[NSEvent pressedMouseButtons].
+    if (pressed_mouse_buttons & 1) == 0 {
+        return MacDragEventPlan::Skip;
+    }
+    match current_event_kind {
+        Some(NSEventType::LeftMouseDown) if same_window => MacDragEventPlan::UseCurrentEvent,
+        Some(NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged) => {
+            MacDragEventPlan::Synthesize {
+                preserve_event_number: true,
+            }
+        }
+        _ => MacDragEventPlan::Synthesize {
+            preserve_event_number: false,
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn perform_macos_window_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSWindow};
+    use objc2_foundation::NSProcessInfo;
+
+    let mtm =
+        MainThreadMarker::new().ok_or_else(|| "window drag requires main thread".to_string())?;
+    let raw_window = window.ns_window().map_err(|error| error.to_string())?;
+    if raw_window.is_null() {
+        return Ok(());
+    }
+    // SAFETY: Tauri's `ns_window()` returns a valid `NSWindow` pointer owned by the window
+    // on the main thread for the duration of this synchronous callback.
+    let ns_window = unsafe { &*raw_window.cast::<NSWindow>() };
+    let window_number = ns_window.windowNumber();
+    let app = NSApplication::sharedApplication(mtm);
+    let current_event = app.currentEvent();
+    let current_event_kind = current_event.as_deref().map(|event| event.r#type());
+    let same_window = current_event
+        .as_deref()
+        .is_some_and(|event| event.windowNumber() == window_number);
+
+    match plan_macos_window_drag(
+        NSEvent::pressedMouseButtons(),
+        current_event_kind,
+        same_window,
+    ) {
+        MacDragEventPlan::Skip => Ok(()),
+        MacDragEventPlan::UseCurrentEvent => {
+            if let Some(event) = current_event {
+                ns_window.performWindowDragWithEvent(&event);
+            }
+            Ok(())
+        }
+        MacDragEventPlan::Synthesize {
+            preserve_event_number,
+        } => {
+            let timestamp = current_event
+                .as_deref()
+                .map(|event| event.timestamp())
+                .unwrap_or_else(|| NSProcessInfo::processInfo().systemUptime());
+            let event_number = if preserve_event_number {
+                current_event
+                    .as_deref()
+                    .map_or(0, |event| event.eventNumber())
+            } else {
+                0
+            };
+            let location = ns_window.mouseLocationOutsideOfEventStream();
+            let modifiers = NSEvent::modifierFlags_class();
+            if let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                NSEventType::LeftMouseDown,
+                location,
+                modifiers,
+                timestamp,
+                window_number,
+                None,
+                event_number,
+                1,
+                1.0,
+            ) {
+                ns_window.performWindowDragWithEvent(&event);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Start dragging the calling desktop window synchronously on the main thread.
+///
+/// On macOS, Tauri's built-in async `plugin:window|start_dragging` hops through
+/// Tokio and `CFRunLoop` before calling `tao::Window::drag_window()`, by which
+/// point `NSApp.currentEvent` can be `nil` or already advanced to
+/// `LeftMouseDragged` / `MouseMoved` / `Pressure`, causing `tao` to drop or
+/// mis-dispatch `performWindowDragWithEvent:`. Executing synchronously on the
+/// main thread and synthesizing a window-local `LeftMouseDown` event when
+/// needed while the primary button is held makes titlebar dragging reliable.
+#[tauri::command]
+pub fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.is_fullscreen().unwrap_or(false) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if objc2::MainThreadMarker::new().is_some() {
+            perform_macos_window_drag(&window)
+        } else {
+            let handle = window.clone();
+            window
+                .run_on_main_thread(move || {
+                    let _ = perform_macos_window_drag(&handle);
+                })
+                .map_err(|error| error.to_string())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.start_dragging().map_err(|error| error.to_string())
+    }
+}
+
 pub fn build_app_window<R: tauri::Runtime>(
     app: &AppHandle<R>,
     label: &str,
@@ -1559,6 +1694,58 @@ mod tests {
         let err = list_dir_entries(&dir.join("z.txt"), None).unwrap_err();
         assert_eq!(err.code, FileErrorCode::InvalidPath);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_drag_plan_handles_async_current_event_states() {
+        use objc2_app_kit::NSEventType;
+
+        // Released primary button must not start a drag.
+        assert_eq!(
+            plan_macos_window_drag(0, Some(NSEventType::LeftMouseDown), true),
+            MacDragEventPlan::Skip
+        );
+        assert_eq!(
+            plan_macos_window_drag(0b10, Some(NSEventType::LeftMouseDown), true),
+            MacDragEventPlan::Skip
+        );
+
+        // Matching LeftMouseDown on the same window is passed directly.
+        assert_eq!(
+            plan_macos_window_drag(1, Some(NSEventType::LeftMouseDown), true),
+            MacDragEventPlan::UseCurrentEvent
+        );
+
+        // LeftMouseDragged (user already started moving) synthesizes LeftMouseDown
+        // while preserving the active gesture's eventNumber.
+        assert_eq!(
+            plan_macos_window_drag(1, Some(NSEventType::LeftMouseDragged), true),
+            MacDragEventPlan::Synthesize {
+                preserve_event_number: true,
+            }
+        );
+
+        // Missing or non-mouse currentEvent synthesizes a fresh LeftMouseDown
+        // without calling eventNumber() on an incompatible NSEvent.
+        assert_eq!(
+            plan_macos_window_drag(1, None, false),
+            MacDragEventPlan::Synthesize {
+                preserve_event_number: false,
+            }
+        );
+        assert_eq!(
+            plan_macos_window_drag(1, Some(NSEventType::MouseMoved), true),
+            MacDragEventPlan::Synthesize {
+                preserve_event_number: false,
+            }
+        );
+        assert_eq!(
+            plan_macos_window_drag(1, Some(NSEventType::ApplicationDefined), true),
+            MacDragEventPlan::Synthesize {
+                preserve_event_number: false,
+            }
+        );
     }
 }
 

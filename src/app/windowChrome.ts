@@ -1,6 +1,7 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from '../documents/store';
 import { isMac } from '../shared/fileActions';
-import { isTauriRuntime } from '../shared/ipc';
+import { invoke, isTauriRuntime } from '../shared/ipc';
 
 export type WindowChromeMode = 'windows' | 'macos' | 'none';
 
@@ -8,6 +9,81 @@ export interface WindowChromeState {
   maximized: boolean;
   fullscreen: boolean;
   focused: boolean;
+}
+
+const NON_DRAG_SELECTOR = [
+  'button',
+  'a',
+  'input',
+  'select',
+  'textarea',
+  'label',
+  'summary',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="menubar"]',
+  '[role="menu"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="option"]',
+  '[data-tauri-drag-region="false"]',
+].join(',');
+
+export function isTitleBarDragTarget(target: EventTarget | null, root: HTMLElement): boolean {
+  const startEl: Element | null =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!startEl || !root.contains(startEl)) return false;
+
+  let el: Element | null = startEl;
+  while (el) {
+    const dragAttr = el.getAttribute('data-tauri-drag-region');
+    if (dragAttr === 'false') return false;
+    if (el.matches(NON_DRAG_SELECTOR) && dragAttr === null) return false;
+    if (dragAttr === 'deep') return true;
+    if (dragAttr === '' || dragAttr === 'true') return el === startEl;
+    if (el === root) break;
+    el = el.parentElement;
+  }
+  return false;
+}
+
+export interface TitleBarDragMouseEvent {
+  defaultPrevented: boolean;
+  button: number;
+  buttons: number;
+  detail: number;
+  target: EventTarget | null;
+  currentTarget: HTMLElement;
+}
+
+export function shouldStartTitleBarDrag(event: TitleBarDragMouseEvent): boolean {
+  if (event.defaultPrevented) return false;
+  if (event.button !== 0) return false;
+  if (event.buttons !== 0 && event.buttons !== 1) return false;
+  if (event.detail !== 1) return false;
+  return isTitleBarDragTarget(event.target, event.currentTarget);
+}
+
+export async function startWindowDragging(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  if (isMac) {
+    try {
+      await invoke('start_window_drag');
+      return;
+    } catch {
+      // Fall back to Tauri's window API if the custom drag helper is unavailable.
+    }
+  }
+  try {
+    await getCurrentWindow().startDragging();
+  } catch {
+    // Ignore window action errors outside desktop runtime.
+  }
 }
 
 function parseChromeMode(value: string | null | undefined): WindowChromeMode | null {

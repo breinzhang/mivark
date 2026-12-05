@@ -208,6 +208,7 @@ pub fn run() {
             commands::take_pending_open_paths,
             commands::confirm_close,
             commands::window_menu_action,
+            commands::start_window_drag,
             session::save_unsaved_session,
             session::load_unsaved_session,
             session::forget_unsaved_tab,

@@ -1129,7 +1129,13 @@ export function MenuBar(): React.ReactElement {
   }, [menus]);
 
   return (
-    <div ref={menubarRef} className="app-menubar" role="menubar" aria-label={t('appMenu')}>
+    <div
+      ref={menubarRef}
+      className="app-menubar"
+      role="menubar"
+      aria-label={t('appMenu')}
+      data-tauri-drag-region="false"
+    >
       {menus.map((root, index) => {
         const triggerId = `${baseId}-${root.id}-trigger`;
         const popoverId = `${baseId}-${root.id}-menu`;
