@@ -202,8 +202,8 @@ mod native_menu {
         let split_right = MenuItemBuilder::with_id("mivark-split-right", t("splitRight"))
             .accelerator("CmdOrCtrl+\\")
             .build(app)?;
-        let split_down = MenuItemBuilder::with_id("mivark-split-down", t("splitDown"))
-            .build(app)?;
+        let split_down =
+            MenuItemBuilder::with_id("mivark-split-down", t("splitDown")).build(app)?;
         let focus_other_pane =
             MenuItemBuilder::with_id("mivark-focus-other-pane", t("focusOtherPane")).build(app)?;
         let close_pane =

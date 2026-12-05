@@ -1036,16 +1036,48 @@ fn find_webview_window_by_number(
     None
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ActiveMacTitlebarDrag {
+    window_number: isize,
+    start_hw_mouse_x: f64,
+    start_hw_mouse_y: f64,
+    start_origin_x: f64,
+    start_origin_y: f64,
+    grab_local_x: f64,
+    grab_local_y: f64,
+}
+
+#[cfg(target_os = "macos")]
+fn compute_macos_drag_origin(
+    drag: ActiveMacTitlebarDrag,
+    current_hw_mouse_x: f64,
+    current_hw_mouse_y: f64,
+    current_origin_x: f64,
+    current_origin_y: f64,
+    event_local_x: f64,
+    event_local_y: f64,
+) -> (f64, f64) {
+    let hw_dx = current_hw_mouse_x - drag.start_hw_mouse_x;
+    let hw_dy = current_hw_mouse_y - drag.start_hw_mouse_y;
+    if hw_dx.abs() > f64::EPSILON || hw_dy.abs() > f64::EPSILON {
+        (drag.start_origin_x + hw_dx, drag.start_origin_y + hw_dy)
+    } else {
+        (
+            current_origin_x + (event_local_x - drag.grab_local_x),
+            current_origin_y + (event_local_y - drag.grab_local_y),
+        )
+    }
+}
+
 /// Install a native AppKit local event monitor on macOS to handle custom titlebar
 /// press-and-hold window dragging and double-click maximize synchronously on the
-/// main thread with the genuine WindowServer `NSEvent`.
+/// main thread.
 ///
-/// Calling `performWindowDragWithEvent:` asynchronously from JavaScript IPC fails
-/// on macOS because `WKWebView` has already completed `mouseDown:` across XPC by
-/// the time the command arrives, leaving `NSApp.currentEvent` cleared/advanced and
-/// causing macOS WindowServer to reject synthetic `NSEvent`s without `CGEvent`
-/// backing. Intercepting `LeftMouseDown` in AppKit before `WKWebView` receives it
-/// passes the genuine hardware event straight to `performWindowDragWithEvent:`.
+/// Driving window movement directly via `LeftMouseDown` / `LeftMouseDragged` /
+/// `LeftMouseUp` and `NSWindow::setFrameOrigin:` avoids both async WebKit XPC
+/// loss of `NSApp.currentEvent` and macOS `performWindowDragWithEvent:` failures
+/// inside `TitleBarStyle::Overlay` / local event monitors.
 #[cfg(target_os = "macos")]
 pub fn install_macos_titlebar_monitor(app: &AppHandle) {
     use std::cell::{Cell, RefCell};
@@ -1056,18 +1088,12 @@ pub fn install_macos_titlebar_monitor(app: &AppHandle) {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
-        NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWindowStyleMask,
+        NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWindow, NSWindowStyleMask,
     };
+    use objc2_foundation::NSPoint;
 
     thread_local! {
         static MONITOR_TOKEN: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
-    }
-
-    struct ResetOnDrop(Rc<Cell<bool>>);
-    impl Drop for ResetOnDrop {
-        fn drop(&mut self) {
-            self.0.set(false);
-        }
     }
 
     if MainThreadMarker::new().is_none() {
@@ -1080,13 +1106,10 @@ pub fn install_macos_titlebar_monitor(app: &AppHandle) {
     }
 
     let app_handle = app.clone();
-    let in_drag = Rc::new(Cell::new(false));
+    let active_drag: Rc<Cell<Option<ActiveMacTitlebarDrag>>> = Rc::new(Cell::new(None));
     let pending_double_click: Rc<Cell<Option<(isize, f64, f64)>>> = Rc::new(Cell::new(None));
 
     let block = block2::RcBlock::new(move |event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
-        if in_drag.get() {
-            return event_ptr.as_ptr();
-        }
         let Some(mtm) = MainThreadMarker::new() else {
             return event_ptr.as_ptr();
         };
@@ -1095,7 +1118,47 @@ pub fn install_macos_titlebar_monitor(app: &AppHandle) {
         let event = unsafe { event_ptr.as_ref() };
         let event_type = event.r#type();
 
+        if event_type == NSEventType::LeftMouseDragged {
+            if let Some(drag) = active_drag.get() {
+                if let Some(webview) =
+                    find_webview_window_by_number(&app_handle, drag.window_number)
+                    && let Ok(raw) = webview.ns_window()
+                    && !raw.is_null()
+                {
+                    // SAFETY: `raw` is a live `NSWindow` pointer owned by Tauri on the main thread.
+                    let ns_window = unsafe { &*raw.cast::<NSWindow>() };
+                    if ns_window
+                        .styleMask()
+                        .contains(NSWindowStyleMask::FullScreen)
+                        || ns_window.attachedSheet().is_some()
+                    {
+                        active_drag.set(None);
+                        return event_ptr.as_ptr();
+                    }
+                    let current_hw = NSEvent::mouseLocation();
+                    let current_origin = ns_window.frame().origin;
+                    let loc = event.locationInWindow();
+                    let (next_x, next_y) = compute_macos_drag_origin(
+                        drag,
+                        current_hw.x,
+                        current_hw.y,
+                        current_origin.x,
+                        current_origin.y,
+                        loc.x,
+                        loc.y,
+                    );
+                    ns_window.setFrameOrigin(NSPoint::new(next_x, next_y));
+                    return std::ptr::null_mut();
+                }
+                active_drag.set(None);
+            }
+            return event_ptr.as_ptr();
+        }
+
         if event_type == NSEventType::LeftMouseUp {
+            if active_drag.take().is_some() {
+                return std::ptr::null_mut();
+            }
             if let Some((saved_window, start_x, start_y)) = pending_double_click.take()
                 && let Some(ns_window) = event.window(mtm)
                 && ns_window.windowNumber() == saved_window
@@ -1137,6 +1200,7 @@ pub fn install_macos_titlebar_monitor(app: &AppHandle) {
             return event_ptr.as_ptr();
         }
 
+        active_drag.set(None);
         pending_double_click.set(None);
 
         let Some(ns_window) = event.window(mtm) else {
@@ -1170,9 +1234,16 @@ pub fn install_macos_titlebar_monitor(app: &AppHandle) {
             if !ns_window.isKeyWindow() && !modifiers.contains(NSEventModifierFlags::Command) {
                 ns_window.makeKeyAndOrderFront(None);
             }
-            in_drag.set(true);
-            let _guard = ResetOnDrop(Rc::clone(&in_drag));
-            ns_window.performWindowDragWithEvent(event);
+            let start_hw = NSEvent::mouseLocation();
+            active_drag.set(Some(ActiveMacTitlebarDrag {
+                window_number,
+                start_hw_mouse_x: start_hw.x,
+                start_hw_mouse_y: start_hw.y,
+                start_origin_x: frame.origin.x,
+                start_origin_y: frame.origin.y,
+                grab_local_x: loc.x,
+                grab_local_y: loc.y,
+            }));
             return std::ptr::null_mut();
         }
         if click_count == 2 {
@@ -1187,7 +1258,7 @@ pub fn install_macos_titlebar_monitor(app: &AppHandle) {
     // the returned monitor token retained for the lifetime of the application.
     let token = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp,
+            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp,
             &block,
         )
     };
@@ -2059,6 +2130,30 @@ mod tests {
             false,
             true
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_drag_origin_tracks_hardware_cursor_and_local_fallback() {
+        let drag = ActiveMacTitlebarDrag {
+            window_number: 42,
+            start_hw_mouse_x: 500.0,
+            start_hw_mouse_y: 800.0,
+            start_origin_x: 200.0,
+            start_origin_y: 100.0,
+            grab_local_x: 300.0,
+            grab_local_y: 700.0,
+        };
+        // Hardware cursor movement applies exact screen-space delta from drag start.
+        assert_eq!(
+            compute_macos_drag_origin(drag, 560.0, 740.0, 200.0, 100.0, 360.0, 640.0),
+            (260.0, 40.0)
+        );
+        // Synthetic drag where hardware cursor stays fixed falls back to window-local delta.
+        assert_eq!(
+            compute_macos_drag_origin(drag, 500.0, 800.0, 200.0, 100.0, 345.0, 675.0),
+            (245.0, 75.0)
+        );
     }
 }
 
