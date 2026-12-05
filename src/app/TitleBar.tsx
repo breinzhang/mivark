@@ -93,15 +93,15 @@ export function TitleBar(): React.ReactElement | null {
     ? (workspaceDir.split(/[\\/]/).filter(Boolean).pop() ?? workspaceDir)
     : null;
 
+  // Tauri 2's injected drag.js handles both press-and-hold dragging and
+  // double-click maximize/restore (`plugin:window|internal_toggle_maximize`)
+  // on `data-tauri-drag-region` elements. Do not attach `onDoubleClick` on
+  // those elements, or a single double-click toggles maximize twice and
+  // immediately bounces back.
   if (mode === 'macos') {
     const macTitle = docName ? `${docName} — Mivark` : 'Mivark';
     return (
-      <header
-        className="titlebar titlebar-mac"
-        data-testid="titlebar"
-        data-tauri-drag-region
-        onDoubleClick={() => void toggleMaximizeWindow()}
-      >
+      <header className="titlebar titlebar-mac" data-testid="titlebar" data-tauri-drag-region>
         <div className="titlebar-mac-traffic-space" data-tauri-drag-region />
         <div className="titlebar-title" data-tauri-drag-region title={macTitle}>
           {dirty ? (
@@ -121,18 +121,9 @@ export function TitleBar(): React.ReactElement | null {
     <header className="titlebar titlebar-windows" data-testid="titlebar">
       <div className="titlebar-left">
         <MenuBar />
-        <div
-          className="titlebar-drag"
-          data-tauri-drag-region
-          onDoubleClick={() => void toggleMaximizeWindow()}
-        />
+        <div className="titlebar-drag" data-tauri-drag-region />
       </div>
-      <div
-        className="titlebar-title"
-        data-tauri-drag-region
-        onDoubleClick={() => void toggleMaximizeWindow()}
-        title={winTitle || undefined}
-      >
+      <div className="titlebar-title" data-tauri-drag-region title={winTitle || undefined}>
         {dirty ? (
           <span className="titlebar-dirty-dot" aria-label={t('unsaved')} data-tauri-drag-region />
         ) : null}
@@ -143,11 +134,7 @@ export function TitleBar(): React.ReactElement | null {
         ) : null}
       </div>
       <div className="titlebar-right">
-        <div
-          className="titlebar-drag"
-          data-tauri-drag-region
-          onDoubleClick={() => void toggleMaximizeWindow()}
-        />
+        <div className="titlebar-drag" data-tauri-drag-region />
         <div className="window-controls" role="group" aria-label={t('windowControls')}>
           <button
             type="button"
