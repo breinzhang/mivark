@@ -676,7 +676,7 @@ export function MenuBar(): React.ReactElement {
   const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
-  const workspaceDir = useAppStore((s) => s.workspaceDir);
+  const hasExplorer = useAppStore((s) => s.workspaceDir !== null || s.explorerReveal !== null);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentFilesEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
@@ -690,7 +690,6 @@ export function MenuBar(): React.ReactElement {
   const canSaveActive = Boolean(activeDoc && isTextDocument(activeDoc) && !activeDoc.paged);
   const canSaveAny = docs.some((doc) => isTextDocument(doc) && !doc.paged);
   const canCloseTab = Boolean(activeDoc || welcomeTabOpen);
-  const hasWorkspace = Boolean(workspaceDir);
 
   const executeCommand = useCallback(
     (bar: HTMLElement | null, rootIndex: number, command: MenuCommand) => {
@@ -730,7 +729,9 @@ export function MenuBar(): React.ReactElement {
             target.focus({ preventScroll: true });
           } else {
             document
-              .querySelector<HTMLElement>('main [contenteditable="true"], main .cm-content, main')
+              .querySelector<HTMLElement>(
+                '[data-active-pane="true"] [contenteditable="true"], [data-active-pane="true"] .cm-content, main [contenteditable="true"], main .cm-content, main',
+              )
               ?.focus({ preventScroll: true });
           }
           if (command.command === 'paste') {
@@ -901,7 +902,7 @@ export function MenuBar(): React.ReactElement {
             kind: 'item',
             id: 'close-folder',
             label: t('closeFolder'),
-            disabled: !hasWorkspace,
+            disabled: !hasExplorer,
             command: { type: 'action', action: 'close-folder' },
           },
         ],
@@ -970,7 +971,7 @@ export function MenuBar(): React.ReactElement {
             id: 'toggle-sidebar',
             label: t('toggleSidebar'),
             shortcut: 'Ctrl+Shift+E',
-            disabled: !hasWorkspace,
+            disabled: !hasExplorer,
             command: { type: 'action', action: 'toggle-sidebar' },
           },
           { kind: 'separator', id: 'view-sep-1' },
@@ -994,7 +995,7 @@ export function MenuBar(): React.ReactElement {
     canCloseTab,
     canSaveActive,
     canSaveAny,
-    hasWorkspace,
+    hasExplorer,
     projects,
     recentFiles,
     recentFilesEnabled,
