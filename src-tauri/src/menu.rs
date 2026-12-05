@@ -135,11 +135,11 @@ pub fn sync_app_menu(
     entries: Vec<RecentEntry>,
     projects: Vec<String>,
 ) -> Result<(), String> {
-    if locale == Locale::active() {
-        if let Some(menu) = app.menu() {
-            return refresh_submenus(&app, &menu, locale, &entries, projects)
-                .map_err(|error| error.to_string());
-        }
+    if locale == Locale::active()
+        && let Some(menu) = app.menu()
+    {
+        return refresh_submenus(&app, &menu, locale, &entries, projects)
+            .map_err(|error| error.to_string());
     }
 
     let update = || -> tauri::Result<()> {
