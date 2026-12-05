@@ -96,11 +96,16 @@ export function TitleBar(): React.ReactElement | null {
     ? (workspaceDir.split(/[\\/]/).filter(Boolean).pop() ?? workspaceDir)
     : null;
 
+  // Single primary press starts dragging via our synchronous drag helper and stops
+  // propagation so Tauri's drag.js does not issue a duplicate start_dragging request.
+  // Double-click (detail === 2) bubbles untouched to Tauri's drag.js, which invokes
+  // `plugin:window|internal_toggle_maximize` once on `data-tauri-drag-region="deep"`
+  // elements. Do not attach `onDoubleClick` on drag regions, or a single double-click
+  // toggles maximize twice and immediately bounces back.
   const handleTitleBarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
     if (!shouldStartTitleBarDrag(event)) return;
     event.preventDefault();
     if (isTauriRuntime()) {
-      // Prevent Tauri's document-level drag listener from issuing a duplicate drag request.
       event.nativeEvent.stopPropagation();
       void startWindowDragging();
     }
@@ -114,7 +119,6 @@ export function TitleBar(): React.ReactElement | null {
         data-testid="titlebar"
         data-tauri-drag-region="deep"
         onMouseDown={handleTitleBarMouseDown}
-        onDoubleClick={() => void toggleMaximizeWindow()}
       >
         <div className="titlebar-mac-traffic-space" data-tauri-drag-region="false" />
         <div className="titlebar-title" title={macTitle}>
@@ -136,18 +140,14 @@ export function TitleBar(): React.ReactElement | null {
     >
       <div className="titlebar-left">
         <MenuBar />
-        <div className="titlebar-drag" onDoubleClick={() => void toggleMaximizeWindow()} />
+        <div className="titlebar-drag" />
       </div>
-      <div
-        className="titlebar-title"
-        onDoubleClick={() => void toggleMaximizeWindow()}
-        title={winTitle || undefined}
-      >
+      <div className="titlebar-title" title={winTitle || undefined}>
         {dirty ? <span className="titlebar-dirty-dot" aria-label={t('unsaved')} /> : null}
         {winTitle ? <span className="titlebar-title-text">{winTitle}</span> : null}
       </div>
       <div className="titlebar-right">
-        <div className="titlebar-drag" onDoubleClick={() => void toggleMaximizeWindow()} />
+        <div className="titlebar-drag" />
         <div
           className="window-controls"
           role="group"

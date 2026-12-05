@@ -115,14 +115,22 @@ export async function minimizeWindow(): Promise<void> {
   }
 }
 
-export async function toggleMaximizeWindow(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  try {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    await getCurrentWindow().toggleMaximize();
-  } catch {
-    // Ignore window action errors outside desktop runtime.
-  }
+let toggleMaximizePending: Promise<void> | null = null;
+
+export function toggleMaximizeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return Promise.resolve();
+  if (toggleMaximizePending) return toggleMaximizePending;
+  toggleMaximizePending = (async () => {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().toggleMaximize();
+    } catch {
+      // Ignore window action errors outside desktop runtime.
+    } finally {
+      toggleMaximizePending = null;
+    }
+  })();
+  return toggleMaximizePending;
 }
 
 export async function closeCurrentWindow(): Promise<void> {

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const startDraggingMock = vi.fn<() => Promise<void>>(() => Promise.resolve());
+const toggleMaximizeMock = vi.fn<() => Promise<void>>(() => Promise.resolve());
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
     startDragging: startDraggingMock,
     minimize: vi.fn(() => Promise.resolve()),
-    toggleMaximize: vi.fn(() => Promise.resolve()),
+    toggleMaximize: toggleMaximizeMock,
     close: vi.fn(() => Promise.resolve()),
     isMaximized: vi.fn(() => Promise.resolve(false)),
     isFullscreen: vi.fn(() => Promise.resolve(false)),
@@ -22,6 +23,8 @@ const winWithTauri = window as unknown as {
 afterEach(() => {
   startDraggingMock.mockReset();
   startDraggingMock.mockImplementation(() => Promise.resolve());
+  toggleMaximizeMock.mockReset();
+  toggleMaximizeMock.mockImplementation(() => Promise.resolve());
   delete winWithTauri.__TAURI_INTERNALS__;
   vi.resetModules();
 });
@@ -242,5 +245,37 @@ describe('startWindowDragging', () => {
     } finally {
       platformSpy.mockRestore();
     }
+  });
+});
+
+describe('toggleMaximizeWindow', () => {
+  it('is a no-op outside the Tauri desktop runtime', async () => {
+    const { toggleMaximizeWindow } = await import('../../src/app/windowChrome');
+    await toggleMaximizeWindow();
+    expect(toggleMaximizeMock).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates concurrent in-flight toggle calls and allows subsequent calls after settlement', async () => {
+    winWithTauri.__TAURI_INTERNALS__ = { invoke: vi.fn(() => Promise.resolve()) };
+    let resolveFirst!: () => void;
+    toggleMaximizeMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    toggleMaximizeMock.mockImplementationOnce(() => Promise.resolve());
+
+    const { toggleMaximizeWindow } = await import('../../src/app/windowChrome');
+    const first = toggleMaximizeWindow();
+    const overlapping = toggleMaximizeWindow();
+
+    await vi.waitFor(() => expect(toggleMaximizeMock).toHaveBeenCalledTimes(1));
+    resolveFirst();
+    await Promise.all([first, overlapping]);
+    expect(toggleMaximizeMock).toHaveBeenCalledTimes(1);
+
+    await toggleMaximizeWindow();
+    expect(toggleMaximizeMock).toHaveBeenCalledTimes(2);
   });
 });

@@ -35,6 +35,108 @@ const winWithTauri = window as unknown as {
   __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
 };
 
+const TAURI_DRAG_REGION_ATTR = 'data-tauri-drag-region';
+const CLICKABLE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY']);
+const INTERACTIVE_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'tab',
+  'checkbox',
+  'radio',
+  'switch',
+  'option',
+]);
+
+function isTauriDragRegion(composedPath: EventTarget[]): boolean {
+  for (const el of composedPath) {
+    if (!(el instanceof HTMLElement)) continue;
+    const attr = el.getAttribute(TAURI_DRAG_REGION_ATTR);
+    const clickable =
+      CLICKABLE_TAGS.has(el.tagName) ||
+      (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') ||
+      (el.hasAttribute('tabindex') && el.getAttribute('tabindex') !== '-1') ||
+      INTERACTIVE_ROLES.has(el.getAttribute('role') ?? '');
+    if (clickable && attr === null) return false;
+    if (attr === null) continue;
+    if (attr === 'false') return false;
+    if (attr === 'deep') return true;
+    if (attr === '' || attr === 'true') return el === composedPath[0];
+  }
+  return false;
+}
+
+/**
+ * Mirrors Tauri 2's injected `src/window/scripts/drag.js` so tests exercise
+ * both Tauri's native drag-region listener and React's event handlers together.
+ */
+function installTauriDragRegionHarness(
+  osName: 'macos' | 'windows',
+  invoke: (cmd: string) => void,
+): () => void {
+  let initialX = 0;
+  let initialY = 0;
+
+  const onMouseDown = (e: MouseEvent) => {
+    if (
+      e.button === 0 &&
+      (e.detail === 1 || e.detail === 2) &&
+      isTauriDragRegion(e.composedPath())
+    ) {
+      if (osName === 'macos' && e.detail === 2) {
+        initialX = e.clientX;
+        initialY = e.clientY;
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const cmd = e.detail === 2 ? 'internal_toggle_maximize' : 'start_dragging';
+      invoke(`plugin:window|${cmd}`);
+    }
+  };
+
+  const onMouseUp = (e: MouseEvent) => {
+    if (
+      e.button === 0 &&
+      e.detail === 2 &&
+      e.clientX === initialX &&
+      e.clientY === initialY &&
+      isTauriDragRegion(e.composedPath())
+    ) {
+      invoke('plugin:window|internal_toggle_maximize');
+    }
+  };
+
+  document.addEventListener('mousedown', onMouseDown);
+  if (osName === 'macos') {
+    document.addEventListener('mouseup', onMouseUp);
+  }
+  return () => {
+    document.removeEventListener('mousedown', onMouseDown);
+    if (osName === 'macos') {
+      document.removeEventListener('mouseup', onMouseUp);
+    }
+  };
+}
+
+function dispatchDoubleClickSequence(target: Element): void {
+  const init = {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    buttons: 1,
+    clientX: 120,
+    clientY: 18,
+  };
+  fireEvent(target, new MouseEvent('mousedown', { ...init, detail: 1 }));
+  fireEvent(target, new MouseEvent('mouseup', { ...init, buttons: 0, detail: 1 }));
+  fireEvent(target, new MouseEvent('click', { ...init, buttons: 0, detail: 1 }));
+  fireEvent(target, new MouseEvent('mousedown', { ...init, detail: 2 }));
+  fireEvent(target, new MouseEvent('mouseup', { ...init, buttons: 0, detail: 2 }));
+  fireEvent(target, new MouseEvent('click', { ...init, buttons: 0, detail: 2 }));
+  fireEvent(target, new MouseEvent('dblclick', { ...init, buttons: 0, detail: 2 }));
+}
+
 class FakeWorker {
   onmessage: ((e: unknown) => void) | null = null;
   onerror: ((e: ErrorEvent) => void) | null = null;
@@ -129,6 +231,8 @@ let initialStoreState: ReturnType<typeof useAppStore.getState>;
 
 beforeEach(() => {
   initialStoreState = useAppStore.getState();
+  vi.clearAllMocks();
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   setLocale('zh-CN');
   delete document.documentElement.dataset.chromeOverride;
   delete document.documentElement.dataset.chrome;
@@ -147,6 +251,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   setLocale('zh-CN');
   delete document.documentElement.dataset.chromeOverride;
   delete document.documentElement.dataset.chrome;
@@ -408,5 +513,127 @@ describe('TitleBar and MenuBar integration', () => {
     expect(windowApiMocks.toggleMaximize).toHaveBeenCalledTimes(1);
     await user.click(closeBtn);
     expect(windowApiMocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('triggers exactly one maximize toggle on macOS titlebar double-click without bounce-back while preserving drag', async () => {
+    const tauriInvoke = vi.fn(() => Promise.resolve());
+    winWithTauri.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
+    const startWindowDrag = vi.fn(() => Promise.resolve());
+    setIpcBackend(makeBackend({ start_window_drag: startWindowDrag }));
+    document.documentElement.dataset.chromeOverride = 'macos';
+    const uninstall = installTauriDragRegionHarness('macos', tauriInvoke);
+
+    try {
+      render(<App />);
+      const titlebar = screen.getByTestId('titlebar');
+      const trafficSpace = titlebar.querySelector('.titlebar-mac-traffic-space')!;
+      const titleArea = titlebar.querySelector('.titlebar-title')!;
+      const titleText = titlebar.querySelector('.titlebar-title-text')!;
+      const trailingSpace = titlebar.querySelector('.titlebar-mac-trailing')!;
+
+      expect(titlebar).toHaveAttribute('data-tauri-drag-region', 'deep');
+      expect(trafficSpace).toHaveAttribute('data-tauri-drag-region', 'false');
+
+      // Double-clicking any draggable macOS titlebar area fires only Tauri's single
+      // internal_toggle_maximize and never a duplicate React toggleMaximize().
+      for (const region of [titlebar, titleArea, titleText, trailingSpace]) {
+        tauriInvoke.mockClear();
+        windowApiMocks.toggleMaximize.mockClear();
+
+        dispatchDoubleClickSequence(region);
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        const internalToggles = tauriInvoke.mock.calls.filter(
+          ([cmd]) => cmd === 'plugin:window|internal_toggle_maximize',
+        );
+        expect(internalToggles).toHaveLength(1);
+        expect(windowApiMocks.toggleMaximize).not.toHaveBeenCalled();
+      }
+
+      // Traffic-light space does not trigger double-click maximize.
+      tauriInvoke.mockClear();
+      windowApiMocks.toggleMaximize.mockClear();
+      dispatchDoubleClickSequence(trafficSpace);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'plugin:window|internal_toggle_maximize'),
+      ).toHaveLength(0);
+      expect(windowApiMocks.toggleMaximize).not.toHaveBeenCalled();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('triggers exactly one maximize toggle on Windows titlebar drag regions and ignores interactive controls', async () => {
+    const tauriInvoke = vi.fn(() => Promise.resolve());
+    winWithTauri.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
+    const startWindowDrag = vi.fn(() => Promise.resolve());
+    setIpcBackend(makeBackend({ start_window_drag: startWindowDrag }));
+    document.documentElement.dataset.chromeOverride = 'windows';
+    const uninstall = installTauriDragRegionHarness('windows', tauriInvoke);
+
+    try {
+      render(<App />);
+      const titlebar = screen.getByTestId('titlebar');
+      const dragSpacers = [...titlebar.querySelectorAll('.titlebar-drag')];
+      const titleArea = titlebar.querySelector('.titlebar-title')!;
+      expect(dragSpacers).toHaveLength(2);
+      expect(titlebar).toHaveAttribute('data-tauri-drag-region', 'deep');
+
+      // Double-clicking drag spacers or title toggles maximize strictly once (no bounce-back).
+      for (const region of [...dragSpacers, titleArea]) {
+        tauriInvoke.mockClear();
+        windowApiMocks.toggleMaximize.mockClear();
+
+        dispatchDoubleClickSequence(region);
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        const internalToggles = tauriInvoke.mock.calls.filter(
+          ([cmd]) => cmd === 'plugin:window|internal_toggle_maximize',
+        );
+        expect(internalToggles).toHaveLength(1);
+        expect(windowApiMocks.toggleMaximize).not.toHaveBeenCalled();
+      }
+
+      // Interactive controls (MenuBar triggers and minimize/close buttons) must not trigger
+      // drag or titlebar maximize when double-clicked.
+      const fileMenuTrigger = within(titlebar).getByRole('menuitem', { name: '文件' });
+      const minimizeBtn = within(titlebar).getByRole('button', { name: '最小化' });
+      const closeBtn = within(titlebar).getByRole('button', { name: '关闭窗口' });
+      const maximizeBtn = within(titlebar).getByRole('button', { name: '最大化' });
+
+      for (const control of [fileMenuTrigger, minimizeBtn, closeBtn]) {
+        tauriInvoke.mockClear();
+        windowApiMocks.toggleMaximize.mockClear();
+
+        dispatchDoubleClickSequence(control);
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        expect(
+          tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'plugin:window|internal_toggle_maximize'),
+        ).toHaveLength(0);
+        expect(windowApiMocks.toggleMaximize).not.toHaveBeenCalled();
+      }
+
+      // Clicking the maximize/restore control button triggers toggleMaximize() once without
+      // invoking Tauri's drag-region handler.
+      tauriInvoke.mockClear();
+      windowApiMocks.toggleMaximize.mockClear();
+      fireEvent.click(maximizeBtn);
+      await waitFor(() => expect(windowApiMocks.toggleMaximize).toHaveBeenCalledTimes(1));
+      expect(
+        tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'plugin:window|internal_toggle_maximize'),
+      ).toHaveLength(0);
+    } finally {
+      uninstall();
+    }
   });
 });
