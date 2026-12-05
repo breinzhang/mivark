@@ -516,7 +516,7 @@ describe('TitleBar and MenuBar integration', () => {
   });
 
   it('triggers exactly one maximize toggle on macOS titlebar double-click without bounce-back while preserving drag', async () => {
-    const tauriInvoke = vi.fn(() => Promise.resolve());
+    const tauriInvoke = vi.fn<(cmd: string) => Promise<void>>(() => Promise.resolve());
     winWithTauri.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
     const startWindowDrag = vi.fn(() => Promise.resolve());
     setIpcBackend(makeBackend({ start_window_drag: startWindowDrag }));
@@ -569,7 +569,7 @@ describe('TitleBar and MenuBar integration', () => {
   });
 
   it('triggers exactly one maximize toggle on Windows titlebar drag regions and ignores interactive controls', async () => {
-    const tauriInvoke = vi.fn(() => Promise.resolve());
+    const tauriInvoke = vi.fn<(cmd: string) => Promise<void>>(() => Promise.resolve());
     winWithTauri.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
     const startWindowDrag = vi.fn(() => Promise.resolve());
     setIpcBackend(makeBackend({ start_window_drag: startWindowDrag }));
@@ -618,7 +618,9 @@ describe('TitleBar and MenuBar integration', () => {
         });
 
         expect(
-          tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'plugin:window|internal_toggle_maximize'),
+          tauriInvoke.mock.calls.filter(
+            ([cmd]) => cmd === 'plugin:window|internal_toggle_maximize',
+          ),
         ).toHaveLength(0);
         expect(windowApiMocks.toggleMaximize).not.toHaveBeenCalled();
       }
