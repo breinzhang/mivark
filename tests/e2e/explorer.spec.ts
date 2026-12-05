@@ -485,6 +485,14 @@ test.describe('workspace explorer', () => {
 
     const left = page.getByRole('region', { name: '左侧窗格' });
     const right = page.getByRole('region', { name: '右侧窗格' });
+    await expect(left.getByRole('tab', { name: 'readme.md' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(right.getByRole('tab', { name: 'todo.md' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     await expect(left.getByRole('heading', { name: 'Readme' })).toBeVisible();
     await expect(right.getByRole('heading', { name: 'Todo' })).toBeVisible();
     expect((await left.boundingBox())!.x).toBeLessThan((await right.boundingBox())!.x);
@@ -492,14 +500,14 @@ test.describe('workspace explorer', () => {
     await divider.press('ArrowRight');
     await expect(divider).toHaveAttribute('aria-valuenow', '55');
 
-    await left.getByRole('button', { name: 'readme.md' }).click();
-    await page.getByTestId('mode-source').click();
+    await left.getByRole('tab', { name: 'readme.md' }).click();
+    await left.getByTestId('mode-source').click();
     const source = (pane: typeof left) => pane.locator('.cm-content');
     await source(left).click();
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('\nLeft draft');
-    await right.getByRole('button', { name: 'todo.md' }).click();
-    await page.getByTestId('mode-source').click();
+    await right.getByRole('tab', { name: 'todo.md' }).click();
+    await right.getByTestId('mode-source').click();
     await source(right).click();
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('\nRight draft');
@@ -512,12 +520,12 @@ test.describe('workspace explorer', () => {
     expect(await readMockFile(page, '/proj/readme.md')).toMatchObject({
       text: '# Readme\n\nProject root.\n',
     });
-    await page.getByRole('button', { name: '搜索文档' }).click();
+    await right.getByRole('button', { name: '搜索文档' }).click();
     await expect(right.getByRole('textbox', { name: '查找', exact: true })).toBeFocused();
     await expect(left.getByRole('textbox', { name: '查找', exact: true })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
-    await todo.press('Shift+F10');
+    await right.getByRole('tab', { name: 'todo.md' }).press('Shift+F10');
     await page.getByRole('menuitem', { name: '向下分屏' }).click();
     const top = page.getByRole('region', { name: '上方窗格' });
     const bottom = page.getByRole('region', { name: '下方窗格' });
@@ -526,7 +534,10 @@ test.describe('workspace explorer', () => {
     await expect(source(bottom)).toContainText('Right draft');
     await top.getByRole('button', { name: '关闭上方窗格' }).click();
     await expect(divider).toHaveCount(0);
-    await expect(todo).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: 'todo.md' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     const readme = page.getByRole('tab', { name: 'readme.md' });
     await readme.click();
     await expect(page.locator('.cm-content')).toContainText('Left draft');
@@ -543,19 +554,19 @@ test.describe('workspace explorer', () => {
     await page.getByRole('menuitem', { name: '向下分屏' }).click();
     const top = page.getByRole('region', { name: '上方窗格' });
     const bottom = page.getByRole('region', { name: '下方窗格' });
-    await expect(bottom.getByRole('button', { name: '空窗格' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(bottom).toHaveAttribute('data-active-pane', 'true');
+    await expect(bottom.getByText('选择标签页，或在此处打开文件。')).toBeVisible();
     await row('data.json').click();
+    await expect(bottom.getByRole('tab', { name: 'data.json' })).toBeVisible();
     await expect(bottom.getByTestId('json-raw')).toBeVisible();
-    await top.getByRole('button', { name: 'readme.md' }).click();
+    await top.getByRole('tab', { name: 'readme.md' }).click();
     await row('notes').click();
     await row('todo.md').click();
+    await expect(top.getByRole('tab', { name: 'todo.md' })).toBeVisible();
     await expect(top.getByRole('heading', { name: 'Todo' })).toBeVisible();
     await expect(bottom.getByTestId('json-raw')).toBeVisible();
-    await page.getByRole('button', { name: '关闭 todo.md' }).click();
-    await expect(top.getByRole('button', { name: 'readme.md' })).toBeVisible();
+    await top.getByRole('button', { name: '关闭 todo.md' }).click();
+    await expect(top.getByRole('tab', { name: 'readme.md' })).toBeVisible();
     await expect(bottom.getByTestId('json-raw')).toBeVisible();
   });
 

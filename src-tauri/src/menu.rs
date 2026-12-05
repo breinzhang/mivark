@@ -199,6 +199,15 @@ mod native_menu {
         let sidebar = MenuItemBuilder::with_id("mivark-toggle-sidebar", t("toggleSidebar"))
             .accelerator("Shift+CmdOrCtrl+E")
             .build(app)?;
+        let split_right = MenuItemBuilder::with_id("mivark-split-right", t("splitRight"))
+            .accelerator("CmdOrCtrl+\\")
+            .build(app)?;
+        let split_down = MenuItemBuilder::with_id("mivark-split-down", t("splitDown"))
+            .build(app)?;
+        let focus_other_pane =
+            MenuItemBuilder::with_id("mivark-focus-other-pane", t("focusOtherPane")).build(app)?;
+        let close_pane =
+            MenuItemBuilder::with_id("mivark-close-pane", t("closeActivePane")).build(app)?;
 
         let recent_files = SubmenuBuilder::with_id(app, RECENT_FILES, t("recentFiles"))
             .item(&empty_menu_item(app, t("noMenuHistory"))?)
@@ -244,6 +253,11 @@ mod native_menu {
             .item(&welcome)
             .item(&sidebar)
             .separator()
+            .item(&split_right)
+            .item(&split_down)
+            .item(&focus_other_pane)
+            .item(&close_pane)
+            .separator()
             .fullscreen_with_text(t("toggleFullscreen"))
             .minimize_with_text(t("minimize"))
             .build()?;
@@ -283,6 +297,10 @@ mod native_menu {
                 "mivark-close-folder" => Some("close-folder"),
                 "mivark-open-welcome" => Some("open-welcome"),
                 "mivark-toggle-sidebar" => Some("toggle-sidebar"),
+                "mivark-split-right" => Some("split-right"),
+                "mivark-split-down" => Some("split-down"),
+                "mivark-focus-other-pane" => Some("focus-other-pane"),
+                "mivark-close-pane" => Some("close-pane"),
                 "mivark-about" => Some("about"),
                 "mivark-settings" => Some("settings"),
                 "mivark-quit" => Some("quit"),

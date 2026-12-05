@@ -1,7 +1,7 @@
 import { useTranslation } from '../shared/i18n/react';
 import type { MessageKey } from '../shared/i18n/messages';
-import { useAppStore } from '../documents/store';
-import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from '../documents/model';
+import { useAppStore, type PaneIndex } from '../documents/store';
+import { PDF_MAX_ZOOM, PDF_MIN_ZOOM, type DocRecord } from '../documents/model';
 import type { MarkdownMode } from '../shared/types';
 import { MarkdownImageButton } from '../features/markdown/MarkdownImageButton';
 import { requestDocumentSearch } from '../features/search/searchRouting';
@@ -181,7 +181,10 @@ function SearchButton(): React.ReactElement {
       className="icon-button"
       aria-label={t('searchDocument')}
       title={t('searchDocumentShortcut')}
-      onClick={() => requestDocumentSearch()}
+      onClick={(event) => {
+        const pane = event.currentTarget.closest<HTMLElement>('.document-pane');
+        requestDocumentSearch(false, undefined, pane);
+      }}
     >
       <svg
         viewBox="0 0 24 24"
@@ -199,7 +202,12 @@ function SearchButton(): React.ReactElement {
   );
 }
 
-export function Toolbar(): React.ReactElement | null {
+export function Toolbar({
+  doc: providedDoc,
+}: {
+  doc?: DocRecord | null;
+  paneIndex?: PaneIndex;
+} = {}): React.ReactElement | null {
   const t = useTranslation();
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
@@ -212,7 +220,8 @@ export function Toolbar(): React.ReactElement | null {
   const toggleMarkdownOutline = useAppStore((s) => s.toggleMarkdownOutline);
   const openMarkdownPrint = useAppStore((s) => s.openMarkdownPrint);
   const togglePdfNavigation = useAppStore((s) => s.togglePdfNavigation);
-  const doc = docs.find((d) => d.id === activeId) ?? null;
+  const doc =
+    providedDoc !== undefined ? providedDoc : (docs.find((d) => d.id === activeId) ?? null);
   if (!doc) return null;
 
   if (doc.kind === 'markdown' && !doc.paged) {
@@ -258,7 +267,7 @@ export function Toolbar(): React.ReactElement | null {
           title={t('printMarkdown')}
           aria-label={t('printMarkdown')}
           data-testid="markdown-print"
-          onClick={openMarkdownPrint}
+          onClick={() => openMarkdownPrint(doc.id)}
         >
           <ToolbarIcon path="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1" />
         </button>

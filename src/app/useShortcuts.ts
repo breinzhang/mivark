@@ -1,11 +1,32 @@
 import { useEffect } from 'react';
-import { hasBlockingDialog, useAppStore } from '../documents/store';
+import {
+  getActivePaneIndex,
+  getPaneStates,
+  hasBlockingDialog,
+  orderedPaneTabs,
+  useAppStore,
+} from '../documents/store';
 import { fireOnce } from './actionDedup';
 import { requestDocumentSearch } from '../features/search/searchRouting';
 import { getWindowChromeMode, toggleWindowFullscreen } from './windowChrome';
 
 // Keep the default browser behavior for editing keys such as Cmd/Ctrl+A or Z.
-const blockedKeys = new Set(['p', 'n', 'o', 's', 'w', 'q', ',', 'f', 'h', '=', '+', '-', '0']);
+const blockedKeys = new Set([
+  'p',
+  'n',
+  'o',
+  's',
+  'w',
+  'q',
+  ',',
+  'f',
+  'h',
+  '=',
+  '+',
+  '-',
+  '0',
+  '\\',
+]);
 
 /**
  * Global keyboard shortcuts (01-PRODUCT-SPEC §3.2). fireOnce shares its dedup
@@ -54,19 +75,21 @@ export function useShortcuts(): void {
         return;
       }
       const activeId = store.activeId;
-      // Ctrl+Tab cycles tabs (both platforms per spec). Must be checked
-      // BEFORE the mod branch: mod includes ctrlKey, so the old placement
-      // below `if (!mod)` was unreachable dead code (R10).
-      if (e.key === 'Tab' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      // Ctrl+Tab (and Ctrl+Shift+Tab) cycles tabs in the active pane. Must be
+      // checked BEFORE the mod branch: mod includes ctrlKey, so the old
+      // placement below `if (!mod)` was unreachable dead code (R10).
+      if (e.key === 'Tab' && e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        fireOnce('next-tab', () => {
-          const tabs = [
-            ...store.docs.filter((doc) => doc.pinned).map((doc) => doc.id),
-            ...(store.welcomeTabOpen ? [null] : []),
-            ...store.docs.filter((doc) => !doc.pinned).map((doc) => doc.id),
-          ];
+        const step = e.shiftKey ? -1 : 1;
+        fireOnce(step < 0 ? 'prev-tab' : 'next-tab', () => {
+          const paneIndex = getActivePaneIndex(store);
+          const pane = getPaneStates(store)[paneIndex];
+          if (!pane) return;
+          const tabs = orderedPaneTabs(store.docs, pane).map((doc) => doc?.id ?? null);
           if (tabs.length < 2) return;
-          store.activate(tabs[(tabs.indexOf(activeId) + 1) % tabs.length] ?? null);
+          const current = tabs.indexOf(pane.activeId);
+          const next = (current + step + tabs.length) % tabs.length;
+          store.activate(tabs[next] ?? null, paneIndex);
         });
         return;
       }
@@ -136,6 +159,10 @@ export function useShortcuts(): void {
       } else if (key === 'w') {
         e.preventDefault();
         fireOnce('close-tab', () => void store.runMenuAction('close-tab'));
+      } else if (key === '\\' && !e.shiftKey) {
+        if (!activeId || e.isComposing) return;
+        e.preventDefault();
+        if (!e.repeat) fireOnce('split-right', () => void store.runMenuAction('split-right'));
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });

@@ -8,12 +8,9 @@ import { hasBlockingDialog, useAppStore } from '../documents/store';
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
 import { DocumentPanes } from './DocumentPanes';
 import Explorer from './Explorer';
-import { TabBar } from './TabBar';
 import { StatusBar } from './StatusBar';
 import { TitleBar } from './TitleBar';
-import { Toolbar } from './Toolbar';
-import { GuardBanner, Modals, Toasts } from './Overlays';
-import { DiskChangeBanner } from './DiskConflict';
+import { Modals, Toasts } from './Overlays';
 import { useShortcuts } from './useShortcuts';
 import { useAppEvents } from './useAppEvents';
 import { Settings, useDocumentPreferences } from './Settings';
@@ -48,6 +45,9 @@ export default function App(): React.ReactElement {
           : null) ??
         shell.current?.querySelector<HTMLElement>(
           '[data-active-pane="true"] [contenteditable="true"]',
+        ) ??
+        shell.current?.querySelector<HTMLElement>(
+          '[data-active-pane="true"] [role="tab"][aria-selected="true"]',
         ) ??
         shell.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
         shell.current?.querySelector('main');
@@ -132,12 +132,6 @@ export default function App(): React.ReactElement {
         <div className="app-main-row">
           {explorerRoot ? <Explorer key={explorerRoot} root={explorerRoot} /> : null}
           <div className="app-column" data-workbench-split={split || undefined}>
-            <div className="tab-row">
-              <TabBar />
-              <Toolbar />
-            </div>
-            <DiskChangeBanner doc={activeDoc} />
-            <GuardBanner />
             <DocumentPanes />
           </div>
         </div>

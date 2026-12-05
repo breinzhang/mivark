@@ -35,8 +35,12 @@ export function registerSearchTarget(
   };
 }
 
-export function requestDocumentSearch(replace = false, nextScope?: string): boolean {
-  const pane = document.querySelector('[data-active-pane="true"]');
+export function requestDocumentSearch(
+  replace = false,
+  nextScope?: string,
+  container?: HTMLElement | null,
+): boolean {
+  const pane = container ?? document.querySelector<HTMLElement>('[data-active-pane="true"]');
   const view = (pane ?? document).querySelector<HTMLElement>(SEARCHABLE_VIEW);
   return view ? searchInView(view, replace, nextScope) : false;
 }

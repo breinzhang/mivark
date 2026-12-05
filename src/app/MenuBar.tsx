@@ -1,6 +1,11 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isTextDocument } from '../documents/model';
-import { hasBlockingDialog, useAppStore } from '../documents/store';
+import {
+  getActivePaneIndex,
+  getPaneStates,
+  hasBlockingDialog,
+  useAppStore,
+} from '../documents/store';
 import { describeFileError } from '../shared/errors';
 import { useTranslation } from '../shared/i18n/react';
 import { isFileError, type RecentEntry } from '../shared/types';
@@ -676,6 +681,7 @@ export function MenuBar(): React.ReactElement {
   const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
+  const split = useAppStore((s) => s.split);
   const hasExplorer = useAppStore((s) => s.workspaceDir !== null || s.explorerReveal !== null);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
   const recentFiles = useAppStore((s) => s.recentFiles);
@@ -687,9 +693,13 @@ export function MenuBar(): React.ReactElement {
   const [rovingIndex, setRovingIndex] = useState(0);
 
   const activeDoc = docs.find((d) => d.id === activeId) ?? null;
+  const activePane = getPaneStates({ docs, activeId, welcomeTabOpen, split })[
+    getActivePaneIndex({ split })
+  ];
   const canSaveActive = Boolean(activeDoc && isTextDocument(activeDoc) && !activeDoc.paged);
   const canSaveAny = docs.some((doc) => isTextDocument(doc) && !doc.paged);
-  const canCloseTab = Boolean(activeDoc || welcomeTabOpen);
+  const canCloseTab = Boolean(activeDoc || activePane?.welcomeTabOpen || split);
+  const isSplit = split !== null;
 
   const executeCommand = useCallback(
     (bar: HTMLElement | null, rootIndex: number, command: MenuCommand) => {
@@ -974,6 +984,36 @@ export function MenuBar(): React.ReactElement {
             disabled: !hasExplorer,
             command: { type: 'action', action: 'toggle-sidebar' },
           },
+          { kind: 'separator', id: 'view-sep-split' },
+          {
+            kind: 'item',
+            id: 'split-right',
+            label: t('splitRight'),
+            shortcut: 'Ctrl+\\',
+            disabled: !activeDoc,
+            command: { type: 'action', action: 'split-right' },
+          },
+          {
+            kind: 'item',
+            id: 'split-down',
+            label: t('splitDown'),
+            disabled: !activeDoc,
+            command: { type: 'action', action: 'split-down' },
+          },
+          {
+            kind: 'item',
+            id: 'focus-other-pane',
+            label: t('focusOtherPane'),
+            disabled: !isSplit,
+            command: { type: 'action', action: 'focus-other-pane' },
+          },
+          {
+            kind: 'item',
+            id: 'close-pane',
+            label: t('closeActivePane'),
+            disabled: !isSplit,
+            command: { type: 'action', action: 'close-pane' },
+          },
           { kind: 'separator', id: 'view-sep-1' },
           {
             kind: 'item',
@@ -992,10 +1032,12 @@ export function MenuBar(): React.ReactElement {
       },
     ];
   }, [
+    activeDoc,
     canCloseTab,
     canSaveActive,
     canSaveAny,
     hasExplorer,
+    isSplit,
     projects,
     recentFiles,
     recentFilesEnabled,
