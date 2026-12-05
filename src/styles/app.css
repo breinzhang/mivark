@@ -464,6 +464,7 @@
     color: var(--fg-secondary);
     border-bottom: 1px solid var(--border);
     font-size: 0.8125rem;
+    cursor: default;
     -webkit-user-select: none;
     user-select: none;
   }

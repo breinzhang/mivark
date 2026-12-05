@@ -41,6 +41,7 @@ interface QuickOpenIpcBackend {
 
 interface WindowMenuIpcBackend {
   window_menu_action(args: { action: 'new-window' | 'quit' }): Promise<void>;
+  start_window_drag(): Promise<void>;
   print_markdown(): Promise<void>;
 }
 
