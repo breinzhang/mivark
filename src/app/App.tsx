@@ -6,7 +6,7 @@ import { useLocale } from '../shared/i18n/react';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { hasBlockingDialog, useAppStore } from '../documents/store';
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
-import { DocumentView } from './DocumentView';
+import { DocumentPanes } from './DocumentPanes';
 import Explorer from './Explorer';
 import { TabBar } from './TabBar';
 import { StatusBar } from './StatusBar';
@@ -18,7 +18,6 @@ import { useShortcuts } from './useShortcuts';
 import { useAppEvents } from './useAppEvents';
 import { Settings, useDocumentPreferences } from './Settings';
 import { useTheme } from './theme';
-import { Welcome } from './Welcome';
 import { MarkdownPrintPreview } from '../features/markdown/MarkdownPrintPreview';
 
 export default function App(): React.ReactElement {
@@ -26,10 +25,8 @@ export default function App(): React.ReactElement {
   useLayoutEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
-  const docs = useAppStore((s) => s.docs);
-  const activeId = useAppStore((s) => s.activeId);
-  const workspaceDir = useAppStore((s) => s.workspaceDir);
-  const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
+  const explorerRoot = useAppStore((s) => s.explorerReveal?.root ?? s.workspaceDir);
+  const split = useAppStore((s) => s.split !== null);
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
@@ -49,7 +46,9 @@ export default function App(): React.ReactElement {
         (wasPrintOpen.current
           ? shell.current?.querySelector<HTMLElement>('[data-testid="markdown-print"]')
           : null) ??
-        shell.current?.querySelector<HTMLElement>('main [contenteditable="true"]') ??
+        shell.current?.querySelector<HTMLElement>(
+          '[data-active-pane="true"] [contenteditable="true"]',
+        ) ??
         shell.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
         shell.current?.querySelector('main');
       fallback?.focus();
@@ -126,30 +125,20 @@ export default function App(): React.ReactElement {
       .catch(() => undefined);
   }, [activeDoc]);
 
-  const doc = docs.find((d) => d.id === activeId) ?? null;
-
   return (
     <>
       <div className="app-shell" ref={shell} inert={!!markdownPrint}>
         <TitleBar />
         <div className="app-main-row">
-          {workspaceDir ? <Explorer key={workspaceDir} root={workspaceDir} /> : null}
-          <div className="app-column">
+          {explorerRoot ? <Explorer key={explorerRoot} root={explorerRoot} /> : null}
+          <div className="app-column" data-workbench-split={split || undefined}>
             <div className="tab-row">
               <TabBar />
               <Toolbar />
             </div>
-            <DiskChangeBanner doc={doc} />
+            <DiskChangeBanner doc={activeDoc} />
             <GuardBanner />
-            <main className="content" tabIndex={-1}>
-              {doc ? (
-                // Remount on reload (generation bump) so no editor keeps stale
-                // content or can flush stale text over the fresh version (R07).
-                <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
-              ) : welcomeTabOpen ? (
-                <Welcome />
-              ) : null}
-            </main>
+            <DocumentPanes />
           </div>
         </div>
         <StatusBar />

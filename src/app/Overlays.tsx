@@ -17,7 +17,7 @@ export function Modals(): React.ReactElement | null {
   const overwritePathId = useId();
   const [overwriting, setOverwriting] = useState(false);
 
-  if (!modal) return null;
+  if (!modal || modal.kind === 'move-entry') return null;
   if (modal.kind === 'quick-open') return <QuickOpen modal={modal} />;
   const doc = docs.find((d) => d.id === modal.docId);
   if (modal.kind === 'conflict') return <DiskConflict key={modal.docId} modal={modal} doc={doc} />;

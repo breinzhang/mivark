@@ -47,9 +47,11 @@ function HeadingList({
 }
 
 export function MarkdownOutline({
+  documentId,
   headings,
   onJump,
 }: {
+  documentId: string;
   headings: readonly MarkdownHeading[] | null | undefined;
   onJump(heading: MarkdownHeading): void;
 }): React.ReactElement {
@@ -58,7 +60,11 @@ export function MarkdownOutline({
   const pageCount = Math.ceil((headings?.length ?? 0) / PAGE_SIZE);
   const current = Math.max(0, Math.min(page, pageCount - 1));
   return (
-    <nav id="markdown-outline" className="markdown-outline" aria-label={t('markdownOutline')}>
+    <nav
+      id={`markdown-outline-${documentId}`}
+      className="markdown-outline"
+      aria-label={t('markdownOutline')}
+    >
       <div className="markdown-outline-title">{t('markdownOutlineTitle')}</div>
       {headings?.length ? (
         <>

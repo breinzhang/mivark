@@ -70,6 +70,53 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Token for a not-yet-existing file; cannot collide with sha256 hex output.
 pub const MISSING_FILE_TOKEN: &str = "missing";
 
+#[cfg(unix)]
+fn file_key(_path: &Path, meta: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let created = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!(
+        "{}:{}:{}",
+        meta.dev(),
+        meta.ino(),
+        created.as_nanos()
+    ))
+}
+
+#[cfg(windows)]
+fn file_key(path: &Path, _meta: &fs::Metadata) -> Option<String> {
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .open(path)
+        .ok()?;
+    let mut info = FILE_ID_INFO::default();
+    // The handle stays open and the buffer has the layout required by FileIdInfo.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .ok()?;
+    let created = file.metadata().ok()?.creation_time();
+    Some(format!(
+        "{}:{}:{created}",
+        info.VolumeSerialNumber,
+        hex::encode(info.FileId.Identifier)
+    ))
+}
+
 pub fn file_identity(
     path: &Path,
     kind: FileKind,
@@ -90,6 +137,7 @@ pub fn file_identity(
             .unwrap_or_else(|| path.to_string_lossy().into_owned()),
         kind,
         file_token: token,
+        file_key: file_key(path, &meta),
         size_bytes: meta.len(),
         modified_at_ms,
     })
@@ -508,6 +556,27 @@ mod tests {
         let d = std::env::temp_dir().join(format!("mivark_files_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn file_key_survives_a_move_and_distinguishes_a_copy() {
+        let dir = tmpdir("file-key");
+        let source = dir.join("old.md");
+        let destination = dir.join("moved.md");
+        let copy = dir.join("copy.md");
+        fs::write(&source, b"same bytes").unwrap();
+        let key = |path: &Path| {
+            file_identity(path, FileKind::Markdown, current_token(path).unwrap())
+                .unwrap()
+                .file_key
+                .unwrap()
+        };
+        let original = key(&source);
+        fs::rename(&source, &destination).unwrap();
+        fs::copy(&destination, &copy).unwrap();
+        assert_eq!(key(&destination), original);
+        assert_ne!(key(&copy), original);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

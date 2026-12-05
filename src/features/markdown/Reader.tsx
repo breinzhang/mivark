@@ -19,7 +19,7 @@ import { useDocumentScroll, type ScrollTopHandoff } from '../../documents/useDoc
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
-import { readerHeadingId, type MarkdownHeadingTarget } from './headings';
+import type { MarkdownHeadingTarget } from './headings';
 import { installRenderedSearch } from '../search/renderedSearch';
 
 /**
@@ -418,8 +418,10 @@ function Reader(props: {
   useEffect(() => {
     headingTarget({
       jumpToHeading(heading, focus) {
-        const target = document.getElementById(readerHeadingId(heading.id));
-        if (!target || !readerRef.current?.contains(target)) return false;
+        const target = readerRef.current?.querySelector<HTMLElement>(
+          `[data-markdown-heading-id="${CSS.escape(heading.id)}"]`,
+        );
+        if (!target) return false;
         target.scrollIntoView({ block: 'center' });
         if (focus) target.focus({ preventScroll: true });
         return true;

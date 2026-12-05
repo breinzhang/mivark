@@ -101,7 +101,7 @@ export function useShortcuts(): void {
         return;
       }
       if (key === 'e' && e.shiftKey) {
-        if (!store.workspaceDir || e.isComposing) return;
+        if ((!store.workspaceDir && !store.explorerReveal) || e.isComposing) return;
         e.preventDefault();
         if (!e.repeat) fireOnce('toggle-sidebar', () => void store.runMenuAction('toggle-sidebar'));
       } else if (key === ',') {

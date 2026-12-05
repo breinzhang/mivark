@@ -19,12 +19,16 @@ import { describeFileError } from '../shared/errors';
 import { useAppStore } from '../documents/store';
 
 import { ContextMenu, type MenuItem } from './ContextMenu';
+import { MoveDestination } from './MoveDestination';
 import {
   copyText,
   isMac,
   revealLabelKey,
   revealPath,
   absolutePath,
+  isPathWithin,
+  parentPath,
+  pathName,
   relativePath,
 } from '../shared/fileActions';
 const imageMarks: Record<string, string> = {
@@ -101,6 +105,17 @@ interface MenuTarget {
   y: number;
 }
 
+interface EntryDrag {
+  path: string;
+  parent: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  started: boolean;
+}
+
 interface TreeState {
   expanded: ReadonlySet<string>;
   version: number;
@@ -108,6 +123,10 @@ interface TreeState {
   newFolder: string | null;
   selected: string | null;
   pending: boolean;
+  reveal: { path: string } | null;
+  revealChildren: ReadonlyMap<string, string>;
+  dropDirectory: string | null;
+  focusRevealed(row: HTMLElement, request: { path: string }): void;
   expand(path: string, open: boolean): void;
   select(path: string): void;
   removeRows(parent: string, paths: ReadonlySet<string>, prune: boolean): void;
@@ -118,11 +137,34 @@ interface TreeState {
 
 const Tree = createContext<TreeState | null>(null);
 const useTree = () => useContext(Tree)!;
-const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
 const isVisibleEntry = (entry: DirEntry) => entry.isDir || entry.fileKind !== null;
-const isAtOrBelow = (path: string, parent: string) =>
-  path === parent || path.startsWith(parent + (parent.startsWith('/') ? '/' : '\\'));
+
+function ancestorPaths(path: string, root: string): string[] {
+  const paths: string[] = [];
+  for (
+    let parent = parentPath(path);
+    parent && isPathWithin(parent, root);
+    parent = parentPath(parent)
+  ) {
+    paths.push(parent);
+    if (parent === root) break;
+  }
+  return paths;
+}
+
+function getDropDirectory(body: HTMLElement, drag: EntryDrag): string | null {
+  const row = document
+    .elementFromPoint(drag.x, drag.y)
+    ?.closest<HTMLElement>('[data-entry-directory]');
+  const directory = row?.dataset.entryPath;
+  return directory &&
+    body.contains(row) &&
+    directory !== drag.parent &&
+    !isPathWithin(directory, drag.path)
+    ? directory
+    : null;
+}
 
 function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
   const t = useTranslation();
@@ -189,6 +231,13 @@ function TreeRow({
   const open = tree.expanded.has(entry.path);
   const editing = tree.editing === entry.path;
   const selected = tree.selected === entry.path;
+  const reveal = tree.reveal?.path === entry.path ? tree.reveal : null;
+  const focusRevealed = useEffectEvent(() => {
+    if (reveal && rowRef.current) tree.focusRevealed(rowRef.current, reveal);
+  });
+  useLayoutEffect(() => {
+    if (reveal) focusRevealed();
+  }, [reveal]);
   useLayoutEffect(() => {
     if (selected && !editing && document.activeElement === document.body) {
       rowRef.current?.focus({ preventScroll: true });
@@ -211,6 +260,9 @@ function TreeRow({
         aria-owns={open && entry.isDir ? groupId : undefined}
         aria-selected={selected}
         data-entry-path={entry.path}
+        data-entry-parent={root || editing ? undefined : parent}
+        data-entry-directory={entry.isDir && !editing ? true : undefined}
+        data-drop-target={tree.dropDirectory === entry.path || undefined}
         tabIndex={editing ? -1 : 0}
         title={entry.path}
         onFocus={() => tree.select(entry.path)}
@@ -279,7 +331,8 @@ function TreeRow({
 
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
   const t = useTranslation();
-  const { version, editing, newFolder, removeRows } = useTree();
+  const { version, editing, newFolder, removeRows, revealChildren } = useTree();
+  const revealChild = revealChildren.get(path);
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<FileError | string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -301,7 +354,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
 
   useEffect(() => {
     let cancelled = false;
-    void invoke('list_directory', { path })
+    void invoke('list_directory', { path, revealChild })
       .then((result) => {
         if (!cancelled) updateListing(result, null);
       })
@@ -311,7 +364,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
     return () => {
       cancelled = true;
     };
-  }, [path, attempt, version]);
+  }, [path, attempt, version, revealChild]);
 
   if (error !== null) {
     return (
@@ -340,10 +393,9 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
   const draft =
     newFolder &&
     newFolder === editing &&
-    (newFolder.startsWith(path + '/') || newFolder.startsWith(path + '\\')) &&
-    newFolder.slice(path.length + 1).search(/[\\/]/) === -1 &&
+    parentPath(newFolder) === path &&
     !listing.entries.some((entry) => entry.path === newFolder)
-      ? [{ path: newFolder, name: fileName(newFolder), isDir: true, fileKind: null, sizeBytes: 0 }]
+      ? [{ path: newFolder, name: pathName(newFolder), isDir: true, fileKind: null, sizeBytes: 0 }]
       : [];
   return (
     <>
@@ -360,6 +412,10 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
 export default function Explorer({ root }: { root: string }): React.ReactElement {
   const t = useTranslation();
   const visible = useAppStore((s) => s.explorerVisible);
+  const reveal = useAppStore((s) => s.explorerReveal);
+  const movePath = useAppStore((s) => (s.modal?.kind === 'move-entry' ? s.modal.targetPath : null));
+  const chooseMoveDestination = useAppStore((s) => s.chooseMoveDestination);
+  const resolveModal = useAppStore((s) => s.resolveModal);
   const workspaceAction = useAppStore((s) => s.workspaceAction);
   const openPaths = useAppStore((s) => s.openPaths);
   const addProject = useAppStore((s) => s.addProject);
@@ -375,6 +431,73 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const [clipboard, setClipboard] = useState<{ path: string; cut: boolean } | null>(null);
   const [pending, setPending] = useState(false);
   const focusRefresh = useRef<number | undefined>(undefined);
+  const body = useRef<HTMLDivElement>(null);
+  const entryDrag = useRef<EntryDrag | null>(null);
+  const suppressClick = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const [dropDirectory, setDropDirectory] = useState<string | null>(null);
+  const focusedReveal = useRef<typeof reveal>(null);
+
+  const endEntryDrag = () => {
+    entryDrag.current = null;
+    setDragging(false);
+    setDropDirectory(null);
+  };
+
+  useEffect(() => {
+    if (!dragging) return;
+    const container = body.current!;
+    let frame: number;
+    let previousTime = performance.now();
+    const scroll = (time: number) => {
+      const gesture = entryDrag.current;
+      if (!gesture) return;
+      const { x, y } = gesture;
+      const bounds = container.getBoundingClientRect();
+      if (bounds.left <= x && x < bounds.right && bounds.top <= y && y < bounds.bottom) {
+        const edge = Math.min(32, bounds.height / 3);
+        const up = Math.max(0, bounds.top + edge - y);
+        const down = Math.max(0, y - bounds.bottom + edge);
+        container.scrollTop +=
+          (edge ? (down - up) / edge : 0) * Math.min(time - previousTime, 32) * 0.75;
+        setDropDirectory(getDropDirectory(container, gesture));
+      }
+      previousTime = time;
+      frame = requestAnimationFrame(scroll);
+    };
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      endEntryDrag();
+    };
+    window.addEventListener('keydown', cancel, true);
+    window.addEventListener('blur', endEntryDrag);
+    frame = requestAnimationFrame(scroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', cancel, true);
+      window.removeEventListener('blur', endEntryDrag);
+    };
+  }, [dragging]);
+
+  const [previousReveal, setPreviousReveal] = useState<typeof reveal>(null);
+  const revealAncestors = reveal?.root === root ? ancestorPaths(reveal.path, root) : [];
+  const revealChildren = new Map<string, string>();
+  if (reveal) {
+    let child = reveal.path;
+    for (const parent of revealAncestors) {
+      revealChildren.set(parent, child);
+      child = parent;
+    }
+  }
+  if (reveal !== previousReveal) {
+    setPreviousReveal(reveal);
+    if (reveal?.root === root) {
+      setExpanded(new Set([...expanded, ...revealAncestors]));
+      refresh();
+    }
+  }
 
   useEffect(() => {
     let disposed = false;
@@ -402,9 +525,9 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     };
   }, [refresh]);
 
-  const drag = useRef<{ x: number; width: number } | null>(null);
+  const resizeDrag = useRef<{ x: number; width: number } | null>(null);
   const aside = useRef<HTMLElement>(null);
-  const name = fileName(root);
+  const name = pathName(root);
   const focusEntry = (path: string) => {
     document
       .querySelector<HTMLElement>(`.explorer [data-entry-path="${CSS.escape(path)}"]`)
@@ -446,22 +569,22 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       (previous) =>
         new Set(
           [...previous].flatMap((path) => {
-            if (!isAtOrBelow(path, source)) return [path];
+            if (!isPathWithin(path, source)) return [path];
             return destination ? [destination + path.slice(source.length)] : [];
           }),
         ),
     );
     setClipboard((previous) =>
-      previous?.path === source
+      previous && isPathWithin(previous.path, source)
         ? destination
-          ? { ...previous, path: destination }
+          ? { ...previous, path: destination + previous.path.slice(source.length) }
           : null
         : previous,
     );
   };
   const removeRows = (parent: string, paths: ReadonlySet<string>, prune: boolean) => {
     const branches = [...paths];
-    const isRemoved = (path: string) => branches.some((branch) => isAtOrBelow(path, branch));
+    const isRemoved = (path: string) => branches.some((branch) => isPathWithin(path, branch));
     setSelected((path) => (path && isRemoved(path) ? parent : path));
     setEditing((path) => (path && isRemoved(path) ? null : path));
     setTarget((menu) => (menu && isRemoved(menu.entry.path) ? null : menu));
@@ -485,6 +608,15 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const resize = (next: number) =>
     setWidth(Math.max(160, Math.min(580, window.innerWidth - 280, next)));
 
+  const transfer = (path: string, directory: string, cut: boolean, clearClipboard = false) =>
+    perform({ kind: 'transfer', path, parent: directory, cut }, (destination) => {
+      if (!destination) return;
+      if (cut) relocate(path, destination);
+      if (clearClipboard) setClipboard(null);
+      setExpanded((previous) => new Set([...previous, ...ancestorPaths(destination, root)]));
+      setSelected(destination);
+    });
+
   const items: MenuItem[] = [];
   if (target) {
     const { entry, parent } = target;
@@ -492,7 +624,10 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     const directory = entry.isDir ? entry.path : parent;
     const create = (kind: Extract<WorkspaceAction, { kind: 'create' }>['entry']) =>
       void perform({ kind: 'create', parent: directory, entry: kind }, async (path) => {
-        const isCurrentProject = () => useAppStore.getState().workspaceDir === root;
+        const isCurrentProject = () => {
+          const state = useAppStore.getState();
+          return (state.explorerReveal?.root ?? state.workspaceDir) === root;
+        };
         if (!path || !isCurrentProject()) return;
         if (kind !== 'directory') {
           await openPaths([path], {
@@ -508,14 +643,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       });
     const paste = () => {
       if (!clipboard) return;
-      void perform({ kind: 'transfer', ...clipboard, parent: directory }, (path) => {
-        expand(directory, true);
-        setSelected(path);
-        if (clipboard.cut) {
-          relocate(clipboard.path, path);
-          setClipboard(null);
-        }
-      });
+      void transfer(clipboard.path, directory, clipboard.cut, clipboard.cut);
     };
     if (entry.isDir)
       items.push(
@@ -532,6 +660,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     if (!isRoot)
       items.push(
         { label: t('rename'), run: () => setEditing(entry.path) },
+        { label: t('moveTo'), run: () => chooseMoveDestination(entry.path) },
         {
           label: t('duplicate'),
           run: () =>
@@ -579,9 +708,67 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       style={{ width }}
     >
       <div
+        ref={body}
         className="explorer-body"
+        data-dragging={dragging || undefined}
         role="tree"
         aria-label={name}
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          suppressClick.current = false;
+          if (event.pointerType === 'touch' || event.ctrlKey || pending || entryDrag.current)
+            return;
+          const row = (event.target as Element).closest<HTMLElement>('[data-entry-parent]');
+          const path = row?.dataset.entryPath;
+          const parent = row?.dataset.entryParent;
+          if (!row || !path || !parent) return;
+          row.setPointerCapture(event.pointerId);
+          entryDrag.current = {
+            path,
+            parent,
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            x: event.clientX,
+            y: event.clientY,
+            started: false,
+          };
+        }}
+        onPointerMove={(event) => {
+          const gesture = entryDrag.current;
+          if (!gesture || gesture.pointerId !== event.pointerId) return;
+          gesture.x = event.clientX;
+          gesture.y = event.clientY;
+          if (!gesture.started) {
+            if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < 5) return;
+            gesture.started = true;
+            suppressClick.current = true;
+            setDragging(true);
+          }
+          setDropDirectory(getDropDirectory(event.currentTarget, gesture));
+        }}
+        onPointerUp={(event) => {
+          const gesture = entryDrag.current;
+          if (!gesture || gesture.pointerId !== event.pointerId) return;
+          const directory = gesture.started
+            ? getDropDirectory(event.currentTarget, {
+                ...gesture,
+                x: event.clientX,
+                y: event.clientY,
+              })
+            : null;
+          endEntryDrag();
+          if (directory) void transfer(gesture.path, directory, true);
+        }}
+        onLostPointerCapture={(event) => {
+          if (entryDrag.current?.pointerId === event.pointerId) endEntryDrag();
+        }}
+        onClickCapture={(event) => {
+          if (suppressClick.current && event.detail) event.stopPropagation();
+        }}
+        onDoubleClickCapture={(event) => {
+          if (suppressClick.current) event.stopPropagation();
+        }}
         onContextMenu={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
@@ -601,6 +788,15 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
             newFolder,
             selected,
             pending,
+            reveal,
+            revealChildren,
+            dropDirectory,
+            focusRevealed: (row, request) => {
+              if (!reveal || request === focusedReveal.current) return;
+              focusedReveal.current = reveal;
+              row.focus({ preventScroll: true });
+              row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            },
             expand,
             select: setSelected,
             removeRows,
@@ -629,14 +825,15 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
-          drag.current = { x: event.clientX, width: aside.current?.offsetWidth ?? width };
+          resizeDrag.current = { x: event.clientX, width: aside.current?.offsetWidth ?? width };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
-          if (drag.current) resize(drag.current.width + event.clientX - drag.current.x);
+          if (resizeDrag.current)
+            resize(resizeDrag.current.width + event.clientX - resizeDrag.current.x);
         }}
         onLostPointerCapture={() => {
-          drag.current = null;
+          resizeDrag.current = null;
         }}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -652,6 +849,17 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
           close={(restoreFocus) => {
             setTarget(null);
             if (restoreFocus) focusEntry(target.entry.path);
+          }}
+        />
+      ) : null}
+      {movePath ? (
+        <MoveDestination
+          root={root}
+          source={movePath}
+          cancel={() => void resolveModal('cancel')}
+          move={(directory) => {
+            void resolveModal('cancel');
+            void transfer(movePath, directory, true);
           }}
         />
       ) : null}

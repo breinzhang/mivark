@@ -5,18 +5,23 @@ export function alignTabNavigationWithGutter(host: HTMLElement): (() => void) | 
   const gutters = host.querySelector<HTMLElement>('.cm-gutters');
   if (!column || !gutters || typeof ResizeObserver === 'undefined') return;
 
-  const syncWidth = () => {
-    column.style.setProperty(
-      '--active-editor-gutter-width',
-      `${gutters.getBoundingClientRect().width}px`,
-    );
+  const syncWidth = (exclude?: HTMLElement) => {
+    const active = column.querySelector<HTMLElement>('[data-active-pane="true"] .cm-gutters');
+    if (active && active !== exclude) {
+      column.style.setProperty(
+        '--active-editor-gutter-width',
+        `${active.getBoundingClientRect().width}px`,
+      );
+    } else {
+      column.style.removeProperty('--active-editor-gutter-width');
+    }
   };
   syncWidth();
-  const observer = new ResizeObserver(syncWidth);
+  const observer = new ResizeObserver(() => syncWidth());
   observer.observe(gutters, { box: 'border-box' });
   return () => {
     observer.disconnect();
-    column.style.removeProperty('--active-editor-gutter-width');
+    syncWidth(gutters);
   };
 }
 

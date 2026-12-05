@@ -1051,11 +1051,34 @@ pub async fn pick_folder(
 
 pub const DIRECTORY_LIST_CAP: usize = 2000;
 
-/// Directory listing for the workspace explorer. The directory itself must be
-/// authorized (user picked it via dialog); the listed ENTRIES are NOT
-/// auto-authorized — opening a file re-enters through the explicit
-/// `authorize_paths` click path. Dotfiles are hidden; listing is capped.
-pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileError> {
+fn directory_entry(
+    path: &Path,
+    file_type: std::fs::FileType,
+    size: impl FnOnce() -> u64,
+) -> Option<crate::types::DirEntry> {
+    let is_dir = file_type.is_dir();
+    let file_kind = if is_dir {
+        None
+    } else if file_type.is_file() {
+        Some(files::kind_for_extension(path)?)
+    } else {
+        return None;
+    };
+    Some(crate::types::DirEntry {
+        name: path.file_name()?.to_string_lossy().into_owned(),
+        path: path.to_string_lossy().into_owned(),
+        is_dir,
+        file_kind,
+        size_bytes: if is_dir { 0 } else { size() },
+    })
+}
+
+/// List supported entries for an already-authorized directory. An explicitly
+/// revealed child counts toward the cap and can be a dotfile.
+fn list_dir_entries(
+    path: &Path,
+    reveal_child: Option<&Path>,
+) -> Result<crate::types::DirListing, FileError> {
     let meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
     if !meta.is_dir() {
         return Err(FileError::new(
@@ -1064,45 +1087,35 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
             false,
         ));
     }
-    let mut entries: Vec<crate::types::DirEntry> = Vec::new();
+    // An explicitly revealed child can be hidden or outside the listing cap.
+    let revealed = reveal_child
+        .filter(|child| child.parent() == Some(path))
+        .and_then(|child| {
+            let meta = std::fs::symlink_metadata(child).ok()?;
+            directory_entry(child, meta.file_type(), || meta.len())
+        });
+    let mut entries: Vec<_> = revealed.into_iter().collect();
     let read = std::fs::read_dir(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
     let mut truncated = false;
     for item in read {
         let Ok(item) = item else { continue };
-        let name = item.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        let child = item.path();
+        if item.file_name().to_string_lossy().starts_with('.')
+            || reveal_child == Some(child.as_path())
+        {
             continue;
         }
         let Ok(ft) = item.file_type() else { continue };
-        if !ft.is_dir() && !ft.is_file() {
+        let Some(entry) =
+            directory_entry(&child, ft, || item.metadata().map(|m| m.len()).unwrap_or(0))
+        else {
             continue;
-        }
-        let is_dir = ft.is_dir();
-        let child_path = item.path();
-        let size_bytes = if is_dir {
-            0
-        } else {
-            item.metadata().map(|m| m.len()).unwrap_or(0)
         };
-        let file_kind = if is_dir {
-            None
-        } else {
-            files::kind_for_extension(&child_path)
-        };
-        if !is_dir && file_kind.is_none() {
-            continue;
-        }
         if entries.len() >= DIRECTORY_LIST_CAP {
             truncated = true;
             break;
         }
-        entries.push(crate::types::DirEntry {
-            name: name.clone(),
-            path: child_path.to_string_lossy().into_owned(),
-            is_dir,
-            file_kind,
-            size_bytes,
-        });
+        entries.push(entry);
     }
     entries.sort_by(|a, b| {
         b.is_dir
@@ -1119,12 +1132,15 @@ pub fn list_dir_entries(path: &Path) -> Result<crate::types::DirListing, FileErr
 #[tauri::command]
 pub async fn list_directory(
     path: String,
+    reveal_child: Option<PathBuf>,
     state: State<'_, AppState>,
 ) -> Result<crate::types::DirListing, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
-    tauri::async_runtime::spawn_blocking(move || list_dir_entries(&canonical))
-        .await
-        .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?
+    tauri::async_runtime::spawn_blocking(move || {
+        list_dir_entries(&canonical, reveal_child.as_deref())
+    })
+    .await
+    .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?
 }
 
 #[cfg(test)]
@@ -1501,7 +1517,7 @@ mod tests {
     #[test]
     fn listing_sorts_dirs_first_and_hides_dotfiles() {
         let dir = setup("sort");
-        let listing = list_dir_entries(&dir).unwrap();
+        let listing = list_dir_entries(&dir, None).unwrap();
         let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "empty", "sub", "a.json", "b.md"]);
         assert!(listing.entries[..3].iter().all(|entry| entry.is_dir));
@@ -1526,11 +1542,21 @@ mod tests {
             std::fs::write(dir.join(format!("f{i:05}.md")), b"x").unwrap();
         }
         // remove earlier fixtures so only numbered files dominate the cap
-        let listing = list_dir_entries(&dir).unwrap();
+        let listing = list_dir_entries(&dir, None).unwrap();
         assert!(listing.truncated);
         assert_eq!(listing.entries.len(), DIRECTORY_LIST_CAP);
+        let hidden = dir.join(".visible-on-request.md");
+        std::fs::write(&hidden, b"# Hidden").unwrap();
+        let revealed = list_dir_entries(&dir, Some(&hidden)).unwrap();
+        assert_eq!(revealed.entries.len(), DIRECTORY_LIST_CAP);
+        assert!(
+            revealed
+                .entries
+                .iter()
+                .any(|entry| entry.name == ".visible-on-request.md")
+        );
         // A file path is not a directory.
-        let err = list_dir_entries(&dir.join("z.txt")).unwrap_err();
+        let err = list_dir_entries(&dir.join("z.txt"), None).unwrap_err();
         assert_eq!(err.code, FileErrorCode::InvalidPath);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -30,7 +30,38 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export function absolutePath(path: string): string {
-  return path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+  const clean = path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[A-Za-z]:)/, '');
+  return clean.replace(/^([A-Za-z]:)[\\/]?/, '$1\\');
+}
+
+function pathSeparator(path: string): string {
+  if (/^[A-Za-z]:\//.test(path)) return '/';
+  return path.startsWith('/') ? '/' : '\\';
+}
+
+export function pathName(path: string): string {
+  const separator = pathSeparator(path);
+  const trimmed = path.endsWith(separator) ? path.slice(0, -1) : path;
+  return trimmed.slice(trimmed.lastIndexOf(separator) + 1) || path;
+}
+
+export function joinPath(directory: string, name: string): string {
+  const separator = pathSeparator(directory);
+  return directory.endsWith(separator) ? directory + name : directory + separator + name;
+}
+
+export function isPathWithin(path: string, directory: string): boolean {
+  return path === directory || path.startsWith(joinPath(directory, ''));
+}
+
+export function parentPath(path: string): string | null {
+  const separator = pathSeparator(path);
+  const index = path.lastIndexOf(separator);
+  const root =
+    path.match(/^(?:\\\\\?\\)?[A-Za-z]:[\\/]|^\//)?.[0] ??
+    path.match(/^(?:\\\\\?\\UNC\\|\\\\)[^\\]+\\[^\\]+(?=\\|$)/i)?.[0];
+  if (index < 0 || path === root) return null;
+  return path.slice(0, Math.max(index, root?.length ?? 0)) || null;
 }
 
 function pathParts(path: string): { root: string; parts: string[]; windows: boolean } {

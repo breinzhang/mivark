@@ -56,6 +56,9 @@ pub struct FileIdentity {
     /// Opaque version token: hex SHA-256 of the file bytes ("missing" for a
     /// path that does not exist yet, so new-file saves can still conflict-check).
     pub file_token: String,
+    /// File-system identity across renames, independent of the content version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_key: Option<String>,
     pub size_bytes: u64,
     pub modified_at_ms: u64,
 }

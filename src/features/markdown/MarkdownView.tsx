@@ -100,7 +100,11 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
   return (
     <div className="markdown-layout">
       {mode !== 'wysiwyg' && doc.markdownOutlineOpen ? (
-        <MarkdownOutline headings={result === null ? null : result?.headings} onJump={onJump} />
+        <MarkdownOutline
+          documentId={id}
+          headings={result === null ? null : result?.headings}
+          onJump={onJump}
+        />
       ) : null}
       <div
         ref={panes}

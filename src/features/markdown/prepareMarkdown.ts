@@ -1,12 +1,7 @@
 import type { Heading, Root } from 'mdast';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
-import {
-  readerHeadingId,
-  slugHeadingText,
-  splitFrontmatter,
-  type MarkdownHeading,
-} from './headings';
+import { slugHeadingText, splitFrontmatter, type MarkdownHeading } from './headings';
 import { readerRemarkPlugins, type MdastLikeNode } from './markdownPlugins';
 
 export interface PreparedMarkdown {
@@ -59,7 +54,11 @@ export function prepareMarkdown(text: string): PreparedMarkdown {
     });
     heading.data = {
       ...heading.data,
-      hProperties: { ...heading.data?.hProperties, id: readerHeadingId(id), tabIndex: -1 },
+      hProperties: {
+        ...heading.data?.hProperties,
+        'data-markdown-heading-id': id,
+        tabIndex: -1,
+      },
     };
   };
   visit(tree as unknown as MdastLikeNode);

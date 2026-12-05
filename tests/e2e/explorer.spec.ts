@@ -382,6 +382,175 @@ test.describe('workspace explorer', () => {
     );
   });
 
+  test('reveals a background tab in a hidden sidebar with collapsed ancestors', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    await row('notes').click();
+    await row('todo.md').dblclick();
+    await row('notes').click();
+    await row('data.json').click();
+    await page.getByRole('button', { name: '隐藏侧边栏' }).click();
+
+    const tab = page.getByRole('tab', { name: 'todo.md' });
+    await tab.press('Shift+F10');
+    await page.getByRole('menuitem', { name: '在侧边栏定位' }).click();
+    await expect(page.getByTestId('explorer')).toBeVisible();
+    await expect(row('notes')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('todo.md')).toBeFocused();
+    await expect(row('todo.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: 'data.json' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  test('opens the containing folder in the sidebar for a standalone file', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForFunction(() => '__mivark' in window);
+    await page.evaluate(() =>
+      (
+        window as unknown as { __mivark: { openPaths(paths: string[]): Promise<void> } }
+      ).__mivark.openPaths(['/proj/notes/todo.md']),
+    );
+    await page.getByRole('tab', { name: 'todo.md' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '在侧边栏定位' }).click();
+    await expect(page.getByRole('tree', { name: 'notes' })).toBeVisible();
+    await expect(page.getByRole('treeitem', { name: 'todo.md' })).toBeFocused();
+    await expect(page.getByTestId('tab')).toHaveCount(1);
+  });
+
+  test('drags a file into a folder and moves that folder with the context menu', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.evaluate(() => {
+      const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+      };
+      files['/proj/archive/keep.md'] = { kind: 'markdown', text: '# Keep' };
+    });
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    await row('data.json').dblclick();
+    const tab = page.getByRole('tab', { name: 'data.json' });
+    const id = await page.getByTestId('tab').getAttribute('data-tab-id');
+    const from = (await row('data.json').boundingBox())!;
+    const to = (await row('notes').boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+    await expect(row('notes')).toHaveAttribute('data-drop-target', 'true');
+    await page.mouse.up();
+    await expect(tab).toHaveAttribute('title', '/proj/notes/data.json');
+    expect(await readMockFile(page, '/proj/data.json')).toBeUndefined();
+
+    await row('notes').press('Shift+F10');
+    await page.getByRole('menuitem', { name: '移动到…' }).click();
+    const picker = page.getByRole('dialog', { name: '移动「notes」到' });
+    await expect(picker.getByRole('button', { name: 'notes', exact: true })).toHaveCount(0);
+    await expect(picker.getByRole('button', { name: '移动到此处' })).toBeDisabled();
+    await picker.getByRole('button', { name: 'archive' }).click();
+    await picker.getByRole('button', { name: '移动到此处' }).click();
+    await expect(tab).toHaveAttribute('title', '/proj/archive/notes/data.json');
+    await expect(page.getByTestId('tab')).toHaveCount(1);
+    await expect(page.getByTestId('tab')).toHaveAttribute('data-tab-id', id!);
+    expect(await readMockFile(page, '/proj/archive/notes/data.json')).toMatchObject({
+      kind: 'json',
+    });
+    expect(await readMockFile(page, '/proj/notes/data.json')).toBeUndefined();
+  });
+
+  test('splits tabs horizontally and vertically with independent editors and commands', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    await page.getByRole('treeitem', { name: 'readme.md' }).dblclick();
+    await page.getByRole('treeitem', { name: 'notes', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'todo.md' }).dblclick();
+    const todo = page.getByRole('tab', { name: 'todo.md' });
+    await todo.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '向右分屏' }).click();
+
+    const left = page.getByRole('region', { name: '左侧窗格' });
+    const right = page.getByRole('region', { name: '右侧窗格' });
+    await expect(left.getByRole('heading', { name: 'Readme' })).toBeVisible();
+    await expect(right.getByRole('heading', { name: 'Todo' })).toBeVisible();
+    expect((await left.boundingBox())!.x).toBeLessThan((await right.boundingBox())!.x);
+    const divider = page.getByRole('separator', { name: '调整分屏大小' });
+    await divider.press('ArrowRight');
+    await expect(divider).toHaveAttribute('aria-valuenow', '55');
+
+    await left.getByRole('button', { name: 'readme.md' }).click();
+    await page.getByTestId('mode-source').click();
+    const source = (pane: typeof left) => pane.locator('.cm-content');
+    await source(left).click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('\nLeft draft');
+    await right.getByRole('button', { name: 'todo.md' }).click();
+    await page.getByTestId('mode-source').click();
+    await source(right).click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('\nRight draft');
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect
+      .poll(() => readMockFile(page, '/proj/notes/todo.md'))
+      .toMatchObject({
+        text: expect.stringContaining('Right draft'),
+      });
+    expect(await readMockFile(page, '/proj/readme.md')).toMatchObject({
+      text: '# Readme\n\nProject root.\n',
+    });
+    await page.getByRole('button', { name: '搜索文档' }).click();
+    await expect(right.getByRole('textbox', { name: '查找', exact: true })).toBeFocused();
+    await expect(left.getByRole('textbox', { name: '查找', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    await todo.press('Shift+F10');
+    await page.getByRole('menuitem', { name: '向下分屏' }).click();
+    const top = page.getByRole('region', { name: '上方窗格' });
+    const bottom = page.getByRole('region', { name: '下方窗格' });
+    expect((await top.boundingBox())!.y).toBeLessThan((await bottom.boundingBox())!.y);
+    await expect(source(top)).toContainText('Left draft');
+    await expect(source(bottom)).toContainText('Right draft');
+    await top.getByRole('button', { name: '关闭上方窗格' }).click();
+    await expect(divider).toHaveCount(0);
+    await expect(todo).toHaveAttribute('aria-selected', 'true');
+    const readme = page.getByRole('tab', { name: 'readme.md' });
+    await readme.click();
+    await expect(page.locator('.cm-content')).toContainText('Left draft');
+  });
+
+  test('opens new tabs in an empty pane and keeps the other pane visible during previews', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    await row('readme.md').dblclick();
+    await page.getByRole('tab', { name: 'readme.md' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '向下分屏' }).click();
+    const top = page.getByRole('region', { name: '上方窗格' });
+    const bottom = page.getByRole('region', { name: '下方窗格' });
+    await expect(bottom.getByRole('button', { name: '空窗格' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await row('data.json').click();
+    await expect(bottom.getByTestId('json-raw')).toBeVisible();
+    await top.getByRole('button', { name: 'readme.md' }).click();
+    await row('notes').click();
+    await row('todo.md').click();
+    await expect(top.getByRole('heading', { name: 'Todo' })).toBeVisible();
+    await expect(bottom.getByTestId('json-raw')).toBeVisible();
+    await page.getByRole('button', { name: '关闭 todo.md' }).click();
+    await expect(top.getByRole('button', { name: 'readme.md' })).toBeVisible();
+    await expect(bottom.getByTestId('json-raw')).toBeVisible();
+  });
+
   test('toggle the explorer, save all dirty tabs, and close the folder', async ({ page }) => {
     await page.goto('/');
     await page.waitForFunction(() => '__mivark' in window);

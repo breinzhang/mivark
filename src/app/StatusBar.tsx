@@ -24,12 +24,12 @@ function Clock(): React.ReactElement {
 export function StatusBar(): React.ReactElement {
   const t = useTranslation();
   const doc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId));
-  const hasWorkspace = useAppStore((s) => s.workspaceDir !== null);
+  const hasExplorer = useAppStore((s) => s.workspaceDir !== null || s.explorerReveal !== null);
   const explorerVisible = useAppStore((s) => s.explorerVisible);
   const runMenuAction = useAppStore((s) => s.runMenuAction);
   const theme = useAppStore((s) => s.prefs.theme);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
-  const sidebarLabel = hasWorkspace && explorerVisible ? t('hideSidebar') : t('showSidebar');
+  const sidebarLabel = hasExplorer && explorerVisible ? t('hideSidebar') : t('showSidebar');
   const details = doc
     ? [
         doc.kind === 'image' ? t('image') : KIND_LABEL[doc.kind],
@@ -53,10 +53,10 @@ export function StatusBar(): React.ReactElement {
           className="icon-button"
           aria-label={sidebarLabel}
           title={`${sidebarLabel} (${isMac ? '⌘⇧E' : 'Ctrl+Shift+E'})`}
-          aria-keyshortcuts={hasWorkspace ? `${isMac ? 'Meta' : 'Control'}+Shift+E` : undefined}
-          aria-expanded={hasWorkspace && explorerVisible}
-          aria-controls={hasWorkspace ? 'workspace-explorer' : undefined}
-          disabled={!hasWorkspace}
+          aria-keyshortcuts={hasExplorer ? `${isMac ? 'Meta' : 'Control'}+Shift+E` : undefined}
+          aria-expanded={hasExplorer && explorerVisible}
+          aria-controls={hasExplorer ? 'workspace-explorer' : undefined}
+          disabled={!hasExplorer}
           onClick={() => void runMenuAction('toggle-sidebar')}
         >
           <svg

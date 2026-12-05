@@ -68,9 +68,9 @@ test('outline locates duplicate, formatted and Setext headings in supported mode
   ).toBeVisible();
 
   const reader = page.getByLabel('Markdown 阅读区');
-  const duplicate = reader.locator('#reader-h-重复-2');
-  await expect(reader.locator('#reader-h-重复')).toHaveText('重复');
-  await expect(reader.locator('#reader-h-重复-1')).toHaveText('重复-1');
+  const duplicate = reader.locator('[data-markdown-heading-id="重复-2"]');
+  await expect(reader.locator('[data-markdown-heading-id="重复"]')).toHaveText('重复');
+  await expect(reader.locator('[data-markdown-heading-id="重复-1"]')).toHaveText('重复-1');
   const duplicateButton = outline(page).getByRole('button', { name: '重复', exact: true }).last();
   await duplicateButton.focus();
   await page.keyboard.press('Enter');
