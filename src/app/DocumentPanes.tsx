@@ -1,7 +1,11 @@
-import { useRef, useState, type CSSProperties } from 'react';
-import { useAppStore, type PaneIndex } from '../documents/store';
+import { useCallback, useRef, useState, type CSSProperties } from 'react';
+import { getPaneStates, useAppStore, type PaneIndex } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
+import { DiskChangeBanner } from './DiskConflict';
 import { DocumentView } from './DocumentView';
+import { GuardBanner } from './Overlays';
+import { TabBar, type TabDropTarget } from './TabBar';
+import { Toolbar } from './Toolbar';
 import { Welcome } from './Welcome';
 
 const MIN_SHARE = 20;
@@ -18,63 +22,92 @@ export function DocumentPanes(): React.ReactElement {
   const container = useRef<HTMLElement>(null);
   const drag = useRef<{ pointer: number; start: number; share: number; extent: number }>(null);
   const [share, setShare] = useState(50);
+  const [tabDropTarget, setTabDropTarget] = useState<TabDropTarget | null>(null);
+  const handleDropTargetChange = useCallback((next: TabDropTarget | null) => {
+    setTabDropTarget((previous) =>
+      previous?.pane === next?.pane && previous?.id === next?.id && previous?.edge === next?.edge
+        ? previous
+        : next,
+    );
+  }, []);
+
   const sideBySide = split?.direction === 'right';
   const changeShare = (value: number) => setShare(Math.max(MIN_SHARE, Math.min(MAX_SHARE, value)));
+  const panes = getPaneStates({ docs, activeId, welcomeTabOpen, split });
 
   const renderPane = (index: PaneIndex) => {
+    const pane = panes[index] ?? { docIds: [], activeId: null, welcomeTabOpen: false };
     const active = !split || split.activePane === index;
-    const doc = docs.find((entry) => entry.id === (active ? activeId : split?.otherId));
-    const showWelcome = !doc && active && welcomeTabOpen;
-    const title = doc
-      ? (doc.file?.displayName ?? t(doc.kind === 'json' ? 'untitledJsonFile' : 'untitled'))
-      : t(showWelcome ? 'welcomeTab' : 'emptyPane');
+    const doc = docs.find((entry) => entry.id === pane.activeId) ?? null;
+    const showWelcome = !doc && pane.welcomeTabOpen;
     const label = sideBySide
       ? t(index === 0 ? 'leftPane' : 'rightPane')
       : t(index === 0 ? 'topPane' : 'bottomPane');
     return (
       <section
-        key={doc?.id ?? `empty-pane-${index}`}
+        key={index}
         id={index === 0 ? 'first-document-pane' : undefined}
         className="document-pane"
         aria-label={split ? label : undefined}
+        data-pane-index={index}
         data-active-pane={active}
         onFocusCapture={() => focusPane(index)}
         onPointerDownCapture={() => focusPane(index)}
       >
-        {split ? (
-          <div className="document-pane-header">
-            <button
-              type="button"
-              className="document-pane-title"
-              title={doc?.file?.path ?? title}
-              aria-pressed={active}
-              onClick={() => focusPane(index)}
-            >
-              {title}
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t('closePane', { pane: label })}
-              title={t('closePane', { pane: label })}
-              onClick={(event) => {
-                const workbench = event.currentTarget.closest('main');
-                closePane(index);
-                workbench?.focus({ preventScroll: true });
-              }}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
+        <div className="tab-row">
+          <TabBar
+            paneIndex={index}
+            isSplit={!!split}
+            splitDirection={split?.direction ?? null}
+            paneLabel={split ? label : undefined}
+            externalDropTarget={tabDropTarget}
+            onDropTargetChange={handleDropTargetChange}
+          />
+          <div className="pane-actions">
+            <Toolbar doc={doc} paneIndex={index} />
+            {split ? (
+              <button
+                type="button"
+                className="icon-button pane-close-button"
+                aria-label={t('closePane', { pane: label })}
+                title={t('closePane', { pane: label })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const workbench = event.currentTarget.closest('main');
+                  closePane(index);
+                  workbench?.focus({ preventScroll: true });
+                }}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="m4 4 8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            ) : null}
           </div>
-        ) : null}
-        {doc ? (
-          // A reload still remounts its editor. Moving a pane preserves the document view.
-          <DocumentView key={doc.generation} doc={doc} />
-        ) : showWelcome ? (
-          <Welcome />
-        ) : split ? (
-          <p className="document-pane-empty">{t('openFileInPane')}</p>
-        ) : null}
+        </div>
+        <DiskChangeBanner doc={doc} />
+        <GuardBanner doc={doc} />
+        <div className="document-pane-body">
+          {doc ? (
+            // Remount on document switch or reload (generation bump) so no
+            // editor keeps stale content or can flush stale text over the fresh
+            // version (R07).
+            <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
+          ) : showWelcome ? (
+            <Welcome />
+          ) : split ? (
+            <p className="document-pane-empty">{t('openFileInPane')}</p>
+          ) : null}
+        </div>
       </section>
     );
   };
@@ -110,7 +143,7 @@ export function DocumentPanes(): React.ReactElement {
               share,
               extent: sideBySide ? bounds.width - divider.width : bounds.height - divider.height,
             };
-            event.currentTarget.setPointerCapture(event.pointerId);
+            event.currentTarget.setPointerCapture?.(event.pointerId);
           }}
           onPointerMove={(event) => {
             const gesture = drag.current;

@@ -13,9 +13,21 @@ export interface RememberedTab {
   preview: boolean;
 }
 
+export interface RememberedPane {
+  paths: string[];
+  activePath: string | null;
+}
+
+export interface RememberedSplit {
+  direction: 'right' | 'down';
+  activePane: 0 | 1;
+  panes: [RememberedPane, RememberedPane];
+}
+
 interface WorkspaceSession {
   tabs: RememberedTab[];
   activePath: string | null;
+  split?: RememberedSplit | null;
 }
 
 const LAST_OPEN_KEY = 'mivark.lastOpen';
@@ -59,6 +71,36 @@ export function saveLastOpen(entry: RecentEntry): void {
   write(LAST_OPEN_KEY, entry);
 }
 
+function parseRememberedPane(value: unknown): RememberedPane | null {
+  if (!value || typeof value !== 'object' || !('paths' in value) || !Array.isArray(value.paths))
+    return null;
+  const paths = value.paths.filter(
+    (entry): entry is string =>
+      typeof entry === 'string' && entry !== '' && !entry.startsWith('virtual:'),
+  );
+  const activePath =
+    'activePath' in value && typeof value.activePath === 'string' && value.activePath !== ''
+      ? value.activePath
+      : null;
+  return { paths, activePath };
+}
+
+function parseRememberedSplit(value: unknown): RememberedSplit | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Partial<RememberedSplit>;
+  if (candidate.direction !== 'right' && candidate.direction !== 'down') return null;
+  if (candidate.activePane !== 0 && candidate.activePane !== 1) return null;
+  if (!Array.isArray(candidate.panes) || candidate.panes.length !== 2) return null;
+  const first = parseRememberedPane(candidate.panes[0]);
+  const second = parseRememberedPane(candidate.panes[1]);
+  if (!first || !second) return null;
+  return {
+    direction: candidate.direction,
+    activePane: candidate.activePane,
+    panes: [first, second],
+  };
+}
+
 export function loadWorkspaceSession(path: string): WorkspaceSession | null {
   const value = read(workspaceKey(path));
   if (!value || typeof value !== 'object' || !('tabs' in value) || !Array.isArray(value.tabs))
@@ -72,7 +114,8 @@ export function loadWorkspaceSession(path: string): WorkspaceSession | null {
   });
   const activePath =
     'activePath' in value && typeof value.activePath === 'string' ? value.activePath : null;
-  return { tabs, activePath };
+  const split = 'split' in value ? parseRememberedSplit(value.split) : null;
+  return { tabs, activePath, ...(split ? { split } : {}) };
 }
 
 export function saveWorkspaceSession(path: string, session: WorkspaceSession): void {

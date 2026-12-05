@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { version } from '../../package.json';
-import { describeGuardBanner } from '../documents/model';
+import { describeGuardBanner, type DocRecord } from '../documents/model';
 import { useAppStore } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
 import { Dialog } from './Dialog';
@@ -212,11 +212,14 @@ export function Toasts(): React.ReactElement {
   );
 }
 
-export function GuardBanner(): React.ReactElement | null {
+export function GuardBanner({
+  doc: providedDoc,
+}: {
+  doc?: DocRecord | null;
+} = {}): React.ReactElement | null {
   const t = useTranslation();
-  const docs = useAppStore((s) => s.docs);
-  const activeId = useAppStore((s) => s.activeId);
-  const doc = docs.find((d) => d.id === activeId);
+  const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
+  const doc = providedDoc !== undefined ? providedDoc : activeDoc;
   if (!doc?.guardBanner) return null;
   return (
     <div className="guard-banner" data-testid="guard-banner" role="alert">

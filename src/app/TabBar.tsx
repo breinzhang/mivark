@@ -1,7 +1,13 @@
 import type { Translator } from '../shared/i18n/messages';
 import { useTranslation } from '../shared/i18n/react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useAppStore } from '../documents/store';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  getPaneDocs,
+  getPaneStates,
+  useAppStore,
+  type PaneIndex,
+  type SplitDirection,
+} from '../documents/store';
 import { isDirty, type DocRecord } from '../documents/model';
 import {
   absolutePath,
@@ -19,6 +25,7 @@ const tabTitle = (doc: DocRecord, t: Translator) =>
 
 interface TabDrag {
   id: string;
+  pane: PaneIndex;
   pinned: boolean;
   handle: HTMLButtonElement;
   pointerId: number;
@@ -29,33 +36,81 @@ interface TabDrag {
   started: boolean;
 }
 
-type DropTarget = { id: string; edge: 'start' | 'end' };
-
-function getDropTarget(list: HTMLElement, { id, x, y }: TabDrag): DropTarget | null {
-  const bounds = list.getBoundingClientRect();
-  if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
-  const tabs = [...list.querySelectorAll<HTMLElement>('[data-tab-id]')];
-  const from = tabs.findIndex((tab) => tab.dataset.tabId === id);
-  const to = tabs.findIndex((tab) => {
-    const rect = tab.getBoundingClientRect();
-    return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
-  });
-  const source = tabs[from];
-  const target = tabs[to];
-  if (
-    !source ||
-    !target?.dataset.tabId ||
-    from === to ||
-    source.dataset.pinned !== target.dataset.pinned
-  )
-    return null;
-  return { id: target.dataset.tabId, edge: to < from ? 'start' : 'end' };
+export interface TabDropTarget {
+  pane: PaneIndex;
+  id: string | null;
+  edge: 'start' | 'end';
 }
 
-export function TabBar(): React.ReactElement {
+export interface TabBarProps {
+  paneIndex?: PaneIndex;
+  isSplit?: boolean;
+  splitDirection?: SplitDirection | null;
+  paneLabel?: string;
+  externalDropTarget?: TabDropTarget | null;
+  onDropTargetChange?: (target: TabDropTarget | null) => void;
+}
+
+function getDropTarget(
+  ownList: HTMLElement,
+  gesture: TabDrag,
+  allowCrossPane: boolean,
+): TabDropTarget | null {
+  const lists = allowCrossPane
+    ? Array.from(document.querySelectorAll<HTMLElement>('[data-tab-list-pane]'))
+    : [ownList];
+
+  for (const list of lists) {
+    const bounds = list.getBoundingClientRect();
+    const { x, y } = gesture;
+    if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) continue;
+    const rawPane = Number(list.dataset.tabListPane);
+    const targetPane: PaneIndex = rawPane === 1 ? 1 : 0;
+    const tabs = [...list.querySelectorAll<HTMLElement>('[data-tab-id]')];
+    const to = tabs.findIndex((tab) => {
+      const rect = tab.getBoundingClientRect();
+      return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+    });
+    const target = tabs[to];
+
+    if (targetPane === gesture.pane) {
+      const from = tabs.findIndex((tab) => tab.dataset.tabId === gesture.id);
+      const source = tabs[from];
+      if (
+        !source ||
+        !target?.dataset.tabId ||
+        from === to ||
+        source.dataset.pinned !== target.dataset.pinned
+      )
+        return null;
+      return { pane: targetPane, id: target.dataset.tabId, edge: to < from ? 'start' : 'end' };
+    }
+
+    if (target?.dataset.tabId && target.dataset.pinned === String(gesture.pinned)) {
+      const rect = target.getBoundingClientRect();
+      return {
+        pane: targetPane,
+        id: target.dataset.tabId,
+        edge: x < rect.left + rect.width / 2 ? 'start' : 'end',
+      };
+    }
+    return { pane: targetPane, id: null, edge: 'end' };
+  }
+  return null;
+}
+
+export function TabBar({
+  paneIndex = 0,
+  isSplit = false,
+  splitDirection = null,
+  paneLabel,
+  externalDropTarget,
+  onDropTargetChange,
+}: TabBarProps): React.ReactElement {
   const t = useTranslation();
   const docs = useAppStore((s) => s.docs);
   const activeId = useAppStore((s) => s.activeId);
+  const split = useAppStore((s) => s.split);
   const workspace = useAppStore((s) => s.workspaceDir);
   const revealInExplorer = useAppStore((s) => s.revealInExplorer);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
@@ -64,6 +119,7 @@ export function TabBar(): React.ReactElement {
   const keepPreview = useAppStore((s) => s.keepPreview);
   const togglePinned = useAppStore((s) => s.togglePinned);
   const moveTab = useAppStore((s) => s.moveTab);
+  const moveTabToPane = useAppStore((s) => s.moveTabToPane);
   const splitTab = useAppStore((s) => s.splitTab);
   const requestCloseTabs = useAppStore((s) => s.requestCloseTabs);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -79,16 +135,31 @@ export function TabBar(): React.ReactElement {
   const drag = useRef<TabDrag | null>(null);
   const suppressClick = useRef(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-  const showDropTarget = (target: DropTarget | null) =>
-    setDropTarget((previous) =>
-      previous?.id === target?.id && previous?.edge === target?.edge ? previous : target,
-    );
-  const endDrag = () => {
+  const [localDropTarget, setLocalDropTarget] = useState<TabDropTarget | null>(null);
+  const dropTarget = externalDropTarget !== undefined ? externalDropTarget : localDropTarget;
+
+  const setDropTarget = useCallback(
+    (target: TabDropTarget | null) => {
+      if (onDropTargetChange) {
+        onDropTargetChange(target);
+        return;
+      }
+      setLocalDropTarget((previous) =>
+        previous?.pane === target?.pane &&
+        previous?.id === target?.id &&
+        previous?.edge === target?.edge
+          ? previous
+          : target,
+      );
+    },
+    [onDropTargetChange],
+  );
+
+  const endDrag = useCallback(() => {
     drag.current = null;
     setDraggingId(null);
     setDropTarget(null);
-  };
+  }, [setDropTarget]);
 
   useEffect(() => {
     if (!draggingId) return;
@@ -112,7 +183,8 @@ export function TabBar(): React.ReactElement {
           const speed = Math.max(-1, Math.min(1, (right - left) / edge));
           const previous = regularBar.scrollLeft;
           if (speed) regularBar.scrollLeft += speed * Math.min(time - lastTime, 32) * 0.75;
-          if (regularBar.scrollLeft !== previous) showDropTarget(getDropTarget(container, gesture));
+          if (regularBar.scrollLeft !== previous)
+            setDropTarget(getDropTarget(container, gesture, isSplit));
         }
       }
       lastTime = time;
@@ -129,15 +201,20 @@ export function TabBar(): React.ReactElement {
       window.removeEventListener('keydown', onKeyDown, true);
       cancelAnimationFrame(frame);
     };
-  }, [draggingId]);
+  }, [draggingId, endDrag, isSplit, setDropTarget]);
 
-  const pinnedDocs = docs.filter((doc) => doc.pinned);
-  const regularTabs: Array<(typeof docs)[number] | null> = [
-    ...(welcomeTabOpen ? [null] : []),
-    ...docs.filter((doc) => !doc.pinned),
+  const paneState = getPaneStates({ docs, activeId, welcomeTabOpen, split })[paneIndex];
+  const paneActiveId = paneState?.activeId ?? null;
+  const paneWelcomeOpen = paneState?.welcomeTabOpen ?? false;
+  const paneDocs = getPaneDocs({ docs, activeId, welcomeTabOpen, split }, paneIndex);
+
+  const pinnedDocs = paneDocs.filter((doc) => doc.pinned);
+  const regularTabs: Array<DocRecord | null> = [
+    ...(paneWelcomeOpen ? [null] : []),
+    ...paneDocs.filter((doc) => !doc.pinned),
   ];
   const tabs = [...pinnedDocs, ...regularTabs];
-  const activeIndex = tabs.findIndex((doc) => (doc?.id ?? null) === activeId);
+  const activeIndex = tabs.findIndex((doc) => (doc?.id ?? null) === paneActiveId);
 
   useLayoutEffect(() => {
     const element = bar.current;
@@ -147,7 +224,7 @@ export function TabBar(): React.ReactElement {
     const tab = selected.getBoundingClientRect();
     if (tab.left < viewport.left) element.scrollLeft += tab.left - viewport.left;
     else if (tab.right > viewport.right) element.scrollLeft += tab.right - viewport.right;
-  }, [activeId, activeIndex, tabs.length]);
+  }, [paneActiveId, activeIndex, tabs.length]);
 
   useEffect(() => {
     const element = bar.current;
@@ -174,7 +251,7 @@ export function TabBar(): React.ReactElement {
   }, []);
 
   const closeTabs = (ids: Array<string | null>) => {
-    if (ids.includes(null)) closeWelcome();
+    if (ids.includes(null)) closeWelcome(paneIndex);
     requestCloseTabs(ids.filter((id): id is string => id !== null));
   };
   const showError = (error: unknown) =>
@@ -202,6 +279,17 @@ export function TabBar(): React.ReactElement {
         { label: t('splitRight'), run: () => splitTab(target.id, 'right') },
         { label: t('splitDown'), run: () => splitTab(target.id, 'down') },
       );
+      if (isSplit) {
+        const otherPane: PaneIndex = paneIndex === 0 ? 1 : 0;
+        const otherPaneLabel =
+          splitDirection === 'down'
+            ? t(otherPane === 0 ? 'topPane' : 'bottomPane')
+            : t(otherPane === 0 ? 'leftPane' : 'rightPane');
+        actions.push({
+          label: t('moveToPane', { pane: otherPaneLabel }),
+          run: () => moveTabToPane(target.id, otherPane),
+        });
+      }
     }
     actions.push(
       { label: t('closeTab'), run: () => closeTabs([menu.id]) },
@@ -238,11 +326,15 @@ export function TabBar(): React.ReactElement {
     }
   }
 
-  const renderTab = (doc: (typeof docs)[number] | null) => {
+  const dropHere = dropTarget?.pane === paneIndex ? dropTarget : null;
+  const dropOnPaneBar = dropHere !== null && dropHere.id === null;
+
+  const renderTab = (doc: DocRecord | null) => {
     const id = doc?.id ?? null;
     const dirty = doc ? isDirty(doc) : false;
     const title = doc ? tabTitle(doc, t) : t('welcomeTab');
-    const tinted = id === activeId ? ' active' : '';
+    const selected = id === paneActiveId;
+    const tinted = selected ? ' active' : '';
     return (
       <div
         key={id ?? 'welcome'}
@@ -252,9 +344,9 @@ export function TabBar(): React.ReactElement {
         data-dirty={doc ? String(dirty) : undefined}
         data-pinned={doc ? String(doc.pinned) : undefined}
         data-drag-source={id !== null && id === draggingId ? true : undefined}
-        data-drop-edge={id === dropTarget?.id ? dropTarget.edge : undefined}
+        data-drop-edge={id !== null && id === dropHere?.id ? dropHere.edge : undefined}
         onClick={(event) => {
-          if (event.target === event.currentTarget) activate(id);
+          if (event.target === event.currentTarget) activate(id, paneIndex);
         }}
         onDoubleClick={(event) => {
           if (id && !(event.target as Element).closest('.tab-close')) keepPreview(id);
@@ -275,15 +367,16 @@ export function TabBar(): React.ReactElement {
           role="tab"
           className="tab-select"
           aria-label={title}
-          aria-selected={id === activeId}
+          aria-selected={selected}
           title={doc?.file?.path ?? title}
-          onClick={() => activate(id)}
+          onClick={() => activate(id, paneIndex)}
           onPointerDown={(event) => {
             if (!id || !event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current)
               return;
-            event.currentTarget.setPointerCapture(event.pointerId);
+            event.currentTarget.setPointerCapture?.(event.pointerId);
             drag.current = {
               id,
+              pane: paneIndex,
               pinned: doc?.pinned ?? false,
               handle: event.currentTarget,
               pointerId: event.pointerId,
@@ -352,7 +445,10 @@ export function TabBar(): React.ReactElement {
       ref={list}
       className="tab-list"
       role="tablist"
+      aria-label={paneLabel}
+      data-tab-list-pane={paneIndex}
       data-dragging={draggingId !== null || undefined}
+      data-drop-pane={dropOnPaneBar || undefined}
       onPointerDownCapture={(event) => {
         if (!event.isPrimary) return;
         suppressClick.current = false;
@@ -369,16 +465,25 @@ export function TabBar(): React.ReactElement {
           suppressClick.current = true;
           setDraggingId(gesture.id);
         }
-        showDropTarget(getDropTarget(event.currentTarget, gesture));
+        setDropTarget(getDropTarget(event.currentTarget, gesture, isSplit));
       }}
       onPointerUp={(event) => {
         const gesture = drag.current;
         if (!gesture || gesture.pointerId !== event.pointerId) return;
-        const target = gesture.started
-          ? getDropTarget(event.currentTarget, { ...gesture, x: event.clientX, y: event.clientY })
+        const drop = gesture.started
+          ? getDropTarget(
+              event.currentTarget,
+              { ...gesture, x: event.clientX, y: event.clientY },
+              isSplit,
+            )
           : null;
         endDrag();
-        if (target) moveTab(gesture.id, target.id);
+        if (!drop) return;
+        if (drop.pane === gesture.pane && drop.id) {
+          moveTab(gesture.id, drop.id);
+        } else if (drop.pane !== gesture.pane) {
+          moveTabToPane(gesture.id, drop.pane, drop.id ?? undefined, drop.edge);
+        }
       }}
       onLostPointerCapture={(event) => {
         if (drag.current?.pointerId === event.pointerId) endDrag();
@@ -417,7 +522,8 @@ export function TabBar(): React.ReactElement {
         className="tab-bar"
         data-testid="tab-bar"
         onDoubleClick={(event) => {
-          if (event.target === event.currentTarget) useAppStore.getState().openNewMarkdown();
+          if (event.target === event.currentTarget)
+            useAppStore.getState().openNewMarkdown(paneIndex);
         }}
       >
         {regularTabs.map((doc) => renderTab(doc))}
@@ -450,7 +556,7 @@ export function TabBar(): React.ReactElement {
               aria-label={label}
               title={label}
               disabled={index < 0 || index >= tabs.length}
-              onClick={() => activate(tabs[index]?.id ?? null)}
+              onClick={() => activate(tabs[index]?.id ?? null, paneIndex)}
             >
               <svg
                 width="14"
