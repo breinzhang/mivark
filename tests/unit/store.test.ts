@@ -123,6 +123,13 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
       unsavedSession = snapshot.tabs.length > 0 ? snapshot : null;
       return Promise.resolve();
     },
+    forget_unsaved_tab: ({ id }) => {
+      if (unsavedSession) {
+        const tabs = unsavedSession.tabs.filter((tab) => tab.tabId !== id);
+        unsavedSession = tabs.length > 0 ? { ...unsavedSession, tabs } : null;
+      }
+      return Promise.resolve();
+    },
     load_unsaved_session: () => Promise.resolve(unsavedSession),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
@@ -1679,7 +1686,6 @@ describe('prefs', () => {
         fontSize: 16,
         autoSave: false,
         autoSaveDelay: 1500,
-        keepDrafts: true,
         showSelectionToolbar: false,
         showBlockEditButtons: false,
         showLineNumbers: true,

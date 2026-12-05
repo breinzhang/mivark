@@ -578,33 +578,6 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       hidden={!visible}
       style={{ width }}
     >
-      <div className="explorer-actions">
-        <button
-          type="button"
-          className="icon-button"
-          aria-label={t('explorerRefreshLabel')}
-          onClick={() => {
-            window.clearTimeout(focusRefresh.current);
-            refresh();
-          }}
-          disabled={!expanded.has(root)}
-        >
-          <svg
-            aria-hidden="true"
-            width="16"
-            height="16"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M13.5 6.5A5.6 5.6 0 1 0 13 11m.5-8v3.5H10" />
-          </svg>
-          {t('explorerRefresh')}
-        </button>
-      </div>
       <div
         className="explorer-body"
         role="tree"

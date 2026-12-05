@@ -27,26 +27,6 @@ export interface FileIdentity {
   modifiedAtMs: number;
 }
 
-export interface DraftDocument {
-  file: FileIdentity | null;
-  kind: TextFileKind;
-  eol: Eol;
-  hasBom: boolean;
-  mixedEol: boolean;
-}
-
-export interface DraftContent {
-  document: DraftDocument;
-  text: string;
-}
-
-export interface DraftEntry {
-  id: string;
-  version: string | null;
-  savedAtMs: number | null;
-  document: DraftDocument | null;
-}
-
 export interface OpenResult {
   identity: FileIdentity;
   kind: FileKind;
@@ -199,8 +179,7 @@ export interface DirListing {
 }
 
 export interface UnsavedTabSnapshot {
-  draftId?: string;
-  checkpointVersion?: string;
+  tabId?: string;
   kind: TextFileKind;
   path: string | null;
   displayName: string | null;

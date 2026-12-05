@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DocRecord } from '../../documents/model';
 import { useAppStore } from '../../documents/store';
+import type { ScrollTopHandoff } from '../../documents/useDocumentScroll';
 import { useTranslation } from '../../shared/i18n/react';
 import { describeGuardReasons } from './guard';
 import { findMarkdownHeading, type MarkdownHeading, type MarkdownHeadingTarget } from './headings';
@@ -21,11 +22,16 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
   const [reader, setReader] = useState<MarkdownHeadingTarget | null>(null);
   const [rich, setRich] = useState<MarkdownHeadingTarget | null>(null);
   const panes = useRef<HTMLDivElement>(null);
+  const scrollHandoff: ScrollTopHandoff = useRef(null);
   const scrollPositions = useRef(new WeakMap<HTMLElement, number>());
   const releaseSplitJump = useRef<number | null>(null);
   const showRich = mode === 'wysiwyg' && doc.richEligibility.allowed;
   const showSource = mode === 'source' || mode === 'split' || (mode === 'wysiwyg' && !showRich);
   const showReader = mode === 'read' || mode === 'split';
+
+  useLayoutEffect(() => {
+    if (!showRich) scrollHandoff.current = null;
+  }, [showRich, scrollHandoff]);
 
   const onJump = useCallback(
     (heading: MarkdownHeading) => {
@@ -93,7 +99,7 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
   ) : null;
   return (
     <div className="markdown-layout">
-      {doc.markdownOutlineOpen ? (
+      {mode !== 'wysiwyg' && doc.markdownOutlineOpen ? (
         <MarkdownOutline headings={result === null ? null : result?.headings} onJump={onJump} />
       ) : null}
       <div
@@ -144,6 +150,7 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
               tree={prepared?.result === null ? null : prepared?.result.tree}
               split={mode === 'split'}
               headingTarget={setReader}
+              scrollHandoff={scrollHandoff}
             />
           </Suspense>
         ) : null}
@@ -154,6 +161,7 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
               text={canonicalText}
               headings={result?.headings}
               headingTarget={setRich}
+              scrollHandoff={scrollHandoff}
             />
           </Suspense>
         ) : null}

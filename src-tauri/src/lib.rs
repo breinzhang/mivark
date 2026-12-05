@@ -1,7 +1,6 @@
 mod asset_file;
 mod assets;
 mod commands;
-mod drafts;
 mod error;
 mod files;
 mod fonts;
@@ -215,12 +214,6 @@ pub fn run() {
             quick_open::begin_quick_open,
             quick_open::scan_quick_open,
             quick_open::cancel_quick_open,
-            drafts::draft_list,
-            drafts::draft_checkpoint,
-            drafts::draft_claim_session,
-            drafts::draft_recover,
-            drafts::draft_discard,
-            drafts::draft_clear,
             workspace::workspace_file_action,
         ])
         .setup(|app| {

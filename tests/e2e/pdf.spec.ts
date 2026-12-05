@@ -89,11 +89,9 @@ test('restores the PDF reading position after switching tabs', async ({ page }) 
   await openPdf(page);
   const pdf = page.getByTestId('pdf-viewer');
   const pages = pdf.getByLabel('PDF 页面');
-  const currentPage = pdf.getByRole('textbox', { name: '页码' });
   await expect(pages.getByLabel('第 1 页', { exact: true })).toHaveAttribute('data-ready', 'true');
-  await currentPage.fill('2');
-  await currentPage.press('Enter');
-  await expect(currentPage).toHaveValue('2');
+  await pdf.getByRole('button', { name: '跳到第 2 页' }).click();
+  await expect.poll(() => pages.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
   await pages.evaluate((element) => (element.scrollTop += 60));
   const position = await pages.evaluate((element) => element.scrollTop);
   expect(position).toBeGreaterThan(1000);
@@ -102,7 +100,6 @@ test('restores the PDF reading position after switching tabs', async ({ page }) 
   await expect(pages).toHaveCount(0);
   await page.getByRole('tab', { name: 'example.pdf', exact: true }).click();
   await expect.poll(() => pages.evaluate((element) => element.scrollTop)).toBe(position);
-  await expect(currentPage).toHaveValue('2');
 });
 
 test('renders a PDF when the viewer runtime lacks Promise.withResolvers', async ({ page }) => {
@@ -206,19 +203,28 @@ test('selects and copies PDF text, then keeps CJK and cross-page highlights alig
   });
   expect(await page.evaluate(() => getSelection()?.toString())).toBe('中文查找');
 
-  const currentPage = pdf.getByRole('textbox', { name: '页码' });
+  const thumbnails = pdf.getByRole('complementary', { name: 'PDF 缩略图' });
   await find.press('Enter');
   await expect(count).toHaveText('2/2');
-  await expect(currentPage).toHaveValue('2');
+  await expect(thumbnails.getByRole('button', { name: '跳到第 2 页' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await find.press('Shift+Enter');
   await expect(count).toHaveText('1/2');
-  await expect(currentPage).toHaveValue('1');
+  await expect(thumbnails.getByRole('button', { name: '跳到第 1 页' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await find.fill('Bottom marker');
   await expect(count).toHaveText('0/2');
   await find.press('Enter');
   await expect(count).toHaveText('1/2');
   await expect(first.getByText('Bottom marker')).toBeInViewport();
-  await expect(currentPage).toHaveValue('1');
+  await expect(thumbnails.getByRole('button', { name: '跳到第 1 页' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await find.fill('Separate runs');
   await expect(count).toHaveText('0/2');
   await find.press('Escape');
@@ -231,36 +237,40 @@ test('selects and copies PDF text, then keeps CJK and cross-page highlights alig
   expect(await readAttempts(page)).toEqual([]);
 });
 
-test('validates PDF page input and keeps a long document without an outline virtualized', async ({
-  page,
-}) => {
-  await openTextPdf(page, textPdf({ pageCount: 180 }));
-  const pdf = page.getByTestId('pdf-viewer');
-  const number = pdf.getByRole('textbox', { name: '页码' });
-  await expect(number).toHaveValue('1');
-  await expect(pdf.getByText('/ 180 页')).toBeVisible();
-  await expect(pdf.getByRole('complementary', { name: 'PDF 缩略图' })).toBeVisible();
-  for (const invalid of ['0', '181', '1.5', '2e1']) {
-    await number.fill(invalid);
-    await number.press('Enter');
-    await expect(number).toHaveAttribute('aria-invalid', 'true');
-    await expect(pdf.getByText('请输入 1–180 的整数页码')).toBeVisible();
-    await expect(pdf.locator('[data-pdf-page="180"]')).toHaveCount(0);
-  }
-  await number.fill('180');
-  await pdf.getByRole('button', { name: '前往' }).click();
-  await expect(number).toHaveValue('180');
-  await expect(number).not.toHaveAttribute('aria-invalid', 'true');
-  await expect(pdf.getByLabel('第 180 页', { exact: true })).toHaveAttribute('data-ready', 'true');
-  expect(await pdf.locator('.pdf-text-layer').count()).toBeLessThan(10);
-  await page.getByRole('button', { name: '搜索文档' }).click();
-  const find = pdf.getByRole('textbox', { name: '查找', exact: true });
-  await find.fill('中文查找');
-  await expect(pdf.locator('.search-count')).toHaveText('0/1');
-  await find.press('Enter');
-  await expect(pdf.locator('.search-count')).toHaveText('1/1');
-  await expect(number).toHaveValue('180');
-});
+for (const outline of [false, true]) {
+  test(`follows search matches in the PDF ${outline ? 'outline' : 'thumbnails'}`, async ({
+    page,
+  }) => {
+    const lastPage = 24;
+    await openTextPdf(page, textPdf({ pageCount: lastPage, outline }));
+    const pdf = page.getByTestId('pdf-viewer');
+    await expect(pdf.getByRole('textbox', { name: '页码' })).toHaveCount(0);
+    const nav = pdf.getByRole('complementary', { name: outline ? 'PDF 目录' : 'PDF 缩略图' });
+    const entry = (index: number) =>
+      nav.getByRole('button', {
+        name: outline ? `Section ${index}` : `跳到第 ${index} 页`,
+        exact: true,
+      });
+    await expect(entry(1)).toBeInViewport();
+    await page.getByRole('button', { name: '搜索文档' }).click();
+    const find = pdf.getByRole('textbox', { name: '查找', exact: true });
+    await find.fill('Common page');
+    const count = pdf.locator('.search-count');
+    await expect(count).toHaveText(`0/${lastPage}`);
+    await find.press('Shift+Enter');
+    await expect(entry(lastPage)).toHaveAttribute('aria-current', outline ? 'location' : 'page');
+    await expect(entry(lastPage)).toBeInViewport({ ratio: 0.9 });
+    await expect(
+      pdf.locator(`[data-pdf-page="${lastPage}"]`).getByText(`Common page ${lastPage}`),
+    ).toBeInViewport();
+    expect(await pdf.locator('.pdf-text-layer').count()).toBeLessThan(10);
+
+    await find.press('Enter');
+    await expect(entry(1)).toHaveAttribute('aria-current', outline ? 'location' : 'page');
+    await expect(entry(1)).toBeInViewport({ ratio: 0.9 });
+    await expect(find).toBeFocused();
+  });
+}
 
 test('keeps image-only PDF scans readable and reports that they contain no searchable text', async ({
   page,
@@ -276,7 +286,7 @@ test('keeps image-only PDF scans readable and reports that they contain no searc
   await expect(pdf.getByRole('button', { name: '上一个匹配' })).toBeDisabled();
 });
 
-test('keeps the open PDF search and page controls localized when switching languages', async ({
+test('keeps the open PDF search and navigation localized when switching languages', async ({
   page,
 }) => {
   await openTextPdf(page, textPdf({ pageCount: 1, scan: true }));
@@ -295,10 +305,7 @@ test('keeps the open PDF search and page controls localized when switching langu
   await expect(pdf).toHaveAccessibleName('PDF viewer');
   await expect(search.getByRole('textbox', { name: 'Find' })).toHaveValue('draft');
   await expect(search.getByText('No searchable text')).toBeVisible();
-  const number = pdf.getByRole('textbox', { name: 'Page number' });
-  await number.fill('2');
-  await number.press('Enter');
-  await expect(pdf.getByText('Enter a whole number from 1 to 1')).toBeVisible();
+  await expect(pdf.getByRole('complementary', { name: 'PDF thumbnails' })).toBeVisible();
 
   await page.keyboard.press('Control+,');
   await settings.getByRole('button', { name: /^Language / }).click();
@@ -307,10 +314,7 @@ test('keeps the open PDF search and page controls localized when switching langu
 
   await expect(search.getByRole('textbox', { name: '検索' })).toHaveValue('draft');
   await expect(search.getByText('検索できるテキストがありません')).toBeVisible();
-  await expect(pdf.getByRole('textbox', { name: 'ページ番号' })).toHaveAttribute(
-    'aria-invalid',
-    'true',
-  );
+  await expect(pdf.getByRole('complementary', { name: 'PDF のサムネイル' })).toBeVisible();
 });
 
 test('aligns fallback highlights on a rotated PDF when CSS Highlights is unavailable', async ({

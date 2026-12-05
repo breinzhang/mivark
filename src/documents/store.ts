@@ -1,10 +1,9 @@
 import { t } from '../shared/i18n/locale';
 import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
-import { draftsSupported, invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
+import { invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
 import {
   isFileError,
-  type DraftEntry,
   type JsonMode,
   type GuardReason,
   type MarkdownMode,
@@ -22,7 +21,6 @@ import { assessRichEditEligibility, describeGuardReasons } from '../features/mar
 import { createJsonClient } from '../features/json/jsonClient';
 import { dropStashedRichEditor } from '../features/markdown/richStash';
 import { dropDocumentViewState, flushDoc as flushEditor } from './editorRegistry';
-import { describeDraftError, DraftWriter, newDraftId, type DraftStatus } from './drafts';
 import {
   loadLastOpen,
   loadWorkspaceSession,
@@ -79,7 +77,6 @@ export interface Prefs {
   fontSize: number;
   autoSave: boolean;
   autoSaveDelay: number;
-  keepDrafts: boolean;
   showSelectionToolbar: boolean;
   showBlockEditButtons: boolean;
 }
@@ -93,7 +90,6 @@ const DEFAULT_PREFS: Prefs = {
   fontSize: 16,
   autoSave: false,
   autoSaveDelay: 1500,
-  keepDrafts: true,
   showSelectionToolbar: true,
   showBlockEditButtons: true,
 };
@@ -125,7 +121,6 @@ function loadPrefs(): Prefs {
         ...DEFAULT_PREFS,
         ...stored,
         fontFamily: stored.fontFamily ?? '',
-        keepDrafts: stored.keepDrafts !== false,
         theme: getTheme(stored.theme)?.id ?? preferredTheme,
         showSelectionToolbar:
           typeof stored.showSelectionToolbar === 'boolean'
@@ -172,7 +167,10 @@ function loadRecent(): RecentEntry[] {
   return [];
 }
 
-const nextId = newDraftId;
+function nextId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
 // Serialize disk changes per document so saves and reloads use the latest identity.
 const saveQueues = new Map<string, Promise<unknown>>();
@@ -245,27 +243,12 @@ export interface AppStore {
   removeProject(path: string): void;
   syncProjects(): void;
   openNativeBatches(batches: OpenBatch[]): Promise<void>;
-  syncUnsavedSession(): Promise<void>;
-  restoreUnsavedSession(
-    canRestore: () => boolean,
-    selection?: { id: string; allowOlder?: boolean },
-  ): Promise<boolean>;
+  restoreUnsavedSession(canRestore: () => boolean): Promise<boolean>;
   restoreLastSession(canRestore: () => boolean, canOpenLast?: () => boolean): Promise<void>;
   /** Authorized workspace directory for the explorer (VSCode-style). */
   workspaceDir: string | null;
   explorerVisible: boolean;
   settingsOpen: boolean;
-  draftStatus: Record<string, DraftStatus>;
-  recoveryEntries: DraftEntry[];
-  recoveryOpen: boolean;
-  recoveryError: string | null;
-  draftIsCurrent(doc: DocRecord): boolean;
-  retryDraft(id: string): void;
-  loadRecovery(open: 'always' | 'when-available', canOpen?: () => boolean): Promise<void>;
-  closeRecovery(): void;
-  recoverDraft(entry: DraftEntry): Promise<boolean>;
-  discardRecoveredDraft(entry: DraftEntry): Promise<boolean>;
-
   // actions
   openPaths(
     paths: string[],
@@ -353,9 +336,9 @@ export interface AppStore {
 }
 
 export function hasBlockingDialog(
-  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'recoveryOpen' | 'markdownPrint'>,
+  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'markdownPrint'>,
 ): boolean {
-  return Boolean(state.modal || state.settingsOpen || state.recoveryOpen || state.markdownPrint);
+  return Boolean(state.modal || state.settingsOpen || state.markdownPrint);
 }
 
 function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): DocRecord[] {
@@ -393,7 +376,7 @@ function buildUnsavedSessionSnapshot(
     if (doc.file?.path.startsWith('virtual:')) return [];
     return [
       {
-        draftId: doc.id,
+        tabId: doc.id,
         kind: doc.kind,
         path: doc.file ? doc.file.path : null,
         displayName: doc.file ? doc.file.displayName : null,
@@ -462,31 +445,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   let mutatingPath: string | null = null;
   let resolvingDiskChange = false;
   let resolvingDroppedFolder = false;
-  let discardingDrafts = false;
-  let recoveryRequest = 0;
+  let discardingSessionTabs = false;
   let closingWindow = false;
   const sessionTabs = new Set<string>();
-  const draftWriter = new DraftWriter((id, status) =>
-    set((state) => {
-      const draftStatus = { ...state.draftStatus };
-      if (status) draftStatus[id] = status;
-      else delete draftStatus[id];
-      return { draftStatus };
-    }),
-  );
-
-  api.subscribe(({ docs, prefs }, previous) => {
-    const toggled = prefs.keepDrafts !== previous.prefs.keepDrafts;
-    if ((!toggled && docs === previous.docs) || !draftsSupported()) return;
-    if (toggled && !prefs.keepDrafts) draftWriter.pause();
-    const before = new Map(previous.docs.map((doc) => [doc.id, doc]));
-    for (const doc of docs) {
-      const previousDoc =
-        toggled && prefs.keepDrafts && isDirty(doc) ? undefined : before.get(doc.id);
-      draftWriter.track(doc, previousDoc, prefs.keepDrafts);
-    }
-  });
-
   api.subscribe((state, previous) => {
     const { docs, activeId, workspaceDir } = state;
     if (
@@ -583,7 +544,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     restoringWorkspace = !!remembered?.tabs.length;
     for (const doc of get().docs) {
       releaseDoc(doc.id);
-      draftWriter.forget(doc.id);
     }
     set({
       docs: [],
@@ -707,7 +667,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   };
 
   const forgetSessionTab = async (id: string): Promise<boolean> => {
-    if (!draftsSupported() || !sessionTabs.has(id)) return true;
+    if (!sessionTabs.has(id)) return true;
     try {
       await invoke('forget_unsaved_tab', { id });
       sessionTabs.delete(id);
@@ -717,28 +677,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     }
   };
 
-  const flushSavedDraft = async (id: string, savedRevision: number) => {
-    const result = get().prefs.keepDrafts
-      ? await draftWriter.flush(id)
-      : await draftWriter.clear(id, savedRevision);
-    const dirty = get().docs.some((doc) => doc.id === id && isDirty(doc));
-    const retained = !dirty || (result && get().prefs.keepDrafts);
-    const cleaned = !retained || (await forgetSessionTab(id));
-    if ((!result && !dirty) || !cleaned) get().pushToast(t('draftSavedCleanupFailed'));
-  };
-
-  const clearDraftsBeforeDiscard = async (ids: string[]) => {
-    if (!draftsSupported()) return true;
-    if (discardingDrafts) return false;
-    discardingDrafts = true;
+  const clearSessionTabsBeforeDiscard = async (ids: string[]) => {
+    if (discardingSessionTabs) return false;
+    discardingSessionTabs = true;
     try {
       await Promise.all(ids.map((id) => saveQueues.get(id)?.catch(() => undefined)));
       const snapshots = ids.map(acquireWritableSnapshot).filter((doc) => doc !== null);
-      const results = await Promise.all(
-        snapshots.map(
-          async (doc) => (await forgetSessionTab(doc.id)) && (await draftWriter.clear(doc.id)),
-        ),
-      );
+      const results = await Promise.all(snapshots.map((doc) => forgetSessionTab(doc.id)));
       const changed = snapshots.some((before) => {
         const current = acquireWritableSnapshot(before.id);
         return (
@@ -748,16 +693,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         );
       });
       if (changed || results.includes(false)) {
-        for (const id of ids) {
-          const current = acquireWritableSnapshot(id);
-          if (current && get().prefs.keepDrafts) draftWriter.retry(current);
-        }
-        get().pushToast(t(changed ? 'draftDiscardNewInput' : 'draftCleanupFailed'));
+        get().pushToast(t(changed ? 'sessionDiscardNewInput' : 'sessionCleanupFailed'));
         return false;
       }
       return true;
     } finally {
-      discardingDrafts = false;
+      discardingSessionTabs = false;
     }
   };
 
@@ -946,7 +887,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           externalChanged: null,
         }),
       }));
-      await flushSavedDraft(id, revisionAtSave);
+      if (!(await forgetSessionTab(id))) get().pushToast(t('sessionSavedCleanupFailed'));
       return true;
     } catch (e) {
       if (isFileError(e)) {
@@ -1003,7 +944,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }),
       }));
       if (!bound) get().pushToast(t('imageRootFailed'));
-      await flushSavedDraft(doc.id, doc.revision);
+      if (!(await forgetSessionTab(doc.id))) get().pushToast(t('sessionSavedCleanupFailed'));
       return result;
     } finally {
       savingAs.delete(target);
@@ -1130,118 +1071,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       });
     },
     closeMarkdownPrint: () => set({ markdownPrint: null }),
-    draftStatus: {},
-    recoveryEntries: [],
-    recoveryOpen: false,
-    recoveryError: null,
-    draftIsCurrent: (doc) => draftWriter.isCurrent(doc),
-    retryDraft: (id) => {
-      const doc = acquireWritableSnapshot(id);
-      if (doc && isDirty(doc)) {
-        if (get().prefs.keepDrafts) draftWriter.retry(doc);
-      } else void draftWriter.clear(id);
-    },
-    loadRecovery: async (open, canOpen = () => true) => {
-      if (!draftsSupported()) return;
-      const request = ++recoveryRequest;
-      if (open === 'always') set({ recoveryOpen: true, recoveryError: null });
-      try {
-        const entries = await invoke('draft_list');
-        if (request === recoveryRequest && canOpen()) {
-          set({
-            recoveryEntries: entries,
-            ...(open === 'when-available' && entries.length > 0 && { recoveryOpen: true }),
-          });
-        }
-      } catch (error) {
-        if (request === recoveryRequest && canOpen())
-          set({ recoveryOpen: true, recoveryError: describeDraftError(error) });
-      }
-    },
-    closeRecovery: () => {
-      recoveryRequest++;
-      set({ recoveryOpen: false });
-    },
-    recoverDraft: async (entry) => {
-      if (entry.version === null || entry.savedAtMs === null) return false;
-      const openHotExit = async (allowOlder = false) => {
-        if (!(await get().restoreUnsavedSession(() => true, { id: entry.id, allowOlder }))) {
-          return false;
-        }
-        set((state) => ({
-          recoveryEntries: state.recoveryEntries.filter((other) => other.id !== entry.id),
-          recoveryOpen: false,
-        }));
-        if (allowOlder) get().pushToast(t('draftHotExitFallback'));
-        return true;
-      };
-      // A secondary window may have used Hot Exit since this window started.
-      if (await openHotExit()) return true;
-      let content;
-      try {
-        content = await invoke('draft_recover', { id: entry.id, version: entry.version });
-      } catch (error) {
-        if (await openHotExit(true)) return true;
-        set({ recoveryError: describeDraftError(error) });
-        return false;
-      }
-      const { document, text } = content;
-      const { file, kind } = document;
-      const path = file?.path;
-      const change = path ? await readDisk(path) : null;
-      const matchesBase =
-        change?.kind === 'changed' && change.disk.identity.fileToken === file?.fileToken;
-      const doc: DocRecord = {
-        ...newUntitledMarkdown(entry.id),
-        ...document,
-        file: matchesBase ? change.disk.identity : file,
-        canonicalText: text,
-        revision: 1,
-        recovered: true,
-        mode: 'source',
-        externalChanged: matchesBase ? null : change,
-      };
-      const alreadyOpen = path && get().docs.find((open) => open.file?.path === path);
-      if (alreadyOpen && !saveQueues.has(alreadyOpen.id)) {
-        const current = acquireWritableSnapshot(alreadyOpen.id);
-        if (current && !isDirty(current)) get().closeDoc(current.id);
-      }
-      sessionTabs.add(doc.id);
-      draftWriter.adopt(doc, entry.savedAtMs);
-      recoveryRequest++;
-      set((state) => ({
-        docs: [...state.docs, doc],
-        activeId: doc.id,
-        recoveryEntries: state.recoveryEntries.filter((draft) => draft.id !== entry.id),
-        recoveryOpen: false,
-      }));
-      if (path && kind === 'markdown' && change?.kind === 'changed') {
-        void rebindDocumentRoot(doc.id, path).then((bound) => {
-          const current = get().docs.find((open) => open.id === doc.id && open.file === doc.file);
-          if (bound && current)
-            set((state) => ({
-              docs: updateDoc(state.docs, doc.id, {
-                assetRootRevision: current.assetRootRevision + 1,
-              }),
-            }));
-        });
-      }
-      return true;
-    },
-    discardRecoveredDraft: async (entry) => {
-      try {
-        await invoke('draft_discard', { id: entry.id, version: entry.version });
-        set((state) => ({
-          recoveryEntries: state.recoveryEntries.filter((draft) => draft.id !== entry.id),
-          recoveryError: null,
-        }));
-        return true;
-      } catch (error) {
-        set({ recoveryError: describeDraftError(error) });
-        return false;
-      }
-    },
-
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
       const canOpen = () =>
@@ -1410,21 +1239,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       await get().switchFolder(dir);
     },
 
-    syncUnsavedSession: async () => {
-      const snapshot = buildUnsavedSessionSnapshot(get());
-      await invoke('save_unsaved_session', { snapshot }).catch(() => undefined);
-    },
-
-    restoreUnsavedSession: async (canRestore, selection) => {
+    restoreUnsavedSession: async (canRestore) => {
       if (!canRestore()) return false;
       const raw = await invoke('load_unsaved_session').catch(() => null);
       const snapshot = parseUnsavedSession(raw);
       if (!snapshot || !canRestore()) return false;
-      const checkpoints = draftsSupported() ? await invoke('draft_list').catch(() => []) : [];
-      const checkpointsById = new Map(checkpoints.map((entry) => [entry.id, entry]));
-      if (!canRestore()) return false;
-
-      if (!selection && snapshot.workspaceDir && !get().workspaceDir) {
+      if (snapshot.workspaceDir && !get().workspaceDir) {
         const [authorizedDir] = await invoke('authorize_paths', {
           paths: [snapshot.workspaceDir],
         }).catch(() => []);
@@ -1441,20 +1261,11 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
       let activeRestoredId: string | null = null;
       let firstRestoredId: string | null = null;
-      let deferredForCheckpoint = false;
 
       for (const tab of snapshot.tabs) {
         if (!canRestore()) return false;
 
-        if (selection && tab.draftId !== selection.id) continue;
-        const point = tab.draftId ? checkpointsById.get(tab.draftId) : undefined;
-        if (selection && !point) continue;
-        if (!selection?.allowOlder && point?.version && point.version !== tab.checkpointVersion) {
-          // Leave it in the recovery list and avoid reopening it as a recent file.
-          deferredForCheckpoint = true;
-          continue;
-        }
-        const id = tab.draftId ?? nextId();
+        const id = tab.tabId ?? nextId();
         if (get().docs.some((doc) => doc.id === id)) continue;
 
         const clean = (path: string) =>
@@ -1469,27 +1280,15 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           if (!canRestore()) return false;
         }
 
-        if (point) {
-          // The Hot Exit write recorded this checkpoint version. Claim it
-          // without reading a second copy of the text.
-          try {
-            await invoke('draft_claim_session', { id, version: point.version });
-          } catch {
-            continue;
-          }
-          if (!canRestore()) return false;
-        }
         const opened = change?.kind === 'changed' ? change.disk : null;
         const base = opened ? docFromOpenResult(id, opened) : newUntitledMarkdown(id);
         base.kind = tab.kind;
         const existing = opened && clean(opened.identity.path);
         const fresh = applyUnsavedOverlay(base, tab, change);
         sessionTabs.add(id);
-        if (point) draftWriter.adopt(fresh, point.savedAtMs, false);
         const current = existing ? acquireWritableSnapshot(existing.id) : null;
         if (current && !isDirty(current)) {
           releaseDoc(current.id);
-          draftWriter.forget(current.id);
           set((state) => ({
             docs: state.docs.map((doc) => (doc.id === current.id ? fresh : doc)),
             activeId: state.activeId === current.id ? fresh.id : state.activeId,
@@ -1514,7 +1313,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
       const targetId = activeRestoredId ?? firstRestoredId;
       if (targetId) get().activate(targetId);
-      return firstRestoredId !== null || (!selection && deferredForCheckpoint);
+      return firstRestoredId !== null;
     },
 
     restoreLastSession: async (canRestore, canOpenLast = () => true) => {
@@ -1781,7 +1580,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     toggleMarkdownOutline: (id) =>
       set((s) => {
         const doc = s.docs.find((entry) => entry.id === id);
-        if (doc?.kind !== 'markdown' || doc.paged) return s;
+        if (doc?.kind !== 'markdown' || doc.paged || doc.mode === 'wysiwyg') return s;
         return { docs: updateDoc(s.docs, id, { markdownOutlineOpen: !doc.markdownOutlineOpen }) };
       }),
 
@@ -1891,13 +1690,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             return false;
           }
           if (change.kind === 'changed') {
-            // Replace the reviewed snapshot before awaiting draft cleanup.
+            // Replace the reviewed snapshot before awaiting session cleanup.
             replaceFromDisk(current, docFromOpenResult(id, change.disk));
-            const cleaned = (await forgetSessionTab(id)) && (await draftWriter.flush(id));
-            if (!cleaned) get().pushToast(t('draftCleanupFailed'));
+            const cleaned = await forgetSessionTab(id);
+            if (!cleaned) get().pushToast(t('sessionCleanupFailed'));
           } else {
-            if (!(await forgetSessionTab(id)) || !(await draftWriter.clear(id))) {
-              showMessage('draftCleanupFailed');
+            if (!(await forgetSessionTab(id))) {
+              showMessage('sessionCleanupFailed');
               return false;
             }
             const latest = acquireWritableSnapshot(id);
@@ -1907,8 +1706,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               latest.generation !== current.generation ||
               latest.file !== current.file
             ) {
-              if (latest && get().prefs.keepDrafts) draftWriter.retry(latest);
-              showMessage('draftDiscardNewInput');
+              showMessage('sessionDiscardNewInput');
               return false;
             }
             get().closeDoc(id, { keepModal: modal.returnTo?.kind === 'confirm-folder' });
@@ -1945,10 +1743,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       try {
         while (true) {
           flushAllEditors();
-          if (draftsSupported()) {
-            await Promise.all(get().docs.map((doc) => draftWriter.flush(doc.id)));
-            flushAllEditors();
-          }
           const state = get();
           const snapshot = buildUnsavedSessionSnapshot(state);
           try {
@@ -1963,9 +1757,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               return;
             }
           }
-          if (draftsSupported()) {
-            for (const tab of snapshot.tabs) if (tab.draftId) sessionTabs.add(tab.draftId);
-          }
+          for (const tab of snapshot.tabs) if (tab.tabId) sessionTabs.add(tab.tabId);
           flushAllEditors();
           const current = get();
           if (
@@ -2005,7 +1797,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     closeDoc: (id, options) => {
       releaseDoc(id);
-      draftWriter.forget(id);
       set((s) => {
         const idx = s.docs.findIndex((d) => d.id === id);
         const docs = s.docs.filter((d) => d.id !== id);
@@ -2073,7 +1864,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (action === 'save') {
           if (!(await saveBeforeLeaving()) || get().modal !== modal) return;
         } else if (
-          !(await clearDraftsBeforeDiscard(get().docs.map((doc) => doc.id))) ||
+          !(await clearSessionTabsBeforeDiscard(get().docs.map((doc) => doc.id))) ||
           get().modal !== modal
         )
           return;
@@ -2088,7 +1879,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           return;
         }
         if (action === 'discard') {
-          if (!(await clearDraftsBeforeDiscard([docId])) || get().modal !== modal) return;
+          if (!(await clearSessionTabsBeforeDiscard([docId])) || get().modal !== modal) return;
           get().closeDoc(docId);
           get().requestCloseTabs(modal.remainingCloseIds ?? []);
           return;
@@ -2233,7 +2024,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     markExternalChange: async (path) => {
-      // Independently recovered drafts can share a path in this window.
+      // Restored session tabs can share a path in this window.
       const docs = get().docs.filter((doc) => doc.file?.path === path);
       await Promise.all(
         docs.map(async ({ id }) => {

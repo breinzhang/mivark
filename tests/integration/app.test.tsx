@@ -166,6 +166,7 @@ function backendWith(
     take_pending_open_paths: () => Promise.resolve([]),
     confirm_close: () => Promise.resolve(),
     save_unsaved_session: () => Promise.resolve(),
+    forget_unsaved_tab: () => Promise.resolve(),
     load_unsaved_session: () => Promise.resolve(null),
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),

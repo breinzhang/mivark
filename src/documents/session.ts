@@ -112,8 +112,7 @@ export function parseUnsavedSession(value: unknown): UnsavedSessionSnapshot | nu
     const validId = (value: unknown): value is string =>
       typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
     tabs.push({
-      draftId: validId(raw.draftId) ? raw.draftId : undefined,
-      checkpointVersion: validId(raw.checkpointVersion) ? raw.checkpointVersion : undefined,
+      tabId: validId(raw.tabId) ? raw.tabId : undefined,
       kind: raw.kind,
       path,
       displayName: typeof raw.displayName === 'string' ? raw.displayName : null,

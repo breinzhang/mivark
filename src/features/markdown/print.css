@@ -9,10 +9,9 @@
 
 .markdown-print-controls {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 4px 24px;
+  gap: 16px;
   padding: 12px 24px;
   border-block-end: 1px solid var(--border);
   background: var(--bg-elevated);
@@ -32,20 +31,35 @@
   color: var(--fg-secondary);
 }
 
-.markdown-print-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.markdown-print-controls > div {
+  min-inline-size: 0;
 }
 
-.markdown-print-controls .markdown-print-status {
-  flex-basis: 100%;
+.markdown-print-controls .markdown-print-close {
+  flex: none;
+  inline-size: 36px;
+  block-size: 36px;
+}
+
+.markdown-print-trigger {
+  position: absolute;
+  inset-inline-end: 20px;
+  inset-block-end: 20px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: 48px;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: var(--shadow-md);
 }
 
 .markdown-print-scroll {
   flex: 1;
   overflow: auto;
   padding: 24px;
+  padding-block-end: 80px;
 }
 
 #markdown-print-paper {
@@ -124,6 +138,7 @@
 
   #root:has(.markdown-print-preview) > .app-shell,
   .markdown-print-controls,
+  .markdown-print-trigger,
   .mermaid-render-staging {
     display: none;
   }

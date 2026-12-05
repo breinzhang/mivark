@@ -27,13 +27,13 @@
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, the round-trip guard blocks rich editing so your original bytes are preserved.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
   - In Rich, Source, or Split, use **Insert relative image** to copy a selected image up to 50 MiB into the saved Markdown file’s `assets/` folder. The editor adds a relative reference and gives duplicate filenames a suffix. Undo removes the link and leaves the copy available. Keep Markdown and `assets/` together when moving them.
-  - Use **Markdown Outline** in the toolbar to jump to headings in Reader, Rich, Source, or both panes of Split. Relative links such as `./guide.md#setup` can open another Markdown file at a heading. Paged previews above 5 MiB have no outline.
-  - Use **Print / Export PDF** in the Markdown toolbar to preview the current text, including unsaved edits. In the print dialog, pick a printer or **Save as PDF**. Local images use the same folder access rules as Reader. Print is unavailable in the paged preview for files above 5 MiB.
+  - Use **Markdown Outline** in the toolbar to jump to headings in Reader, Source, or both panes of Split. Relative links such as `./guide.md#setup` can open another Markdown file at a heading. Paged previews above 5 MiB have no outline.
+  - Use **Print / Export PDF** in the Markdown toolbar to preview the current text, including unsaved edits. The print icon in the lower right opens the system print dialog. On macOS, **Save as PDF** opens a save dialog using the selected print settings. Local images use the same folder access rules as Reader. Print is unavailable in the paged preview for files above 5 MiB.
   - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
-  - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown files without a disk conflict. Writes check the disk version and replace files atomically. JSON uses manual save.
+  - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown and JSON files without a disk conflict. Writes check the disk version and replace files atomically.
   - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.
   - Replacement checks the destination again just before the atomic rename. An independent process can still write between the check and rename.
-  - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you compare the two versions, save a copy, or discard your edits. Overwriting requires the disk version shown in the comparison to still be current. After a normal window close, Hot Exit reopens unsaved tabs and checks their disk versions.
+  - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you review the versions. The two panes scroll together and highlight differences. **Use Unsaved Content** saves over the reviewed disk version if it is still current. **Use External Changes** reloads the disk version. After a normal window close, Hot Exit reopens unsaved tabs and checks their disk versions.
   - File watches follow open tabs across renames and Save As. Open tabs share their parent directory watches across windows. The last tab using a directory releases its watch.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
@@ -43,16 +43,15 @@
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
 - **PDF Viewer (Read-Only)**
-  - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom. Enter a page number to jump directly to it.
-  - Use the toolbar or **⌘/Ctrl+F** to find embedded text across pages. Select text on a page and use **⌘/Ctrl+C** to copy it. Image-only scans require a text layer from an OCR tool for these features.
+  - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
+  - Use the toolbar or **⌘/Ctrl+F** to find embedded text across pages. The outline or thumbnails follow the selected match. Select text on a page and use **⌘/Ctrl+C** to copy it. Image-only scans require a text layer from an OCR tool for these features.
 - **Desktop Workflow**
   - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
   - Press **⌘/Ctrl+P** to find a file by name or relative path in the current project. Use the arrow keys and Enter to open it. With no project open, the same shortcut searches open tabs and recent files. Esc closes the panel. Project scanning skips dotfiles and symbolic links and indicates when its limits are reached.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
-  - Click **Refresh** in the explorer or return to the Mivark window to reload expanded folders. If the selected item disappears, the tree selects its nearest visible parent and keeps open documents in their tabs. Unreadable folders show an error with **Retry**.
+  - Expanded folders reload when you return to the Mivark window. If the selected item disappears, the tree selects its nearest visible parent and keeps open documents in their tabs. Unreadable folders show an error with **Retry**.
   - Drop files and folders together, or pass several paths to the CLI. Mivark handles folder choices first, then opens the files in input order in the receiving window. Choosing a new window opens the folder there. Cancelling a folder or encountering an invalid item lets the rest of the batch continue.
-  - **Crash recovery** keeps local checkpoints of edited Markdown and JSON tabs, including untitled tabs. The status bar shows the latest checkpoint and opens the recovery list. Recover or discard individual drafts after restart. If the source changed or disappeared, use the disk comparison to decide how to proceed. Recovery leaves source files untouched until you explicitly save.
-  - Drafts are stored as plain UTF-8 in the app data directory. The limit is 32 MiB per draft, 32 drafts, and 128 MiB total. If a checkpoint fails, the last successful copy remains available. Turn off automatic checkpoints in Settings. Existing drafts stay available for recovery or removal.
+  - **Hot Exit** preserves unsaved Markdown and JSON tabs when you close a window normally or quit. The tabs reopen with their unsaved edits the next time the app opens. The source files keep their saved contents.
 
 ## Security & Privacy
 
@@ -140,10 +139,6 @@ npm run test:integration
 npm run test:launcher
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
-
-### Native Crash-Recovery Smoke Test (macOS)
-
-From a logged-in desktop session, run `node tests/native/draft-recovery.mjs` after `npm ci`. It builds a debug app with a unique identifier, uses temporary files and an isolated home directory, and sends `SIGKILL` only to the app processes it starts.
 
 ### Web End-to-End Tests (Playwright)
 

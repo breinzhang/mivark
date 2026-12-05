@@ -97,9 +97,10 @@ export function isDirty(doc: DocRecord): boolean {
 
 export function isAutoSaveCandidate(
   doc: DocRecord | null | undefined,
-): doc is DocRecord & { kind: 'markdown'; file: FileIdentity } {
+): doc is DocRecord & { kind: TextFileKind; file: FileIdentity } {
   return (
-    doc?.kind === 'markdown' &&
+    !!doc &&
+    isTextDocument(doc) &&
     doc.file !== null &&
     !doc.file.path.startsWith('virtual:') &&
     !doc.paged &&

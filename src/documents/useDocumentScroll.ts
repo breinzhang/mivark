@@ -2,6 +2,8 @@ import { useLayoutEffect, type RefObject } from 'react';
 import { loadScrollPosition, saveScrollPosition, type ScrollPane } from './editorRegistry';
 import { useAppStore } from './store';
 
+export type ScrollTopHandoff = RefObject<((scroller: HTMLElement) => number) | null>;
+
 function applyScrollOffset(target: HTMLElement, top: number, left: number): void {
   target.scrollTop = top;
   target.scrollLeft = left;
@@ -13,6 +15,7 @@ export function useDocumentScroll(
   scroller: RefObject<HTMLElement | null>,
   ready = true,
   content?: RefObject<HTMLElement | null>,
+  handoffRef?: ScrollTopHandoff,
 ): void {
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -20,7 +23,11 @@ export function useDocumentScroll(
     const generation = useAppStore.getState().docs.find((doc) => doc.id === docId)?.generation;
     if (generation === undefined) return;
 
-    const saved = loadScrollPosition(docId, pane);
+    const resolveTop = handoffRef?.current;
+    if (handoffRef) handoffRef.current = null;
+    const saved = resolveTop
+      ? { top: resolveTop(element), left: 0 }
+      : loadScrollPosition(docId, pane);
     const inner =
       content?.current ??
       (element.firstElementChild instanceof HTMLElement ? element.firstElementChild : null);
@@ -61,5 +68,5 @@ export function useDocumentScroll(
         saveScrollPosition(docId, pane, { top: element.scrollTop, left: element.scrollLeft });
       }
     };
-  }, [content, docId, pane, ready, scroller]);
+  }, [content, docId, handoffRef, pane, ready, scroller]);
 }

@@ -81,7 +81,22 @@ test('paginates the offline Markdown snapshot and returns to the editor', async 
 
   const preview = page.getByRole('region', { name: '打印预览' });
   const print = preview.getByRole('button', { name: '打印 / 保存为 PDF…' });
+  const close = preview.getByRole('button', { name: '关闭预览' });
   await expect(print).toBeEnabled({ timeout: 15_000 });
+  await expect(preview.locator('header').getByRole('status')).toBeEmpty();
+  await expect(close).toHaveText('');
+  await expect(print).toHaveText('');
+  const { width, height } = page.viewportSize()!;
+  const printBox = (await print.boundingBox())!;
+  const closeBox = (await close.boundingBox())!;
+  expect(width - printBox.x - printBox.width).toBeLessThan(32);
+  expect(height - printBox.y - printBox.height).toBeLessThan(32);
+  expect(closeBox.y).toBeLessThan(32);
+  expect(width - closeBox.x - closeBox.width).toBeLessThan(32);
+  await preview.getByLabel('预览内容').evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  expect(await print.boundingBox()).toEqual(printBox);
   await expect(preview.getByText(/UnsavedPrintMarker/)).toBeAttached();
   await expect(preview.getByTestId('mermaid-diagram').locator('svg')).toBeAttached();
   await expect(preview.getByRole('img', { name: '本地图片' })).toHaveJSProperty('naturalWidth', 32);
@@ -114,6 +129,7 @@ test('paginates the offline Markdown snapshot and returns to the editor', async 
       expect(text).toContain('DiagramEnd');
       expect(text.replaceAll(/\s/g, '')).toContain('离线打印样本');
       expect(text).toContain('UnsavedPrintMarker');
+      expect(text).not.toContain('打印预览');
       expect(pages.some(({ operators }) => operators.includes(OPS.paintImageXObject))).toBe(true);
     } finally {
       await loading.destroy();
@@ -121,6 +137,7 @@ test('paginates the offline Markdown snapshot and returns to the editor', async 
   } else {
     await page.emulateMedia({ media: 'print' });
     await expect(preview.locator('header')).toBeHidden();
+    await expect(print).toBeHidden();
     await expect(page.locator('.app-shell')).toBeHidden();
     await expect(preview.locator('thead')).toHaveCSS('display', 'table-header-group');
     await page.emulateMedia({ media: 'screen' });

@@ -202,13 +202,13 @@ test('watcher preserves source undo and presents successive disk versions', asyn
   await notify(page);
   await expect(editor).toContainText('Draft');
   const conflict = await reviewConflict(page);
-  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue(/Draft/);
-  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveText(/Draft/);
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveText(
     '# replaced once',
   );
   await externalWrite(page, '/proj/a.md', '# replaced twice');
   await notify(page);
-  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveText(
     '# replaced twice',
   );
   await page.keyboard.press('Escape');
@@ -218,10 +218,57 @@ test('watcher preserves source undo and presents successive disk versions', asyn
   await editor.press('ControlOrMeta+z');
   await expect(editor).toHaveText('# before');
   await reviewConflict(page);
-  await conflict.getByRole('button', { name: '放弃修改并重载' }).click();
+  await conflict.getByRole('button', { name: '使用外部修改' }).click();
   await expect(editor).toHaveText('# replaced twice');
   await expect(page.getByTestId('mode-source')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+});
+
+test('disk conflict aligns matching lines, highlights differences, and scrolls from either side', async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 180 }, (_, index) => `Shared line ${index + 1}`);
+  await open(page, lines.join('\n'));
+  await page.getByTestId('mode-source').click();
+  const localLines = ['Unsaved heading', ...lines];
+  const diskLines = [...lines];
+  diskLines[1] = 'External change';
+  await page.locator('.cm-content').fill(localLines.join('\n'));
+  await externalWrite(page, '/proj/a.md', diskLines.join('\n'));
+  await notify(page);
+
+  const conflict = await reviewConflict(page);
+  await expect(conflict.getByRole('button')).toHaveText(['使用未保存内容', '使用外部修改', '返回']);
+  const local = conflict.getByRole('textbox', { name: '本地未保存版本' });
+  const disk = conflict.getByRole('textbox', { name: '磁盘版本' });
+  await expect(local.locator('.cm-changedLine')).toContainText([
+    'Unsaved heading',
+    'Shared line 2',
+  ]);
+  await expect(disk.locator('.cm-changedLine')).toHaveText('External change');
+  await expect(local.locator('.cm-changedText').first()).toBeVisible();
+  await expect(disk.locator('.cm-changedText').first()).toBeVisible();
+  const sharedLocal = local.getByText('Shared line 7', { exact: true });
+  const sharedDisk = disk.getByText('Shared line 7', { exact: true });
+  await expect
+    .poll(async () => {
+      const [left, right] = await Promise.all([
+        sharedLocal.boundingBox(),
+        sharedDisk.boundingBox(),
+      ]);
+      return left && right ? Math.abs(left.y - right.y) : Infinity;
+    })
+    .toBeLessThan(1);
+
+  const scroll = conflict.locator('.cm-mergeView');
+  const box = (await scroll.boundingBox())!;
+  const scrollTop = () => scroll.evaluate((element) => element.scrollTop);
+  await page.mouse.move(box.x + box.width / 4, box.y + 40);
+  await page.mouse.wheel(0, 700);
+  await expect.poll(scrollTop).toBeGreaterThan(400);
+  await page.mouse.move(box.x + box.width * 0.75, box.y + 40);
+  await page.mouse.wheel(0, -700);
+  await expect.poll(scrollTop).toBe(0);
 });
 
 test('watcher preserves pending rich text and its undo history', async ({ page }) => {
@@ -234,8 +281,8 @@ test('watcher preserves pending rich text and its undo history', async ({ page }
   await notify(page);
 
   const conflict = await reviewConflict(page);
-  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue(/Rich draft/);
-  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveText(/Rich draft/);
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveText(
     '# Disk version',
   );
   await conflict.getByRole('button', { name: '返回' }).click();
@@ -309,8 +356,8 @@ test('two windows on the same file keep their own edits and review the latest di
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
   await notify(other);
   const conflict = await reviewConflict(other);
-  await expect(conflict.getByLabel('本地未保存版本')).toHaveValue('# Other window draft');
-  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+  await expect(conflict.getByLabel('本地未保存版本')).toHaveText('# Other window draft');
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveText(
     '# First window saved',
   );
 
@@ -318,12 +365,12 @@ test('two windows on the same file keep their own edits and review the latest di
   await page.keyboard.press('ControlOrMeta+s');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
   // No watcher delivery this time: the write itself must reject the stale token.
-  await conflict.getByRole('button', { name: '用本地版本覆盖' }).click();
-  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveValue(
+  await conflict.getByRole('button', { name: '使用未保存内容' }).click();
+  await expect(conflict.getByRole('textbox', { name: '磁盘版本', exact: true })).toHaveText(
     '# First window saved again',
   );
   expect(await diskText(other, path)).toBe('# First window saved again');
-  await conflict.getByRole('button', { name: '用本地版本覆盖' }).click();
+  await conflict.getByRole('button', { name: '使用未保存内容' }).click();
   await expect(conflict).toBeHidden();
   expect(await diskText(page, path)).toBe('# Other window draft');
   await notify(page);
@@ -383,7 +430,7 @@ test('settings persist font size and delayed autosave uses the save path', async
     .getByRole('radio', { name: 'Menlo' })
     .click();
   await page.getByLabel('字体大小', { exact: true }).fill('20');
-  await page.getByLabel('自动保存已命名 Markdown').check();
+  await page.getByLabel('自动保存已命名 Markdown 和 JSON').check();
   await page.getByLabel('自动保存延时', { exact: true }).fill('500');
   await page.getByRole('button', { name: '完成' }).click();
   await page.getByTestId('mode-source').click();
@@ -403,13 +450,11 @@ test('settings persist font size and delayed autosave uses the save path', async
   await expect(page.getByLabel('字体大小', { exact: true })).toHaveValue('21');
 });
 
-test('settings auto-save only writes Markdown and JSON still saves explicitly', async ({
-  page,
-}) => {
+test('settings auto-save writes named Markdown and JSON only while enabled', async ({ page }) => {
   const markdownPath = '/proj/a.md';
   const jsonPath = '/proj/data.json';
   const originalJson = '{"value": 1}';
-  const draftJson = '{"value":';
+  const draftJson = '{"value": 2}';
   await page.clock.install();
   await installMockIpc(page, {
     files: {
@@ -425,7 +470,7 @@ test('settings auto-save only writes Markdown and JSON still saves explicitly', 
     page.evaluate((file) => (window as unknown as Harness).__mivark.openPaths([file]), path);
 
   await runAction('settings');
-  const autoSave = page.getByLabel('自动保存已命名 Markdown');
+  const autoSave = page.getByLabel('自动保存已命名 Markdown 和 JSON');
   const done = page.getByRole('button', { name: '完成' });
   await expect(autoSave).not.toBeChecked();
   await autoSave.check();
@@ -444,10 +489,21 @@ test('settings auto-save only writes Markdown and JSON still saves explicitly', 
   await editor.fill(draftJson);
   await page.clock.runFor(1000);
   await expect(editor).toHaveText(draftJson);
-  expect(await diskText(page, jsonPath)).toBe(originalJson);
-  expect(await writeCount(page)).toBe(1);
-  await runAction('save');
   expect(await diskText(page, jsonPath)).toBe(draftJson);
+  await expect(page.getByTestId('tab').filter({ hasText: 'data.json' })).toHaveAttribute(
+    'data-dirty',
+    'false',
+  );
+  expect(await writeCount(page)).toBe(2);
+
+  await page.getByTestId('json-mode-visual').click();
+  const field = page.getByRole('textbox', { name: '值 value', exact: true });
+  await expect(field).toHaveValue('2');
+  await field.fill('3');
+  await field.press('Enter');
+  await page.clock.runFor(1000);
+  expect(JSON.parse((await diskText(page, jsonPath))!)).toEqual({ value: 3 });
+  expect(await writeCount(page)).toBe(3);
 
   await openPath(markdownPath);
   await editor.fill('# Keep this edit local');
@@ -455,7 +511,7 @@ test('settings auto-save only writes Markdown and JSON still saves explicitly', 
   await autoSave.uncheck();
   await done.click();
   await page.clock.runFor(1000);
-  expect(await writeCount(page)).toBe(2);
+  expect(await writeCount(page)).toBe(3);
   expect(await diskText(page, markdownPath)).toBe('# Markdown draft');
 });
 
@@ -600,7 +656,10 @@ test('hot exit saves unsaved tabs silently on quit and restores them dirty on re
   await expect(page.getByTestId('tab')).toHaveCount(2);
   await page.getByTestId('mode-source').click();
   await page.locator('.cm-content').click();
+  await page.clock.install();
   await page.keyboard.type('Untitled draft');
+  await page.clock.fastForward(1000);
+  expect(await page.evaluate(() => localStorage.getItem('mivark.unsavedSession'))).toBeNull();
 
   await page.evaluate(() => (window as unknown as Harness).__mivark.requestWindowClose());
   await expect(page.getByRole('dialog')).toHaveCount(0);

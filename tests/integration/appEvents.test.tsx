@@ -158,8 +158,6 @@ it.each(['pending', 'during restore'] as const)(
           return Promise.resolve(queue.splice(0));
         case 'load_unsaved_session':
           return restored;
-        case 'draft_list':
-          return Promise.resolve([]);
         default:
           return Promise.resolve(1);
       }
@@ -179,7 +177,6 @@ it.each(['pending', 'during restore'] as const)(
       docs: [],
       activeId: null,
       openPaths,
-      prefs: { ...initial.prefs, keepDrafts: false },
     });
     saveLastOpen({ path: '/previous.md', directory: false });
     const view = renderHook(() => useAppEvents());
@@ -388,10 +385,9 @@ it('blocks native menu actions while dialogs are open and still handles a system
       { modal: { kind: 'confirm-close', docId: 'doc' } } as const,
       { modal: { kind: 'quick-open', docId: '' } } as const,
       { settingsOpen: true },
-      { recoveryOpen: true },
     ]) {
       act(() => {
-        useAppStore.setState({ modal: null, settingsOpen: false, recoveryOpen: false, ...dialog });
+        useAppStore.setState({ modal: null, settingsOpen: false, ...dialog });
         for (const action of [
           'quick-open',
           'open',
@@ -415,7 +411,7 @@ it('blocks native menu actions while dialogs are open and still handles a system
     expect(invoke).not.toHaveBeenCalledWith('window_menu_action', expect.anything());
 
     act(() => {
-      useAppStore.setState({ recoveryOpen: false });
+      useAppStore.setState({ settingsOpen: false });
       sendMenu('new-window');
       sendMenu('quit');
       sendMenu('open-project', '/project');

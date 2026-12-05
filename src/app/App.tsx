@@ -12,7 +12,6 @@ import { StatusBar } from './StatusBar';
 import { Toolbar } from './Toolbar';
 import { GuardBanner, Modals, Toasts } from './Overlays';
 import { DiskChangeBanner } from './DiskConflict';
-import { DraftRecovery } from './DraftRecovery';
 import { useShortcuts } from './useShortcuts';
 import { useAppEvents } from './useAppEvents';
 import { Settings, useDocumentPreferences } from './Settings';
@@ -147,7 +146,6 @@ export default function App(): React.ReactElement {
         </div>
         <StatusBar />
         <Modals />
-        <DraftRecovery />
         <Settings />
         <Toasts />
       </div>

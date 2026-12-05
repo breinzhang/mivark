@@ -1,5 +1,8 @@
 use crate::error::{FileError, FileErrorCode};
 
+#[cfg(target_os = "macos")]
+mod footer;
+
 fn print_error(error: impl ToString) -> FileError {
     FileError::new(FileErrorCode::Unknown, error.to_string(), true)
 }
@@ -50,7 +53,7 @@ mod macos {
         // actual view bounds before it calculates pages for preview or PDF.
         view.setFrame(webview.bounds());
         operation.setCanSpawnSeparateThread(true);
-        // The standard sheet owns print/save/cancel. No delegate or context is needed.
+        // The sheet owns the native settings and all three actions.
         unsafe {
             operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                 &window,
@@ -58,6 +61,9 @@ mod macos {
                 None,
                 std::ptr::null_mut(),
             );
+        }
+        if let Some(sheet) = window.attachedSheet() {
+            super::footer::replace_actions(&sheet);
         }
         Ok(())
     }

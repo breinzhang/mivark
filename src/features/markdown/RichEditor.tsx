@@ -5,7 +5,7 @@ import { createRichMarkdownAdapter, type RichMarkdownAdapterLike } from './richA
 import { registerFlush, registerImageInserter } from '../../documents/editorRegistry';
 import { stashRichEditor, takeStashedRichEditor } from './richStash';
 import { useAppStore } from '../../documents/store';
-import { useDocumentScroll } from '../../documents/useDocumentScroll';
+import { useDocumentScroll, type ScrollTopHandoff } from '../../documents/useDocumentScroll';
 import { invoke } from '../../shared/ipc';
 import { buildAssetUrl } from '../../shared/assetUrl';
 import type { AssetInfo } from '../../shared/types';
@@ -33,6 +33,7 @@ export default function RichEditor(props: {
   text: string;
   headings?: readonly MarkdownHeading[];
   headingTarget(target: MarkdownHeadingTarget | null): void;
+  scrollHandoff: ScrollTopHandoff;
 }): React.ReactElement {
   const t = useTranslation();
   const { docId, text, headings, headingTarget } = props;
@@ -41,7 +42,7 @@ export default function RichEditor(props: {
   const adapterRef = useRef<RichMarkdownAdapterLike | null>(null);
   const [mountError, setMountError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  useDocumentScroll(docId, 'wysiwyg', hostRef, ready);
+  useDocumentScroll(docId, 'wysiwyg', hostRef, ready, undefined, props.scrollHandoff);
   const applyEdit = useAppStore((s) => s.applyEdit);
   const showSelectionToolbar = useAppStore((s) => s.prefs.showSelectionToolbar);
   const showBlockEditButtons = useAppStore((s) => s.prefs.showBlockEditButtons);

@@ -6,8 +6,6 @@ import { t } from './i18n/locale';
 import type {
   AssetInfo,
   DirListing,
-  DraftContent,
-  DraftEntry,
   Eol,
   FileIdentity,
   OpenBatch,
@@ -40,16 +38,6 @@ interface QuickOpenIpcBackend {
   cancel_quick_open(args: { id: string }): Promise<void>;
 }
 
-interface DraftIpcBackend {
-  forget_unsaved_tab(args: { id: string }): Promise<void>;
-  draft_claim_session(args: { id: string; version: string | null }): Promise<void>;
-  draft_list(): Promise<DraftEntry[]>;
-  draft_checkpoint(args: { id: string; content: DraftContent }): Promise<number>;
-  draft_recover(args: { id: string; version: string }): Promise<DraftContent>;
-  draft_discard(args: { id: string; version: string | null }): Promise<void>;
-  draft_clear(args: { id: string }): Promise<void>;
-}
-
 interface WindowMenuIpcBackend {
   window_menu_action(args: { action: 'new-window' | 'quit' }): Promise<void>;
   print_markdown(): Promise<void>;
@@ -65,7 +53,7 @@ interface MarkdownImageIpcBackend {
 }
 
 export interface IpcBackend extends Partial<
-  DraftIpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend
+  QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend
 > {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
@@ -125,17 +113,14 @@ export interface IpcBackend extends Partial<
   /** Let the native close through after saving any unsaved session (Hot Exit). */
   confirm_close(): Promise<void>;
   save_unsaved_session(args: { snapshot: UnsavedSessionSnapshot }): Promise<void>;
+  forget_unsaved_tab(args: { id: string }): Promise<void>;
   load_unsaved_session(): Promise<UnsavedSessionSnapshot | null>;
   pick_folder(): Promise<string | null>;
   list_directory(args: { path: string }): Promise<DirListing>;
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
 }
 
-type Commands = IpcBackend &
-  DraftIpcBackend &
-  QuickOpenIpcBackend &
-  WindowMenuIpcBackend &
-  MarkdownImageIpcBackend;
+type Commands = IpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend;
 export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;
@@ -145,16 +130,8 @@ export function setIpcBackend(backend: IpcBackend | null): void {
   injected = backend;
 }
 
-export function hasInjectedBackend(): boolean {
-  return injected !== null;
-}
-
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-export function draftsSupported(): boolean {
-  return injected ? typeof injected.draft_list === 'function' : isTauriRuntime();
 }
 
 // Dev/E2E seam: Playwright installs window.__MIVARK_MOCK_IPC__ via an init

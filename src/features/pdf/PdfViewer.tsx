@@ -15,7 +15,6 @@ import { useAppStore } from '../../documents/store';
 import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { pageRatio, PdfCanvas } from './PdfCanvas';
 import { PdfNavigation, type OutlineNode } from './PdfNavigation';
-import { PdfPageNumber } from './PdfPageNumber';
 import { PdfTextLayer } from './PdfTextLayer';
 import { usePdfSearch } from './pdfSearch';
 
@@ -141,8 +140,6 @@ function PdfPages({
     [jump, pages],
   );
   const search = usePdfSearch(pdf, searchHost, scroll, reveal);
-  const currentPage =
-    (pages.getVirtualItemForOffset((pages.scrollOffset ?? 0) + PAGE_GAP)?.index ?? 0) + 1;
   return (
     <section
       className="pdf-viewer"
@@ -150,7 +147,6 @@ function PdfPages({
       data-testid="pdf-viewer"
       ref={viewer}
     >
-      <PdfPageNumber current={currentPage} total={pdf.numPages} jump={jump} />
       <div ref={searchHost} />
       <div className="pdf-content">
         {navigationOpen ? (
@@ -158,6 +154,7 @@ function PdfPages({
             pdf={pdf}
             outline={outline}
             jump={jump}
+            searchMatch={search.current}
             reportError={() => pushToast(t('pdfOutlineFailed'))}
           />
         ) : null}

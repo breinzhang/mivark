@@ -72,6 +72,45 @@ test('markdown opens, three modes switch, reader renders', async ({ page }) => {
   await expect(page.locator('.cm-content')).toContainText('# Hello Mivark');
 });
 
+test('WYSIWYG opens at the current Markdown preview position', async ({ page }) => {
+  const path = '/docs/readme.md';
+  const text = Array.from(
+    { length: 80 },
+    (_, index) => `## Section ${index}\n\n${'Paragraph content. '.repeat((index % 9) + 1).trim()}`,
+  ).join('\n\n');
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await externalWrite(page, path, text);
+  await page.evaluate((file) => {
+    return (
+      window as unknown as { __mivark: { openPaths(p: string[]): Promise<void> } }
+    ).__mivark.openPaths([file]);
+  }, path);
+
+  for (const index of [25, 53]) {
+    await page.getByTestId('mode-read').click();
+    await page
+      .locator('.reader h2')
+      .nth(index)
+      .evaluate((heading) => {
+        heading.scrollIntoView({ block: 'start' });
+      });
+    await page.getByTestId('mode-wysiwyg').click();
+    const heading = page.locator('.ProseMirror h2').nth(index);
+    await expect(heading).toBeInViewport({ ratio: 0.5 });
+    await expect
+      .poll(() =>
+        heading.evaluate((element) => {
+          const scroller = element.closest('.rich-editor-wrap > div:not([class])')!;
+          return Math.abs(
+            element.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+          );
+        }),
+      )
+      .toBeLessThan(40);
+  }
+});
+
 test('large Markdown Reader preserves rendering and asset rules after Worker parsing', async ({
   page,
 }) => {
@@ -334,54 +373,6 @@ test('dirty close confines focus, cancels to the editor and confirms by keyboard
   await expect(page.getByTestId('tab')).toHaveCount(0);
   await expect(page.getByRole('tab', { name: '起始页' })).toBeFocused();
   expect((await readMockFile(page, '/docs/readme.md'))?.text).toContain('Unsaved. Continued.');
-});
-
-test('draft recovery keeps keyboard focus and opens the chosen draft', async ({ page }) => {
-  await page.goto('/');
-  await page.waitForFunction(() => '__mivark' in window);
-  await page.evaluate(async () => {
-    const { __MIVARK_MOCK_IPC__: ipc } = window as unknown as {
-      __MIVARK_MOCK_IPC__: import('../../src/shared/ipc').IpcBackend;
-    };
-    const document = {
-      file: null,
-      kind: 'markdown',
-      eol: 'lf',
-      hasBom: false,
-      mixedEol: false,
-    } as const;
-    ipc.draft_list = async () => [{ id: 'recovery-entry', version: '1', savedAtMs: 1, document }];
-    ipc.draft_recover = async () => ({ document, text: '# Recovered draft\n' });
-    // A preference update rerenders the status bar after the mock gains draft support.
-    const { __mivark } = window as unknown as {
-      __mivark: { setPref(prefs: { keepDrafts: boolean }): void };
-    };
-    __mivark.setPref({ keepDrafts: true });
-  });
-  const invoker = page.getByRole('button', { name: '本地草稿', exact: true });
-  await invoker.focus();
-  await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog', { name: '恢复本地草稿' });
-  const close = dialog.getByRole('button', { name: '关闭', exact: true });
-  const recover = dialog.getByRole('button', { name: '恢复草稿 未命名文档' });
-  await expect(close).toBeFocused();
-  await expect(recover).toBeVisible();
-  await page.keyboard.press('Tab');
-  await expect(recover).toBeFocused();
-  await page.keyboard.press('Shift+Tab');
-  await expect(close).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(invoker).toBeFocused();
-
-  await page.keyboard.press('Enter');
-  await expect(recover).toBeVisible();
-  await page.keyboard.press('Tab');
-  await expect(recover).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(dialog).toBeHidden();
-  await expect(page.locator('.cm-content')).toContainText('Recovered draft');
-  await expect(invoker).toBeFocused();
 });
 
 test('raw HTML stays inert in WYSIWYG; script never executes (ADR-0002)', async ({ page }) => {

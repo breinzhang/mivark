@@ -239,17 +239,19 @@ export function Toolbar(): React.ReactElement | null {
         <span className="toolbar-divider" aria-hidden="true" />
         <SearchButton />
         {doc.mode !== 'read' ? <MarkdownImageButton key={doc.id} doc={doc} /> : null}
-        <button
-          type="button"
-          className={doc.markdownOutlineOpen ? 'icon-button active' : 'icon-button'}
-          aria-label={t('markdownOutline')}
-          aria-expanded={!!doc.markdownOutlineOpen}
-          aria-controls={doc.markdownOutlineOpen ? 'markdown-outline' : undefined}
-          title={t('markdownOutline')}
-          onClick={() => toggleMarkdownOutline(doc.id)}
-        >
-          <ToolbarIcon path="M4 5h3m3 0h10M7 12h3m3 0h7M10 19h3m3 0h4" />
-        </button>
+        {doc.mode !== 'wysiwyg' ? (
+          <button
+            type="button"
+            className={doc.markdownOutlineOpen ? 'icon-button active' : 'icon-button'}
+            aria-label={t('markdownOutline')}
+            aria-expanded={!!doc.markdownOutlineOpen}
+            aria-controls={doc.markdownOutlineOpen ? 'markdown-outline' : undefined}
+            title={t('markdownOutline')}
+            onClick={() => toggleMarkdownOutline(doc.id)}
+          >
+            <ToolbarIcon path="M4 5h3m3 0h10M7 12h3m3 0h7M10 19h3m3 0h4" />
+          </button>
+        ) : null}
         <button
           type="button"
           className="icon-button"

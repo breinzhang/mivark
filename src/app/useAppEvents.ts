@@ -1,9 +1,8 @@
 import { useLocale } from '../shared/i18n/react';
 import { syncLocale, t } from '../shared/i18n/locale';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { draftsSupported, hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
-import { isDirty, isTextDocument } from '../documents/model';
+import { invoke, isTauriRuntime } from '../shared/ipc';
 import { hasBlockingDialog, PROJECTS_KEY, useAppStore } from '../documents/store';
 import { isFileError, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
@@ -19,25 +18,7 @@ export function useAppEvents(): void {
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
   const projects = useAppStore((s) => s.projects);
-  const docs = useAppStore((s) => s.docs);
-  const activeId = useAppStore((s) => s.activeId);
-  const workspaceDir = useAppStore((s) => s.workspaceDir);
-  const hasSyncedDirty = useRef(false);
   const locale = useLocale();
-  useEffect(() => {
-    // The native draft store handles periodic checkpoints. Hot Exit still
-    // writes the session and tab layout on an explicit window close.
-    if (draftsSupported() || (!isTauriRuntime() && !hasInjectedBackend())) return;
-    const hasDirty = docs.some(
-      (d) => isTextDocument(d) && !d.paged && isDirty(d) && !d.file?.path.startsWith('virtual:'),
-    );
-    if (!hasDirty && !hasSyncedDirty.current) return;
-    const timer = window.setTimeout(() => {
-      hasSyncedDirty.current = hasDirty;
-      void useAppStore.getState().syncUnsavedSession();
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [docs, activeId, workspaceDir]);
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void invoke('sync_app_menu', {
@@ -109,8 +90,6 @@ export function useAppEvents(): void {
       }
       if (disposed) return;
       if (batches.length) await store.openNativeBatches(batches);
-      if (initial && label === 'main' && !disposed)
-        await store.loadRecovery('when-available', () => !disposed);
     };
     const reportOpenFailure = (error: unknown) => {
       if (disposed) return;

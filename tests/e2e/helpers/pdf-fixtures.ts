@@ -22,9 +22,15 @@ function stream(content: string): string {
   return '<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream';
 }
 
-export function textPdf({ pageCount = 2, scan = false, rotate = false } = {}): string {
+export function textPdf({
+  pageCount = 2,
+  scan = false,
+  rotate = false,
+  outline = false,
+} = {}): string {
+  const outlineRoot = 7 + 2 * pageCount;
   const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Catalog /Pages 2 0 R' + (outline ? ` /Outlines ${outlineRoot} 0 R` : '') + ' >>',
     '<< /Type /Pages /Kids [' +
       Array.from({ length: pageCount }, (_, index) => 7 + 2 * index + ' 0 R').join(' ') +
       '] /Count ' +
@@ -53,6 +59,18 @@ export function textPdf({ pageCount = 2, scan = false, rotate = false } = {}): s
         ' 0 R >>',
       stream(content),
     );
+  }
+  if (outline) {
+    objects.push(
+      `<< /Type /Outlines /First ${outlineRoot + 1} 0 R /Last ${outlineRoot + pageCount} 0 R /Count ${pageCount} >>`,
+    );
+    for (let index = 0; index < pageCount; index++) {
+      const prev = index > 0 ? ` /Prev ${outlineRoot + index} 0 R` : '';
+      const next = index < pageCount - 1 ? ` /Next ${outlineRoot + index + 2} 0 R` : '';
+      objects.push(
+        `<< /Title (Section ${index + 1}) /Parent ${outlineRoot} 0 R /Dest [${7 + 2 * index} 0 R /Fit]${prev}${next} >>`,
+      );
+    }
   }
   return asciiPdf(objects);
 }

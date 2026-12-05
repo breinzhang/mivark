@@ -149,6 +149,16 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         }
         return Promise.resolve();
       },
+      forget_unsaved_tab: ({ id }: { id: string }) => {
+        const key = 'mivark.unsavedSession';
+        const snapshot = JSON.parse(localStorage.getItem(key) ?? 'null');
+        if (snapshot) {
+          snapshot.tabs = snapshot.tabs.filter((tab: { tabId: string }) => tab.tabId !== id);
+          if (snapshot.tabs.length) localStorage.setItem(key, JSON.stringify(snapshot));
+          else localStorage.removeItem(key);
+        }
+        return Promise.resolve();
+      },
       load_unsaved_session: () => {
         try {
           return Promise.resolve(

@@ -146,9 +146,7 @@ test.describe('workspace explorer', () => {
     });
   });
 
-  test('manual and window-focus refreshes preserve expanded folders and a dirty editor', async ({
-    page,
-  }) => {
+  test('window-focus refreshes preserve expanded folders and a dirty editor', async ({ page }) => {
     await page.goto('/');
     await page.evaluate(() => {
       const state = window as unknown as {
@@ -207,7 +205,8 @@ test.describe('workspace explorer', () => {
       };
       files['/proj/new.md'] = { kind: 'markdown', text: '# New' };
     });
-    await page.getByRole('button', { name: '刷新文件树' }).press('Enter');
+    await expect(page.getByRole('button', { name: '刷新文件树' })).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new FocusEvent('focus')));
     await expect(row('new.md')).toBeVisible();
     await expect(row('notes')).toHaveAttribute('aria-selected', 'true');
 
@@ -281,13 +280,11 @@ test.describe('workspace explorer', () => {
         window.dispatchEvent(new StorageEvent('storage', { key: 'mivark.locale' }));
       }, locale);
     await setLocale('en');
-    await expect(page.getByRole('button', { name: 'Refresh File Tree' })).toHaveText('Refresh');
     await expect(group.getByRole('alert')).toContainText('Could not read the folder');
     await expect(group.getByRole('alert')).toContainText('You do not have permission');
     await expect(group.getByRole('button', { name: 'Retry' })).toBeVisible();
 
     await setLocale('ja');
-    await expect(page.getByRole('button', { name: 'ファイルツリーを更新' })).toHaveText('更新');
     await expect(group.getByRole('alert')).toContainText('アクセスする権限がありません');
     await page.evaluate(() => {
       (window as unknown as { __notesDenied: boolean }).__notesDenied = false;
@@ -327,7 +324,7 @@ test.describe('workspace explorer', () => {
         return delayed;
       };
     });
-    await page.getByRole('button', { name: '刷新文件树' }).click();
+    await page.evaluate(() => window.dispatchEvent(new FocusEvent('focus')));
     await page.waitForFunction(() => '__finishOldRefresh' in window);
     await page.evaluate(() =>
       (

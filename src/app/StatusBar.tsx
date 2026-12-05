@@ -4,8 +4,6 @@ import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
 import { isMac } from '../shared/fileActions';
 import { ThemePicker } from './ThemePicker';
-import { useDraftTime } from './DraftRecovery';
-import { draftsSupported } from '../shared/ipc';
 
 const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', pdf: 'PDF' };
 function Clock(): React.ReactElement {
@@ -24,28 +22,7 @@ function Clock(): React.ReactElement {
 
 export function StatusBar(): React.ReactElement {
   const t = useTranslation();
-  const draftTime = useDraftTime();
   const doc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId));
-  const draftStatus = useAppStore((s) => doc && s.draftStatus[doc.id]);
-  const draftCurrent = useAppStore((s) => !!doc && s.draftIsCurrent(doc));
-  const retryDraft = useAppStore((s) => s.retryDraft);
-  const loadRecovery = useAppStore((s) => s.loadRecovery);
-  const nativeDrafts = draftsSupported();
-  const keepDrafts = useAppStore((s) => s.prefs.keepDrafts);
-  const checkpoint =
-    typeof draftStatus?.savedAtMs === 'number'
-      ? t('draftSavedAt', { time: draftTime.format(draftStatus.savedAtMs) })
-      : '';
-  const draftDetails =
-    keepDrafts &&
-    doc &&
-    isDirty(doc) &&
-    isTextDocument(doc) &&
-    !doc.file?.path.startsWith('virtual:')
-      ? draftCurrent
-        ? checkpoint
-        : [checkpoint, t('draftPending')].filter(Boolean).join(' · ')
-      : checkpoint;
   const hasWorkspace = useAppStore((s) => s.workspaceDir !== null);
   const explorerVisible = useAppStore((s) => s.explorerVisible);
   const runMenuAction = useAppStore((s) => s.runMenuAction);
@@ -97,34 +74,6 @@ export function StatusBar(): React.ReactElement {
         <span className="status-document" title={details}>
           {details}
         </span>
-        {nativeDrafts && (
-          <>
-            {doc && draftStatus?.error && (keepDrafts || !isDirty(doc)) ? (
-              <button
-                type="button"
-                className="status-drafts error-text"
-                title={[draftStatus.error, checkpoint].filter(Boolean).join(' · ')}
-                onClick={() => retryDraft(doc.id)}
-              >
-                {t('draftRetry')}
-              </button>
-            ) : draftDetails ? (
-              <span className="status-document" title={draftDetails}>
-                {draftDetails}
-              </span>
-            ) : null}
-            <button
-              type="button"
-              className="status-drafts"
-              onClick={(event) => {
-                event.currentTarget.focus();
-                void loadRecovery('always');
-              }}
-            >
-              {t('draftLocal')}
-            </button>
-          </>
-        )}
         <Clock />
         <ThemePicker
           variant="status"

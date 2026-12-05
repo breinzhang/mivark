@@ -2,6 +2,7 @@ import { useTranslation } from '../../shared/i18n/react';
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,7 +15,7 @@ import type { PluggableList } from 'unified';
 import { invoke } from '../../shared/ipc';
 import { buildAssetUrl } from '../../shared/assetUrl';
 import { useAppStore } from '../../documents/store';
-import { useDocumentScroll } from '../../documents/useDocumentScroll';
+import { useDocumentScroll, type ScrollTopHandoff } from '../../documents/useDocumentScroll';
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
@@ -348,18 +349,66 @@ export const MarkdownContent = memo(function MarkdownContent({
   );
 });
 
+function captureScrollTop(scroller: HTMLElement, content: HTMLElement) {
+  const range = scroller.scrollHeight - scroller.clientHeight;
+  const progress = range > 0 ? Math.max(0, Math.min(1, scroller.scrollTop / range)) : 0;
+  const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const blocks = Array.from(content.children);
+  const index = blocks.findIndex((block) => block.getBoundingClientRect().bottom > viewportTop);
+  const block = blocks[index];
+  const bounds = block?.getBoundingClientRect();
+  const tag = block?.localName;
+  const text = block?.textContent?.trim();
+  const offset = bounds ? (viewportTop - bounds.top) / Math.max(1, bounds.height) : 0;
+
+  return (target: HTMLElement) => {
+    const targetRange = target.scrollHeight - target.clientHeight;
+    // Match the visible block across layouts with different fonts and spacing.
+    // Custom blocks can render different markup, so fall back to scroll progress.
+    const match = target.querySelector('.ProseMirror')?.children[index];
+    if (
+      !match ||
+      progress === 0 ||
+      progress === 1 ||
+      match.localName !== tag ||
+      match.textContent?.trim() !== text
+    ) {
+      return progress * targetRange;
+    }
+    const bounds = match.getBoundingClientRect();
+    const viewportTop = target.getBoundingClientRect().top + target.clientTop;
+    const top = target.scrollTop + bounds.top - viewportTop + offset * bounds.height;
+    return Math.max(0, Math.min(targetRange, top));
+  };
+}
+
 function Reader(props: {
   documentId: string;
   tree: Root | null | undefined;
   split?: boolean;
   headingTarget(target: MarkdownHeadingTarget | null): void;
+  scrollHandoff: ScrollTopHandoff;
 }): React.ReactElement {
   const t = useTranslation();
-  const { documentId, tree, split, headingTarget } = props;
+  const { documentId, tree, split, headingTarget, scrollHandoff } = props;
   const paneRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   useDocumentScroll(documentId, split ? 'split' : 'read', scrollerRef, !!tree, readerRef);
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const reader = readerRef.current;
+    if (split || !scroller || !reader) return;
+    return () => {
+      const { activeId, docs } = useAppStore.getState();
+      if (
+        activeId === documentId &&
+        docs.find((doc) => doc.id === documentId)?.mode === 'wysiwyg'
+      ) {
+        scrollHandoff.current = captureScrollTop(scroller, reader);
+      }
+    };
+  }, [documentId, scrollHandoff, split]);
   useEffect(() => {
     const pane = paneRef.current;
     const scroller = scrollerRef.current;

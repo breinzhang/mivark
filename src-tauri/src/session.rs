@@ -15,10 +15,8 @@ const SESSION_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsavedTabSnapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draft_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint_version: Option<String>,
+    #[serde(default, alias = "draftId", skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     pub kind: String,
     pub path: Option<String>,
     pub display_name: Option<String>,
@@ -124,17 +122,17 @@ pub fn save_window_snapshot(
     let moved: HashSet<_> = snapshot
         .tabs
         .iter()
-        .filter_map(|tab| tab.draft_id.as_deref())
+        .filter_map(|tab| tab.tab_id.as_deref())
         .collect();
     for window in stored.windows.values_mut() {
         window
             .tabs
-            .retain(|tab| tab.draft_id.as_deref().is_none_or(|id| !moved.contains(id)));
+            .retain(|tab| tab.tab_id.as_deref().is_none_or(|id| !moved.contains(id)));
     }
     stored.windows.retain(|_, window| !window.tabs.is_empty());
     if let Some(previous) = stored.windows.remove(label) {
         // A recycled window label can still hold tabs that were never
-        // opened this run, such as the Hot Exit fallback for a checkpoint.
+        // opened this run.
         if snapshot.tabs.iter().any(|tab| tab.active) {
             snapshot
                 .tabs
@@ -158,9 +156,7 @@ fn forget_stored_tab(file: &Path, id: &str) -> Result<(), FileError> {
     let mut found = false;
     for window in stored.windows.values_mut() {
         let original_len = window.tabs.len();
-        window
-            .tabs
-            .retain(|tab| tab.draft_id.as_deref() != Some(id));
+        window.tabs.retain(|tab| tab.tab_id.as_deref() != Some(id));
         found |= window.tabs.len() != original_len;
     }
     if found {
@@ -216,7 +212,7 @@ pub fn load_merged_snapshot(file: &Path) -> Result<Option<UnsavedSessionSnapshot
             {
                 continue;
             }
-            if let Some(id) = tab.draft_id.as_ref()
+            if let Some(id) = tab.tab_id.as_ref()
                 && !seen_ids.insert(id.clone())
             {
                 continue;
@@ -248,16 +244,8 @@ pub fn save_unsaved_session(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
-    mut snapshot: UnsavedSessionSnapshot,
+    snapshot: UnsavedSessionSnapshot,
 ) -> Result<(), FileError> {
-    // Read checkpoint versions before taking the session lock. A newer
-    // checkpoint can then supersede this explicitly saved snapshot on startup.
-    for tab in &mut snapshot.tabs {
-        tab.checkpoint_version = tab
-            .draft_id
-            .as_deref()
-            .and_then(|id| crate::drafts::session_checkpoint_version(&app, id));
-    }
     let _guard = state
         .unsaved_session_lock
         .lock()
@@ -286,8 +274,8 @@ pub fn load_unsaved_session(
         .values_mut()
         .flat_map(|window| &mut window.tabs)
     {
-        if tab.draft_id.is_none() {
-            tab.draft_id = Some(format!("{:032x}", rand::random::<u128>()));
+        if tab.tab_id.is_none() {
+            tab.tab_id = Some(format!("{:032x}", rand::random::<u128>()));
             upgraded = true;
         }
     }
@@ -319,8 +307,7 @@ mod tests {
 
     fn tab(path: Option<&str>, text: &str, active: bool) -> UnsavedTabSnapshot {
         UnsavedTabSnapshot {
-            draft_id: None,
-            checkpoint_version: None,
+            tab_id: None,
             kind: "markdown".to_string(),
             path: path.map(str::to_string),
             display_name: path.map(|p| p.rsplit('/').next().unwrap_or(p).to_string()),
@@ -399,7 +386,7 @@ mod tests {
         let file = temp_session_file("clear");
         let mut retained = tab(None, "draft", true);
         let id = format!("{:032x}", 1);
-        retained.draft_id = Some(id.clone());
+        retained.tab_id = Some(id.clone());
         save_window_snapshot(
             &file,
             "main",
@@ -430,6 +417,21 @@ mod tests {
         assert!(!file.exists());
         assert_eq!(load_merged_snapshot(&file).unwrap(), None);
         let _ = fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn reads_explicit_sessions_written_with_legacy_draft_ids() {
+        let mut tab = serde_json::to_value(tab(None, "unsaved at normal close", true)).unwrap();
+        let id = "00000000000000000000000000000001";
+        tab["draftId"] = serde_json::json!(id);
+        tab["checkpointVersion"] = serde_json::json!("legacy");
+
+        let restored: UnsavedTabSnapshot = serde_json::from_value(tab).unwrap();
+        assert_eq!(restored.tab_id.as_deref(), Some(id));
+        assert_eq!(restored.text, "unsaved at normal close");
+        let rewritten = serde_json::to_value(restored).unwrap();
+        assert_eq!(rewritten["tabId"], id);
+        assert!(rewritten.get("checkpointVersion").is_none());
     }
 
     #[test]

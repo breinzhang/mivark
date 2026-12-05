@@ -1,9 +1,11 @@
-import { useId, useMemo, useState } from 'react';
+import { lazy, Suspense, useId, useMemo, useState } from 'react';
 import { isDirty, isTextDocument, normalizeToLf, type DocRecord } from '../documents/model';
 import { useAppStore, type ModalState } from '../documents/store';
 import { describeFileError } from '../shared/errors';
 import { useTranslation } from '../shared/i18n/react';
 import { Dialog } from './Dialog';
+
+const DiskComparison = lazy(() => import('./DiskComparison'));
 
 export function DiskChangeBanner({ doc }: { doc: DocRecord | null }): React.ReactElement | null {
   const t = useTranslation();
@@ -68,6 +70,7 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
     () => (diskText === null ? null : firstChangedLine(localText, diskText)),
     [localText, diskText],
   );
+  const canOverwrite = diskText !== null && disk?.kind === doc?.kind;
   const message =
     change?.kind === 'missing'
       ? t('diskConflictMissing')
@@ -110,27 +113,29 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
         {t('diskConflictTitle', { name: doc?.file?.displayName ?? t('untitled') })}
       </h1>
       <p id={description}>{message}</p>
-      <div className="disk-conflict-versions">
-        <label>
-          {t('diskConflictLocalVersion')}
-          <textarea readOnly value={localText} spellCheck={false} wrap="off" />
-        </label>
-        <label>
-          {t('diskConflictDiskVersion')}
-          {diskText !== null ? (
-            <textarea readOnly value={diskText} spellCheck={false} wrap="off" />
-          ) : (
+      {diskText !== null ? (
+        <Suspense fallback={<p role="status">{t('loading')}</p>}>
+          <DiskComparison localText={localText} diskText={diskText} />
+        </Suspense>
+      ) : (
+        <div className="disk-conflict-versions">
+          <label>
+            {t('diskConflictLocalVersion')}
+            <textarea readOnly value={localText} spellCheck={false} wrap="off" />
+          </label>
+          <div className="disk-conflict-version">
+            {t('diskConflictDiskVersion')}
             <span className="disk-conflict-empty">{t('diskConflictNoText')}</span>
-          )}
-        </label>
-      </div>
+          </div>
+        </div>
+      )}
       {modal.message ? (
         <p className="disk-conflict-message" role="status">
           {t(modal.message)}
         </p>
       ) : null}
       <div className="modal-actions">
-        {change ? (
+        {change && !canOverwrite ? (
           <button
             type="button"
             className="btn-primary"
@@ -140,7 +145,7 @@ export function DiskConflict({ modal, doc }: { modal: ModalState; doc?: DocRecor
             {t('diskConflictSaveCopy')}
           </button>
         ) : null}
-        {diskText !== null && disk?.kind === doc?.kind ? (
+        {canOverwrite ? (
           <button
             type="button"
             className="btn-danger"

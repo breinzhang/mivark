@@ -28,7 +28,7 @@ async function openOutline(page: Page) {
 const padding = (label: string) =>
   Array.from({ length: 60 }, (_, i) => `${label} ${i + 1}.`).join('\n\n');
 
-test('outline locates duplicate, formatted and Setext headings in every mode without edits', async ({
+test('outline locates duplicate, formatted and Setext headings in supported modes without edits', async ({
   page,
 }) => {
   const path = '/docs/outline.md';
@@ -94,20 +94,12 @@ test('outline locates duplicate, formatted and Setext headings in every mode wit
   await page.getByTestId('mode-wysiwyg').click();
   const rich = page.getByTestId('rich-editor');
   await expect(rich.locator('.ProseMirror')).toBeVisible();
-  await duplicateButton.click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const anchor = window.getSelection()?.anchorNode;
-        const element = anchor instanceof Element ? anchor : anchor?.parentElement;
-        return element?.closest('.ProseMirror h2')?.getAttribute('data-markdown-heading-id');
-      }),
-    )
-    .toBe('重复-2');
-  await expect(rich.getByRole('heading', { name: '重复', exact: true }).last()).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Markdown 大纲' })).toHaveCount(0);
+  await expect(outline(page)).toHaveCount(0);
 
   await page.getByTestId('mode-read').click();
   await expect(reader.getByRole('heading', { name: '文档' })).toBeVisible();
+  await expect(outline(page)).toBeVisible();
   expect(
     await page.evaluate((file) => {
       const harness = window as unknown as Harness;
