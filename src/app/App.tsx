@@ -10,6 +10,7 @@ import { DocumentView } from './DocumentView';
 import Explorer from './Explorer';
 import { TabBar } from './TabBar';
 import { StatusBar } from './StatusBar';
+import { TitleBar } from './TitleBar';
 import { Toolbar } from './Toolbar';
 import { GuardBanner, Modals, Toasts } from './Overlays';
 import { DiskChangeBanner } from './DiskConflict';
@@ -130,6 +131,7 @@ export default function App(): React.ReactElement {
   return (
     <>
       <div className="app-shell" ref={shell} inert={!!markdownPrint}>
+        <TitleBar />
         <div className="app-main-row">
           {workspaceDir ? <Explorer key={workspaceDir} root={workspaceDir} /> : null}
           <div className="app-column">

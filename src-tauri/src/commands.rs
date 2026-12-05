@@ -985,21 +985,39 @@ pub async fn window_menu_action(app: AppHandle, action: WindowMenuAction) -> Res
     }
 }
 
+pub fn build_app_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    position: Option<(f64, f64)>,
+) -> tauri::Result<tauri::WebviewWindow<R>> {
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()));
+    if let Some((x, y)) = position {
+        builder = builder.position(x, y);
+    }
+    builder = builder
+        .title("Mivark")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(640.0, 420.0);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false).shadow(true);
+    }
+    builder.build()
+}
+
 /// Create an additional main-style window (menu: 新窗口). The new webview
 /// runs the same frontend with its own independent document store.
 fn create_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<String> {
     let state = app.state::<AppState>();
     let label = state.next_window_label();
-    let mut builder =
-        tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()));
-    if let Some((x, y)) = next_window_position(app) {
-        builder = builder.position(x, y);
-    }
-    builder
-        .title("Mivark")
-        .inner_size(1180.0, 780.0)
-        .min_inner_size(640.0, 420.0)
-        .build()?;
+    build_app_window(app, &label, next_window_position(app))?;
     Ok(label)
 }
 
@@ -1561,16 +1579,7 @@ pub async fn open_folder_window(
         .lock()
         .expect("pending folders poisoned")
         .insert(label.clone(), path.to_string_lossy().into_owned());
-    let mut builder =
-        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()));
-    if let Some((x, y)) = next_window_position(&app) {
-        builder = builder.position(x, y);
-    }
-    let result = builder
-        .title("Mivark")
-        .inner_size(1180.0, 780.0)
-        .min_inner_size(640.0, 420.0)
-        .build();
+    let result = build_app_window(&app, &label, next_window_position(&app));
     if let Err(error) = result {
         state
             .pending_folders

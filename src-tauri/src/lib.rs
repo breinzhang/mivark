@@ -225,6 +225,7 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            commands::build_app_window(&handle, "main", None)?;
             if let Err(e) = menu::setup_app_menu(&handle) {
                 eprintln!("menu build failed: {e}");
             }

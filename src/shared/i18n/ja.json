@@ -507,5 +507,10 @@
   "updateReadyAnnounce": "バージョン {version} の準備が完了しました。ステータスバーの更新ボタンから更新できます。",
   "updateReadyAnnounceGeneric": "アップデートの準備が完了しました。ステータスバーの更新ボタンから更新できます。",
   "updateInstalling": "更新中…",
-  "updateInstallFailed": "アップデートに失敗しました：{error}"
+  "updateInstallFailed": "アップデートに失敗しました：{error}",
+  "appMenu": "アプリケーションメニュー",
+  "windowControls": "ウィンドウ操作",
+  "maximize": "最大化",
+  "restoreWindow": "元のサイズに戻す",
+  "closeWindow": "ウィンドウを閉じる"
 }
