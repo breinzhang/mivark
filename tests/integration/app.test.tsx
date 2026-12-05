@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event';
 import App from '../../src/app/App';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
 import { useAppStore } from '../../src/documents/store';
-import type { JsonWorkerRequest, JsonWorkerResponse } from '../../src/shared/types';
+import {
+  INITIAL_UPDATE_STATE,
+  type JsonWorkerRequest,
+  type JsonWorkerResponse,
+} from '../../src/shared/types';
 
 // jsdom has no Worker: bridge the real worker module handlers synchronously so
 // VisualViewer↔workerLogic integration is exercised for real.
@@ -171,6 +175,9 @@ function backendWith(
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
     workspace_file_action: () => Promise.resolve(null),
+    get_update_state: () => Promise.resolve(INITIAL_UPDATE_STATE),
+    check_for_update: () => Promise.resolve(INITIAL_UPDATE_STATE),
+    install_update: () => Promise.resolve(),
   };
 }
 

@@ -495,5 +495,15 @@
   "sessionSavedCleanupFailed": "The source file was saved. Its previous session entry could not be cleared.",
   "sessionCleanupFailed": "Could not clear the previous session entry. Try again.",
   "sessionDiscardNewInput": "New edits arrived while updating the session. Review your current changes.",
-  "sessionPathRedirected": "The original path now points to a different file."
+  "sessionPathRedirected": "The original path now points to a different file.",
+  "updateDownloadingVersion": "Downloading v{version}",
+  "updateDownloading": "Downloading update",
+  "updateProgressLabel": "Update download progress",
+  "updateReadyButton": "Update to v{version}",
+  "updateReadyButtonGeneric": "Update now",
+  "updateReadyTooltip": "Click to install the downloaded update and restart",
+  "updateReadyAnnounce": "Version {version} is ready. Use the status bar update button to install.",
+  "updateReadyAnnounceGeneric": "Update is ready. Use the status bar update button to install.",
+  "updateInstalling": "Updating…",
+  "updateInstallFailed": "Update failed: {error}"
 }

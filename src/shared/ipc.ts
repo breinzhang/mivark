@@ -16,6 +16,7 @@ import type {
   SaveAsResult,
   TextFileKind,
   UnsavedSessionSnapshot,
+  UpdateState,
 } from './types';
 
 import type { Locale } from './i18n/messages';
@@ -118,6 +119,9 @@ export interface IpcBackend extends Partial<
   pick_folder(): Promise<string | null>;
   list_directory(args: { path: string }): Promise<DirListing>;
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
+  get_update_state(): Promise<UpdateState>;
+  check_for_update(args?: { manual?: boolean }): Promise<UpdateState>;
+  install_update(): Promise<void>;
 }
 
 type Commands = IpcBackend & QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend;
@@ -128,6 +132,10 @@ let injected: IpcBackend | null = null;
 /** Install a mock backend (tests / browser dev mode). Pass null to reset. */
 export function setIpcBackend(backend: IpcBackend | null): void {
   injected = backend;
+}
+
+export function hasInjectedBackend(): boolean {
+  return injected !== null;
 }
 
 export function isTauriRuntime(): boolean {

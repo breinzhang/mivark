@@ -495,5 +495,15 @@
   "sessionSavedCleanupFailed": "元のファイルは保存されましたが、前回のセッションの記録を削除できませんでした。",
   "sessionCleanupFailed": "前回のセッションの記録を削除できませんでした。再試行してください。",
   "sessionDiscardNewInput": "セッションの更新中に新しい編集がありました。現在の変更を確認してください。",
-  "sessionPathRedirected": "元のパスが別のファイルを指しています。"
+  "sessionPathRedirected": "元のパスが別のファイルを指しています。",
+  "updateDownloadingVersion": "v{version} をダウンロード中",
+  "updateDownloading": "アップデートをダウンロード中",
+  "updateProgressLabel": "アップデートのダウンロード進行状況",
+  "updateReadyButton": "v{version} に更新",
+  "updateReadyButtonGeneric": "今すぐ更新",
+  "updateReadyTooltip": "クリックしてダウンロード済みのアップデートをインストールし再起動します",
+  "updateReadyAnnounce": "バージョン {version} の準備が完了しました。ステータスバーの更新ボタンから更新できます。",
+  "updateReadyAnnounceGeneric": "アップデートの準備が完了しました。ステータスバーの更新ボタンから更新できます。",
+  "updateInstalling": "更新中…",
+  "updateInstallFailed": "アップデートに失敗しました：{error}"
 }

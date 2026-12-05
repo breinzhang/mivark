@@ -5,6 +5,7 @@ import { useAppEvents } from '../../src/app/useAppEvents';
 import { setIpcBackend } from '../../src/shared/ipc';
 import { PROJECTS_KEY, useAppStore } from '../../src/documents/store';
 import { saveLastOpen } from '../../src/documents/session';
+import { INITIAL_UPDATE_STATE, type UpdateState } from '../../src/shared/types';
 
 afterEach(async () => {
   cleanup();
@@ -44,7 +45,7 @@ it('R06 waits for the open listener before draining the window queue', async () 
   expect(drainedEarly).toBe(false);
 });
 
-it('registers native listeners only for this webview window', async () => {
+it('scopes native listeners to this window except for app-wide update events', async () => {
   const registrations: { event: string; target: unknown }[] = [];
   const invoke = vi.fn((command: string, args?: { event: string; target: unknown }) => {
     if (command === 'plugin:event|listen' && args) {
@@ -62,9 +63,13 @@ it('registers native listeners only for this webview window', async () => {
   });
   Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
   renderHook(() => useAppEvents());
-  await waitFor(() => expect(registrations).toHaveLength(4));
+  await waitFor(() => expect(registrations).toHaveLength(5));
   for (const registration of registrations) {
-    expect(registration.target).toEqual({ kind: 'WebviewWindow', label: 'main-1' });
+    expect(registration.target).toEqual(
+      registration.event === 'mivark://update-state'
+        ? { kind: 'Any' }
+        : { kind: 'WebviewWindow', label: 'main-1' },
+    );
   }
 });
 
@@ -380,7 +385,7 @@ it('blocks native menu actions while dialogs are open and still handles a system
     callbacks.get('mivark://menu')!({ payload: { action, project } });
   const requestClose = () => callbacks.get('mivark://close-requested')!({ payload: null });
   try {
-    await waitFor(() => expect(callbacks.size).toBe(4));
+    await waitFor(() => expect(callbacks.size).toBe(5));
     for (const dialog of [
       { modal: { kind: 'confirm-close', docId: 'doc' } } as const,
       { modal: { kind: 'quick-open', docId: '' } } as const,
@@ -432,5 +437,62 @@ it('blocks native menu actions while dialogs are open and still handles a system
   } finally {
     view.unmount();
     useAppStore.setState(initial);
+  }
+});
+
+it('checks for updates on main window, syncs state on secondary windows, and applies update events', async () => {
+  const initial = useAppStore.getState();
+  const callbacks: Array<(event: { payload: unknown }) => void> = [];
+  let updateCallback: ((event: { payload: unknown }) => void) | undefined;
+  const invoke = vi.fn((command: string, args?: { event?: string; handler?: number }) => {
+    if (command === 'plugin:event|listen') {
+      if (args?.event === 'mivark://update-state') updateCallback = callbacks[args.handler!];
+      return Promise.resolve(args?.handler);
+    }
+    if (command === 'take_pending_folder') return Promise.resolve(null);
+    if (command === 'check_for_update' || command === 'get_update_state') {
+      return Promise.resolve(INITIAL_UPDATE_STATE);
+    }
+    return Promise.resolve([]);
+  });
+  setIpcBackend(null);
+  Reflect.set(window, '__TAURI_INTERNALS__', {
+    invoke,
+    transformCallback: (callback: (event: { payload: unknown }) => void) =>
+      callbacks.push(callback) - 1,
+    metadata: { currentWindow: { label: 'main' } },
+  });
+  Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
+  useAppStore.setState({ appUpdate: INITIAL_UPDATE_STATE });
+
+  const mainView = renderHook(() => useAppEvents());
+  try {
+    await waitFor(() => expect(updateCallback).toBeDefined());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('check_for_update', undefined));
+
+    const readyState: UpdateState = {
+      status: 'ready',
+      version: '0.1.7',
+      downloadedBytes: 2048,
+      totalBytes: 2048,
+      percent: 100,
+      notes: 'Bug fixes',
+      error: null,
+    };
+    act(() => updateCallback!({ payload: readyState }));
+    expect(useAppStore.getState().appUpdate).toEqual(readyState);
+    mainView.unmount();
+
+    Reflect.set(window, '__TAURI_INTERNALS__', {
+      invoke,
+      transformCallback: (callback: (event: { payload: unknown }) => void) =>
+        callbacks.push(callback) - 1,
+      metadata: { currentWindow: { label: 'main-2' } },
+    });
+    const secondaryView = renderHook(() => useAppEvents());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('get_update_state', undefined));
+    secondaryView.unmount();
+  } finally {
+    useAppStore.setState({ appUpdate: initial.appUpdate });
   }
 });

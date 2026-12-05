@@ -3,7 +3,9 @@ import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
 import { invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
 import {
+  INITIAL_UPDATE_STATE,
   isFileError,
+  isUpdateState,
   type JsonMode,
   type GuardReason,
   type MarkdownMode,
@@ -14,6 +16,7 @@ import {
   type TextFileKind,
   type UnsavedSessionSnapshot,
   type UnsavedTabSnapshot,
+  type UpdateState,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { getTheme, type ThemeId } from '../shared/themes';
@@ -174,6 +177,7 @@ function nextId(): string {
 
 // Serialize disk changes per document so saves and reloads use the latest identity.
 const saveQueues = new Map<string, Promise<unknown>>();
+let updateRevision = 0;
 
 function serializeDiskChange<T>(docId: string, task: () => Promise<T>): Promise<T> {
   const prev = saveQueues.get(docId) ?? Promise.resolve();
@@ -249,6 +253,12 @@ export interface AppStore {
   workspaceDir: string | null;
   explorerVisible: boolean;
   settingsOpen: boolean;
+  appUpdate: UpdateState;
+  setAppUpdate(update: UpdateState): void;
+  syncUpdateState(): Promise<void>;
+  checkForUpdate(manual?: boolean): Promise<void>;
+  installUpdate(): Promise<void>;
+
   // actions
   openPaths(
     paths: string[],
@@ -651,6 +661,28 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     for (const d of get().docs) {
       const flushed = flushEditor(d.id);
       if (flushed !== null) get().applyEdit(d.id, flushed);
+    }
+  };
+
+  const persistUnsavedSession = async () => {
+    while (true) {
+      flushAllEditors();
+      const state = get();
+      const snapshot = buildUnsavedSessionSnapshot(state);
+      try {
+        await invoke('save_unsaved_session', { snapshot });
+      } catch (error) {
+        if (snapshot.tabs.length > 0) throw error;
+      }
+      for (const tab of snapshot.tabs) if (tab.tabId) sessionTabs.add(tab.tabId);
+      flushAllEditors();
+      const current = get();
+      if (
+        state.docs === current.docs &&
+        state.activeId === current.activeId &&
+        state.workspaceDir === current.workspaceDir
+      )
+        return;
     }
   };
 
@@ -1071,6 +1103,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       });
     },
     closeMarkdownPrint: () => set({ markdownPrint: null }),
+    appUpdate: INITIAL_UPDATE_STATE,
+
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
       const canOpen = () =>
@@ -1237,6 +1271,70 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const dir = await invoke('pick_folder');
       if (!dir) return; // cancelled
       await get().switchFolder(dir);
+    },
+
+    setAppUpdate: (appUpdate) => {
+      if (isUpdateState(appUpdate)) {
+        updateRevision++;
+        set({ appUpdate });
+      }
+    },
+
+    syncUpdateState: async () => {
+      const rev = updateRevision;
+      try {
+        const next = await invoke('get_update_state');
+        if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+      } catch {
+        /* ignore when updater state is unavailable */
+      }
+    },
+
+    checkForUpdate: async (manual = false) => {
+      const rev = updateRevision;
+      try {
+        const next = await invoke('check_for_update', manual ? { manual: true } : undefined);
+        if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+      } catch (error) {
+        if (manual) {
+          const message = isFileError(error)
+            ? describeFileError(error)
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          get().pushToast(t('updateInstallFailed', { error: message }));
+        }
+      }
+    },
+
+    installUpdate: async () => {
+      const previous = get().appUpdate;
+      if (previous.status !== 'ready') return;
+      set({
+        appUpdate: {
+          ...previous,
+          status: 'installing',
+          error: null,
+        },
+      });
+      try {
+        await persistUnsavedSession();
+        await invoke('install_update');
+      } catch (error) {
+        const message = isFileError(error)
+          ? describeFileError(error)
+          : error instanceof Error
+            ? error.message
+            : String(error);
+        set({
+          appUpdate: {
+            ...previous,
+            status: 'ready',
+            error: message,
+          },
+        });
+        get().pushToast(t('updateInstallFailed', { error: message }));
+      }
     },
 
     restoreUnsavedSession: async (canRestore) => {
@@ -1741,37 +1839,17 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       // Quick Open has no pending decision to persist, so cancel its scan now.
       if (get().modal?.kind === 'quick-open') set({ modal: null });
       try {
-        while (true) {
-          flushAllEditors();
-          const state = get();
-          const snapshot = buildUnsavedSessionSnapshot(state);
-          try {
-            await invoke('save_unsaved_session', { snapshot });
-          } catch (error) {
-            if (snapshot.tabs.length > 0) {
-              get().pushToast(
-                t('saveFailed', {
-                  error: isFileError(error) ? describeFileError(error) : String(error),
-                }),
-              );
-              return;
-            }
-          }
-          for (const tab of snapshot.tabs) if (tab.tabId) sessionTabs.add(tab.tabId);
-          flushAllEditors();
-          const current = get();
-          if (
-            state.docs !== current.docs ||
-            state.activeId !== current.activeId ||
-            state.workspaceDir !== current.workspaceDir
-          )
-            continue;
-          // Invalidate opens only after Hot Exit has persisted the final tabs.
-          workspaceEpoch++;
-          restoringWorkspace = false;
-          await invoke('confirm_close').catch(() => undefined);
-          return;
-        }
+        await persistUnsavedSession();
+        // Invalidate opens only after Hot Exit has persisted the final tabs.
+        workspaceEpoch++;
+        restoringWorkspace = false;
+        await invoke('confirm_close').catch(() => undefined);
+      } catch (error) {
+        get().pushToast(
+          t('saveFailed', {
+            error: isFileError(error) ? describeFileError(error) : String(error),
+          }),
+        );
       } finally {
         closingWindow = false;
       }

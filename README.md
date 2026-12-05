@@ -168,17 +168,6 @@ Run the development-shell benchmark with `npm run test:e2e:benchmark` or manuall
 - **Frontend**: React 19, TypeScript, Vite, Zustand
 - **Editors & Viewers**: Milkdown Crepe (WYSIWYG), CodeMirror 6 (Source & JSON Raw), `react-markdown` + `remark-gfm` (Reader), Mermaid, `@tanstack/react-virtual` (JSON & PDF), DOMPurify
 
-## Release Automation
-
-When automated publishing is enabled on `main`, pushing a version-bump commit triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build macOS Apple Silicon, macOS Intel, and Windows x64 from the same commit and distribute them to GitHub Releases, npm, and Homebrew Tap.
-
-- Sync versions across npm, Cargo, and Tauri configs with:
-  ```sh
-  npm run release:version -- X.Y.Z
-  ```
-- Maintainers can run the **Release** workflow manually via `workflow_dispatch` with `publish` unchecked to test cross-platform builds and download the `distribution` artifact without publishing.
-- Apple Developer ID signing/notarization and Windows Authenticode signing are both optional: leave their secrets unset for ad-hoc / unsigned builds, or configure them to enable signed releases.
-
 ## Contributing
 
 Issues and Pull Requests are welcome! When reporting a bug, please include:

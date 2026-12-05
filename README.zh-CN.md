@@ -168,17 +168,6 @@ npm run test:e2e:webkit
 - **前端界面**：React 19、TypeScript、Vite、Zustand
 - **编辑与查看组件**：Milkdown Crepe（所见即所得）、CodeMirror 6（源码与 JSON 原文）、`react-markdown` + `remark-gfm`（阅读渲染）、Mermaid、`@tanstack/react-virtual`（JSON 与 PDF）、DOMPurify
 
-## 自动发布
-
-在 `main` 分支启用自动发布后，推送版本升级提交会自动触发 [.github/workflows/release.yml](.github/workflows/release.yml)，基于同一提交构建 macOS Apple Silicon、macOS Intel 和 Windows x64 产物，并同步分发到 GitHub Releases、npm 与 Homebrew Tap。
-
-- 使用以下命令同步更新 npm、Cargo 和 Tauri 配置中的版本号：
-  ```sh
-  npm run release:version -- X.Y.Z
-  ```
-- 维护者可在 GitHub Actions 手动运行 **Release** 工作流并保持 `publish` 未勾选，下载 `distribution` 产物进行演练验证。
-- macOS Apple Developer ID 签名/公证与 Windows Authenticode 签名均为可选项：不配置对应 Secrets 时自动走免费 ad-hoc / 未签名构建；配置完整 Secrets 后自动启用正式签名流程。
-
 ## 参与贡献
 
 欢迎提交 Issue 反馈问题或发起 Pull Request！报告问题时请尽量附上：

@@ -1,15 +1,23 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { WorkspaceAction } from '../../../src/shared/ipc';
+import type { UpdateState } from '../../../src/shared/types';
 
 export interface MockFile {
   kind: 'markdown' | 'json' | 'image' | 'pdf';
   text: string; // Document content, including ASCII PDF fixtures.
 }
 
+export interface MockUpdaterSpec {
+  initialState?: UpdateState;
+  checkResult?: UpdateState;
+  installError?: string;
+}
+
 export interface MockSpec {
   files: Record<string, MockFile>;
   shareOpenerDisk?: boolean;
   allowPdfAssets?: boolean;
+  updater?: MockUpdaterSpec;
 }
 
 /**
@@ -19,9 +27,19 @@ export interface MockSpec {
  * assertions (no remote fetches) can be made.
  */
 export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec): Promise<void> {
-  await page.addInitScript(({ files: seedFiles, shareOpenerDisk, allowPdfAssets }) => {
+  await page.addInitScript(({ files: seedFiles, shareOpenerDisk, allowPdfAssets, updater }) => {
     const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
     const files: Record<string, MockFile> = openerFiles ?? seedFiles;
+    let startupCheckStarted = false;
+    let currentUpdateState: UpdateState = updater?.initialState ?? {
+      status: 'idle',
+      version: null,
+      downloadedBytes: 0,
+      totalBytes: null,
+      percent: null,
+      notes: null,
+      error: null,
+    };
     const sha = (s: string): string => {
       let h = 0x811c9dc5;
       for (let i = 0; i < s.length; i++) {
@@ -94,6 +112,9 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       release_document_assets: 0,
       save_text_document: 0,
       confirm_close: 0,
+      save_unsaved_session: 0,
+      check_for_update: 0,
+      install_update: 0,
     };
     let nextScan = 0;
     const scans = new Map<string, string>();
@@ -138,6 +159,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         return Promise.resolve();
       },
       save_unsaved_session: ({ snapshot }: { snapshot: { tabs?: unknown[] } }) => {
+        calls.save_unsaved_session++;
         try {
           if (snapshot?.tabs?.length) {
             localStorage.setItem('mivark.unsavedSession', JSON.stringify(snapshot));
@@ -310,6 +332,26 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       },
       open_external_file: ({ path }: { path: string }) => {
         attempts.push(`file:${path}`);
+        return Promise.resolve();
+      },
+      get_update_state: () => Promise.resolve(currentUpdateState),
+      check_for_update: (args?: { manual?: boolean }) => {
+        const manual = args?.manual ?? false;
+        if (!manual) {
+          if (startupCheckStarted) return Promise.resolve(currentUpdateState);
+          startupCheckStarted = true;
+        }
+        calls.check_for_update++;
+        if (updater?.checkResult) {
+          currentUpdateState = updater.checkResult;
+        }
+        return Promise.resolve(currentUpdateState);
+      },
+      install_update: () => {
+        calls.install_update++;
+        if (updater?.installError) {
+          return Promise.reject(updater.installError);
+        }
         return Promise.resolve();
       },
     };

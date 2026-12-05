@@ -2,17 +2,17 @@ import { useLocale } from '../shared/i18n/react';
 import { syncLocale, t } from '../shared/i18n/locale';
 import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { invoke, isTauriRuntime } from '../shared/ipc';
+import { hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
 import { hasBlockingDialog, PROJECTS_KEY, useAppStore } from '../documents/store';
-import { isFileError, type RecentEntry } from '../shared/types';
+import { isFileError, isUpdateState, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { fireOnce } from './actionDedup';
 
 type UnlistenFn = () => void;
 
 /**
- * Bridge Tauri events to the store. In browser/test mode this is a no-op;
- * the Playwright harness drives the store directly.
+ * Bridge Tauri events to the store. The browser test backend can simulate
+ * the startup update check without registering native listeners.
  */
 export function useAppEvents(): void {
   const recentFiles = useAppStore((s) => s.recentFiles);
@@ -37,11 +37,21 @@ export function useAppEvents(): void {
     };
     window.addEventListener('storage', onStorage);
     const stopStorage = () => window.removeEventListener('storage', onStorage);
-    if (!isTauriRuntime()) return stopStorage;
+    if (!isTauriRuntime()) {
+      if (hasInjectedBackend()) {
+        void useAppStore.getState().checkForUpdate(false);
+      }
+      return stopStorage;
+    }
     let disposed = false;
+    const label = getCurrentWindow().label;
     const unlisten: UnlistenFn[] = [stopStorage];
 
-    const listen = (event: string, handler: (payload: unknown) => void) => {
+    const listen = (
+      event: string,
+      handler: (payload: unknown) => void,
+      scope: 'window' | 'app' = 'window',
+    ) => {
       return import('@tauri-apps/api/event')
         .then(({ listen }) =>
           listen<unknown>(
@@ -49,9 +59,7 @@ export function useAppEvents(): void {
             (e) => {
               if (!disposed) handler(e.payload);
             },
-            {
-              target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
-            },
+            scope === 'app' ? undefined : { target: { kind: 'WebviewWindow', label } },
           ).then((off) => {
             if (disposed) off();
             else unlisten.push(off);
@@ -69,7 +77,6 @@ export function useAppEvents(): void {
       if (p?.path) void useAppStore.getState().markExternalChange(p.path);
     }).catch(() => undefined);
 
-    const label = getCurrentWindow().label;
     let receivedOpenSignal = false;
     const drainOpenBatches = async (initial: boolean) => {
       if (disposed) return;
@@ -145,6 +152,24 @@ export function useAppEvents(): void {
       const a = action as Parameters<typeof runMenuAction>[0];
       fireOnce(a, () => void runMenuAction(a));
     }).catch(() => undefined);
+
+    void listen(
+      'mivark://update-state',
+      (payload) => {
+        if (isUpdateState(payload)) useAppStore.getState().setAppUpdate(payload);
+      },
+      'app',
+    )
+      .then(() => {
+        if (disposed) return;
+        const store = useAppStore.getState();
+        if (label === 'main') {
+          void store.checkForUpdate(false);
+        } else {
+          void store.syncUpdateState();
+        }
+      })
+      .catch(() => undefined);
 
     // Native close/quit request (window red X, Cmd+Q). Hot Exit persists
     // unsaved tabs before letting the native close through.
