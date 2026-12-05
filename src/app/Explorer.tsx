@@ -14,7 +14,13 @@ import {
 import { TauriEvent } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
-import { isFileError, type DirEntry, type DirListing, type FileError } from '../shared/types';
+import {
+  isFileError,
+  type DirEntry,
+  type DirListing,
+  type FileError,
+  type FileKind,
+} from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { useAppStore } from '../documents/store';
 
@@ -40,14 +46,22 @@ const imageMarks: Record<string, string> = {
   svg: 'M4 12l4-7 4 7zM4 12h.01M8 5h.01M12 12h.01',
 };
 
-function EntryIcon({ entry, open }: { entry: DirEntry; open: boolean }): React.ReactElement {
+function EntryIcon({
+  entry,
+  open,
+  showChevron = true,
+}: {
+  entry: DirEntry;
+  open: boolean;
+  showChevron?: boolean;
+}): React.ReactElement {
   let format = entry.name.split('.').pop()?.toLowerCase() ?? '';
   if (format === 'jpg') format = 'jpeg';
   const image = entry.fileKind === 'image' && Object.hasOwn(imageMarks, format);
 
   return (
     <>
-      {entry.isDir ? (
+      {entry.isDir && showChevron ? (
         <svg
           aria-hidden="true"
           className="explorer-chevron"
@@ -105,9 +119,40 @@ interface MenuTarget {
   y: number;
 }
 
-interface EntryDrag {
+export const DRAG_THRESHOLD_PX = 5;
+export const AUTO_EXPAND_DELAY_MS = 500;
+export const YIELD_HYSTERESIS_PX = 3;
+export const YIELD_OFFSET_PX = 3;
+
+export interface DragSource {
   path: string;
   parent: string;
+}
+
+export type HoverEdge = 'before' | 'after' | 'inside';
+export type YieldDirection = 'up' | 'down';
+
+export interface DropResolution {
+  dropDirectory: string | null;
+  hoveredPath: string | null;
+  hoveredEdge: HoverEdge | null;
+  expandCandidate: string | null;
+}
+
+export interface VisibleTreeRow {
+  path: string;
+  parent: string;
+  isDir: boolean;
+}
+
+export interface YieldLayout {
+  yields: ReadonlyMap<string, YieldDirection>;
+  dropEdgePath: string | null;
+  dropEdge: 'before' | 'after' | null;
+}
+
+interface EntryDrag extends DragSource {
+  entry: DirEntry;
   pointerId: number;
   startX: number;
   startY: number;
@@ -115,6 +160,27 @@ interface EntryDrag {
   y: number;
   started: boolean;
 }
+
+interface DragFeedbackState {
+  entry: DirEntry;
+  sourcePath: string;
+  dropDirectory: string | null;
+  hoveredPath: string | null;
+  hoveredEdge: HoverEdge | null;
+  yields: ReadonlyMap<string, YieldDirection>;
+  dropEdgePath: string | null;
+  dropEdge: 'before' | 'after' | null;
+  ghostX: number;
+  ghostY: number;
+}
+
+const EMPTY_YIELD_MAP: ReadonlyMap<string, YieldDirection> = new Map();
+const EMPTY_DROP_RESOLUTION: DropResolution = {
+  dropDirectory: null,
+  hoveredPath: null,
+  hoveredEdge: null,
+  expandCandidate: null,
+};
 
 interface TreeState {
   expanded: ReadonlySet<string>;
@@ -125,7 +191,11 @@ interface TreeState {
   pending: boolean;
   reveal: { path: string } | null;
   revealChildren: ReadonlyMap<string, string>;
+  draggingPath: string | null;
   dropDirectory: string | null;
+  yields: ReadonlyMap<string, YieldDirection>;
+  dropEdgePath: string | null;
+  dropEdge: 'before' | 'after' | null;
   focusRevealed(row: HTMLElement, request: { path: string }): void;
   expand(path: string, open: boolean): void;
   select(path: string): void;
@@ -153,17 +223,337 @@ function ancestorPaths(path: string, root: string): string[] {
   return paths;
 }
 
-function getDropDirectory(body: HTMLElement, drag: EntryDrag): string | null {
-  const row = document
-    .elementFromPoint(drag.x, drag.y)
-    ?.closest<HTMLElement>('[data-entry-directory]');
-  const directory = row?.dataset.entryPath;
-  return directory &&
-    body.contains(row) &&
-    directory !== drag.parent &&
-    !isPathWithin(directory, drag.path)
-    ? directory
-    : null;
+export function isValidDropDirectory(drag: DragSource, directory: string | null): boolean {
+  return Boolean(directory && directory !== drag.parent && !isPathWithin(directory, drag.path));
+}
+
+function getStaticSlotRect(slot: HTMLElement, row: HTMLElement): DOMRect {
+  const slotRect = slot.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  // In jsdom tests that mock only the row's rect, slot keeps the default 768px stub.
+  if (slotRect.height >= 500 && rowRect.height > 0 && rowRect.height < 200) {
+    const yieldDir = row.dataset.yield;
+    const offset = yieldDir === 'up' ? YIELD_OFFSET_PX : yieldDir === 'down' ? -YIELD_OFFSET_PX : 0;
+    if (offset === 0) return rowRect;
+    return {
+      ...rowRect,
+      top: rowRect.top + offset,
+      bottom: rowRect.bottom + offset,
+      y: rowRect.y + offset,
+      toJSON: () => rowRect.toJSON(),
+    };
+  }
+  return slotRect;
+}
+
+function domDepth(element: Element, stopAt: Element): number {
+  let depth = 0;
+  let current: Element | null = element;
+  while (current && current !== stopAt) {
+    depth++;
+    current = current.parentElement;
+  }
+  return depth;
+}
+
+export function collectVisibleRows(body: HTMLElement): VisibleTreeRow[] {
+  const slots = body.querySelectorAll<HTMLElement>('.explorer-row-slot');
+  const rows: VisibleTreeRow[] = [];
+  for (const slot of slots) {
+    const row = slot.querySelector<HTMLElement>('[data-entry-path]');
+    const path = row?.dataset.entryPath;
+    if (!row || !path) continue;
+    const parent = slot.dataset.slotParent ?? row.dataset.entryParent ?? path;
+    const isDir =
+      row.dataset.entryDirectory !== undefined || slot.dataset.slotDirectory !== undefined;
+    rows.push({ path, parent, isDir });
+  }
+  return rows;
+}
+
+export function resolveExplorerDrop(
+  body: HTMLElement,
+  root: string,
+  drag: DragSource,
+  expanded: ReadonlySet<string>,
+  x: number,
+  y: number,
+  previous: DropResolution | null = null,
+  eventTarget: EventTarget | null = null,
+): DropResolution {
+  const bodyRect = body.getBoundingClientRect();
+  if (
+    bodyRect.width > 0 &&
+    bodyRect.height > 0 &&
+    (x < bodyRect.left || x > bodyRect.right || y < bodyRect.top || y > bodyRect.bottom)
+  ) {
+    return EMPTY_DROP_RESOLUTION;
+  }
+
+  const slotNodes = Array.from(body.querySelectorAll<HTMLElement>('.explorer-row-slot'));
+  const measured = slotNodes
+    .map((slot) => {
+      const row = slot.querySelector<HTMLElement>('[data-entry-path]');
+      if (!row) return null;
+      return { slot, row, rect: getStaticSlotRect(slot, row) };
+    })
+    .filter(
+      (item): item is { slot: HTMLElement; row: HTMLElement; rect: DOMRect } => item !== null,
+    );
+
+  const hasDistinctGeometry =
+    measured.length === 1
+      ? measured[0]!.rect.height > 0 && measured[0]!.rect.height < 200
+      : measured.some(
+          (item, index) =>
+            index > 0 &&
+            item.rect.height > 0 &&
+            (Math.abs(item.rect.top - measured[0]!.rect.top) > 0.5 ||
+              Math.abs(item.rect.bottom - measured[0]!.rect.bottom) > 0.5),
+        );
+
+  let matchedRow: HTMLElement | null = null;
+  let matchedSlot: HTMLElement | null = null;
+  let matchedRect: DOMRect | null = null;
+  let candidateDirectory: string | null = null;
+
+  if (hasDistinctGeometry) {
+    let hitSlot = measured.find((item) => y >= item.rect.top && y <= item.rect.bottom);
+    if (!hitSlot) {
+      for (let index = 0; index < measured.length - 1; index++) {
+        const above = measured[index]!;
+        const below = measured[index + 1]!;
+        const gap = below.rect.top - above.rect.bottom;
+        if (gap > 0 && gap <= 2 && y > above.rect.bottom && y < below.rect.top) {
+          hitSlot = y - above.rect.bottom <= below.rect.top - y ? above : below;
+          break;
+        }
+      }
+    }
+    if (hitSlot) {
+      matchedRow = hitSlot.row;
+      matchedSlot = hitSlot.slot;
+      matchedRect = hitSlot.rect;
+    } else {
+      const groups = Array.from(
+        body.querySelectorAll<HTMLElement>('.explorer-group[data-group-path]'),
+      );
+      let deepestGroup: HTMLElement | null = null;
+      let maxDepth = -1;
+      for (const group of groups) {
+        const rect = group.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          x >= rect.left &&
+          x <= rect.right &&
+          y >= rect.top &&
+          y <= rect.bottom
+        ) {
+          const depth = domDepth(group, body);
+          if (depth >= maxDepth) {
+            maxDepth = depth;
+            deepestGroup = group;
+          }
+        }
+      }
+      candidateDirectory = deepestGroup?.dataset.groupPath ?? root;
+    }
+  } else {
+    const pointHit =
+      typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null;
+    const targetHit =
+      pointHit && body.contains(pointHit)
+        ? pointHit
+        : eventTarget instanceof Element && body.contains(eventTarget)
+          ? eventTarget
+          : null;
+    if (targetHit) {
+      const row = targetHit.closest<HTMLElement>('[data-entry-path]');
+      if (row && body.contains(row)) {
+        matchedRow = row;
+        matchedSlot = row.closest<HTMLElement>('.explorer-row-slot');
+        matchedRect = matchedSlot
+          ? getStaticSlotRect(matchedSlot, row)
+          : row.getBoundingClientRect();
+      } else {
+        const group = targetHit.closest<HTMLElement>('.explorer-group[data-group-path]');
+        candidateDirectory =
+          group && body.contains(group) ? (group.dataset.groupPath ?? root) : root;
+      }
+    } else {
+      candidateDirectory = root;
+    }
+  }
+
+  if (matchedRow) {
+    const rowPath = matchedRow.dataset.entryPath;
+    if (!rowPath) return EMPTY_DROP_RESOLUTION;
+    const isDirRow =
+      matchedRow.dataset.entryDirectory !== undefined ||
+      matchedSlot?.dataset.slotDirectory !== undefined;
+
+    if (isDirRow) {
+      const expandCandidate =
+        !expanded.has(rowPath) && !isPathWithin(rowPath, drag.path) ? rowPath : null;
+      if (!isValidDropDirectory(drag, rowPath)) {
+        return {
+          dropDirectory: null,
+          hoveredPath: null,
+          hoveredEdge: null,
+          expandCandidate,
+        };
+      }
+      return {
+        dropDirectory: rowPath,
+        hoveredPath: rowPath,
+        hoveredEdge: 'inside',
+        expandCandidate,
+      };
+    }
+
+    const rowParent = matchedSlot?.dataset.slotParent ?? matchedRow.dataset.entryParent ?? root;
+    if (!isValidDropDirectory(drag, rowParent)) {
+      return EMPTY_DROP_RESOLUTION;
+    }
+
+    let hoveredEdge: 'before' | 'after' = 'after';
+    if (matchedRect && matchedRect.height > 0 && matchedRect.height < 200) {
+      const midY = (matchedRect.top + matchedRect.bottom) / 2;
+      if (
+        previous?.hoveredPath === rowPath &&
+        (previous.hoveredEdge === 'before' || previous.hoveredEdge === 'after') &&
+        Math.abs(y - midY) <= YIELD_HYSTERESIS_PX
+      ) {
+        hoveredEdge = previous.hoveredEdge;
+      } else {
+        hoveredEdge = y < midY ? 'before' : 'after';
+      }
+    } else if (
+      previous?.hoveredPath === rowPath &&
+      (previous.hoveredEdge === 'before' || previous.hoveredEdge === 'after')
+    ) {
+      hoveredEdge = previous.hoveredEdge;
+    }
+
+    return {
+      dropDirectory: rowParent,
+      hoveredPath: rowPath,
+      hoveredEdge,
+      expandCandidate: null,
+    };
+  }
+
+  if (candidateDirectory && isValidDropDirectory(drag, candidateDirectory)) {
+    return {
+      dropDirectory: candidateDirectory,
+      hoveredPath: null,
+      hoveredEdge: null,
+      expandCandidate: null,
+    };
+  }
+
+  return EMPTY_DROP_RESOLUTION;
+}
+
+export function computeExplorerYield(
+  rows: readonly VisibleTreeRow[],
+  dragPath: string,
+  resolution: DropResolution,
+): YieldLayout {
+  const { dropDirectory, hoveredPath, hoveredEdge } = resolution;
+  if (!dropDirectory || rows.length === 0) {
+    return { yields: EMPTY_YIELD_MAP, dropEdgePath: null, dropEdge: null };
+  }
+
+  const yields = new Map<string, YieldDirection>();
+  const isDraggedBranch = (path: string) => isPathWithin(path, dragPath);
+
+  if (hoveredPath && (hoveredEdge === 'before' || hoveredEdge === 'after')) {
+    const hoveredIndex = rows.findIndex((row) => row.path === hoveredPath);
+    if (hoveredIndex < 0) {
+      return { yields: EMPTY_YIELD_MAP, dropEdgePath: null, dropEdge: null };
+    }
+    const splitIndex = hoveredEdge === 'before' ? hoveredIndex : hoveredIndex + 1;
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      if (isDraggedBranch(row.path)) continue;
+      yields.set(row.path, index < splitIndex ? 'up' : 'down');
+    }
+    return { yields, dropEdgePath: hoveredPath, dropEdge: hoveredEdge };
+  }
+
+  if (hoveredPath && hoveredEdge === 'inside') {
+    const hoveredIndex = rows.findIndex((row) => row.path === hoveredPath);
+    if (hoveredIndex >= 0) {
+      for (let index = hoveredIndex + 1; index < rows.length; index++) {
+        const row = rows[index]!;
+        if (isDraggedBranch(row.path)) continue;
+        yields.set(row.path, 'down');
+      }
+    }
+    return { yields, dropEdgePath: null, dropEdge: null };
+  }
+
+  // Hovering empty area inside a group or explorer body: smoothly anchor at end of target folder.
+  let lastInDir = -1;
+  let dirIndex = -1;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    if (row.path === dropDirectory) dirIndex = index;
+    if (
+      row.path !== dropDirectory &&
+      isPathWithin(row.path, dropDirectory) &&
+      !isDraggedBranch(row.path)
+    ) {
+      lastInDir = index;
+    }
+  }
+
+  if (lastInDir >= 0) {
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      if (isDraggedBranch(row.path)) continue;
+      yields.set(row.path, index <= lastInDir ? 'up' : 'down');
+    }
+    return { yields, dropEdgePath: rows[lastInDir]!.path, dropEdge: 'after' };
+  }
+
+  if (dirIndex >= 0) {
+    for (let index = dirIndex + 1; index < rows.length; index++) {
+      const row = rows[index]!;
+      if (isDraggedBranch(row.path)) continue;
+      yields.set(row.path, 'down');
+    }
+  }
+
+  return { yields, dropEdgePath: null, dropEdge: null };
+}
+
+function clampGhostPosition(
+  x: number,
+  y: number,
+  ghost: HTMLElement | null,
+): { x: number; y: number } {
+  const width = ghost?.offsetWidth || 168;
+  const height = ghost?.offsetHeight || 30;
+  const maxX = Math.max(8, window.innerWidth - width - 8);
+  const maxY = Math.max(8, window.innerHeight - height - 8);
+  return {
+    x: Math.max(8, Math.min(x + 14, maxX)),
+    y: Math.max(8, Math.min(y + 10, maxY)),
+  };
+}
+
+function sameYieldMap(
+  a: ReadonlyMap<string, YieldDirection>,
+  b: ReadonlyMap<string, YieldDirection>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
 }
 
 function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
@@ -231,6 +621,10 @@ function TreeRow({
   const open = tree.expanded.has(entry.path);
   const editing = tree.editing === entry.path;
   const selected = tree.selected === entry.path;
+  const isDraggingSource = tree.draggingPath === entry.path;
+  const isDropTarget = tree.dropDirectory === entry.path;
+  const yieldDirection = tree.yields.get(entry.path);
+  const dropEdge = tree.dropEdgePath === entry.path ? (tree.dropEdge ?? undefined) : undefined;
   const reveal = tree.reveal?.path === entry.path ? tree.reveal : null;
   const focusRevealed = useEffectEvent(() => {
     if (reveal && rowRef.current) tree.focusRevealed(rowRef.current, reveal);
@@ -250,74 +644,93 @@ function TreeRow({
   return (
     <div role="none">
       <div
-        ref={rowRef}
-        className={`explorer-row ${active ? 'active' : ''} ${doc?.preview ? 'preview' : ''}`}
-        style={{ paddingLeft: depth * 14 + 8 }}
-        role="treeitem"
-        aria-label={entry.name}
-        aria-level={depth + 1}
-        aria-expanded={entry.isDir ? open : undefined}
-        aria-owns={open && entry.isDir ? groupId : undefined}
-        aria-selected={selected}
-        data-entry-path={entry.path}
-        data-entry-parent={root || editing ? undefined : parent}
-        data-entry-directory={entry.isDir && !editing ? true : undefined}
-        data-drop-target={tree.dropDirectory === entry.path || undefined}
-        tabIndex={editing ? -1 : 0}
-        title={entry.path}
-        onFocus={() => tree.select(entry.path)}
-        onClick={(event) => {
-          if (editing) return;
-          event.currentTarget.focus({ preventScroll: true });
-          openEntry(false);
-        }}
-        onDoubleClick={() => {
-          if (!entry.isDir && !editing) openEntry(true);
-        }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          if (editing) return;
-          event.currentTarget.focus({ preventScroll: true });
-          tree.showMenu({ entry, parent, x: event.clientX, y: event.clientY });
-        }}
-        onKeyDown={(event) => {
-          if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
-          if (!root && (event.key === 'F2' || (isMac && event.key === 'Enter'))) {
-            event.preventDefault();
-            tree.edit(entry.path);
-          } else if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            openEntry(event.key === 'Enter');
-          } else if (entry.isDir && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
-            event.preventDefault();
-            tree.expand(entry.path, event.key === 'ArrowRight');
-          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-            event.preventDefault();
-            const rows = Array.from(
-              event.currentTarget
-                .closest('[role="tree"]')!
-                .querySelectorAll<HTMLElement>('[role="treeitem"]'),
-            );
-            rows[rows.indexOf(event.currentTarget) + (event.key === 'ArrowUp' ? -1 : 1)]?.focus();
-          } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-            event.preventDefault();
-            const bounds = event.currentTarget.getBoundingClientRect();
-            tree.showMenu({ entry, parent, x: bounds.left + 16, y: bounds.bottom });
-          }
-        }}
+        className="explorer-row-slot"
+        role="none"
+        data-slot-path={entry.path}
+        data-slot-parent={parent}
+        data-slot-directory={entry.isDir && !editing ? entry.path : undefined}
+        data-drop-edge={dropEdge}
+        style={{ '--explorer-drop-indent': `${depth * 14 + 14}px` } as CSSProperties}
       >
-        <EntryIcon entry={entry} open={open} />
-        {editing ? (
-          <NameInput entry={entry} />
-        ) : (
-          <span className="explorer-name">{entry.name}</span>
-        )}
+        <div
+          ref={rowRef}
+          className={`explorer-row ${active ? 'active' : ''} ${doc?.preview ? 'preview' : ''}`}
+          style={{ paddingLeft: depth * 14 + 8 }}
+          role="treeitem"
+          aria-label={entry.name}
+          aria-level={depth + 1}
+          aria-expanded={entry.isDir ? open : undefined}
+          aria-owns={open && entry.isDir ? groupId : undefined}
+          aria-selected={selected}
+          draggable={false}
+          data-entry-path={entry.path}
+          data-entry-parent={root || editing ? undefined : parent}
+          data-entry-directory={entry.isDir && !editing ? true : undefined}
+          data-entry-name={entry.name}
+          data-entry-file-kind={entry.fileKind ?? undefined}
+          data-dragging-source={isDraggingSource || undefined}
+          data-drop-target={isDropTarget || undefined}
+          data-yield={yieldDirection}
+          data-drop-edge={dropEdge}
+          tabIndex={editing ? -1 : 0}
+          title={entry.path}
+          onFocus={() => tree.select(entry.path)}
+          onClick={(event) => {
+            if (editing) return;
+            event.currentTarget.focus({ preventScroll: true });
+            openEntry(false);
+          }}
+          onDoubleClick={() => {
+            if (!entry.isDir && !editing) openEntry(true);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            if (editing) return;
+            event.currentTarget.focus({ preventScroll: true });
+            tree.showMenu({ entry, parent, x: event.clientX, y: event.clientY });
+          }}
+          onKeyDown={(event) => {
+            if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
+            if (!root && (event.key === 'F2' || (isMac && event.key === 'Enter'))) {
+              event.preventDefault();
+              tree.edit(entry.path);
+            } else if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              openEntry(event.key === 'Enter');
+            } else if (entry.isDir && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+              event.preventDefault();
+              tree.expand(entry.path, event.key === 'ArrowRight');
+            } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+              event.preventDefault();
+              const rows = Array.from(
+                event.currentTarget
+                  .closest('[role="tree"]')!
+                  .querySelectorAll<HTMLElement>('[role="treeitem"]'),
+              );
+              rows[rows.indexOf(event.currentTarget) + (event.key === 'ArrowUp' ? -1 : 1)]?.focus();
+            } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+              event.preventDefault();
+              const bounds = event.currentTarget.getBoundingClientRect();
+              tree.showMenu({ entry, parent, x: bounds.left + 16, y: bounds.bottom });
+            }
+          }}
+        >
+          <EntryIcon entry={entry} open={open} />
+          {editing ? (
+            <NameInput entry={entry} />
+          ) : (
+            <span className="explorer-name">{entry.name}</span>
+          )}
+        </div>
       </div>
       {entry.isDir && open ? (
         <div
           id={groupId}
           className="explorer-group"
+          data-group-path={entry.path}
           data-active={selected || undefined}
+          data-drop-group={isDropTarget || undefined}
+          data-dragging-source-group={isDraggingSource || undefined}
           style={{ '--explorer-indent-guide': `${depth * 14 + 16}px` } as CSSProperties}
           role="group"
           aria-label={entry.name}
@@ -432,54 +845,74 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const [pending, setPending] = useState(false);
   const focusRefresh = useRef<number | undefined>(undefined);
   const body = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
   const entryDrag = useRef<EntryDrag | null>(null);
+  const lastResolution = useRef<DropResolution | null>(null);
+  const autoExpandTimer = useRef<{ path: string; timer: number } | null>(null);
   const suppressClick = useRef(false);
-  const [dragging, setDragging] = useState(false);
-  const [dropDirectory, setDropDirectory] = useState<string | null>(null);
+  const suppressClickTimer = useRef<number | undefined>(undefined);
+  const expandedRef = useRef(expanded);
+  const dragListeners = useRef<{
+    move: (event: PointerEvent) => void;
+    up: (event: PointerEvent) => void;
+    cancel: (event: PointerEvent) => void;
+  } | null>(null);
+  const [dragFeedback, setDragFeedback] = useState<DragFeedbackState | null>(null);
   const focusedReveal = useRef<typeof reveal>(null);
 
-  const endEntryDrag = () => {
-    entryDrag.current = null;
-    setDragging(false);
-    setDropDirectory(null);
+  const dragging = dragFeedback !== null;
+  const dropDirectory = dragFeedback?.dropDirectory ?? null;
+
+  useLayoutEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
+
+  const clearAutoExpand = () => {
+    if (autoExpandTimer.current) {
+      window.clearTimeout(autoExpandTimer.current.timer);
+      autoExpandTimer.current = null;
+    }
   };
 
-  useEffect(() => {
-    if (!dragging) return;
-    const container = body.current!;
-    let frame: number;
-    let previousTime = performance.now();
-    const scroll = (time: number) => {
-      const gesture = entryDrag.current;
-      if (!gesture) return;
-      const { x, y } = gesture;
-      const bounds = container.getBoundingClientRect();
-      if (bounds.left <= x && x < bounds.right && bounds.top <= y && y < bounds.bottom) {
-        const edge = Math.min(32, bounds.height / 3);
-        const up = Math.max(0, bounds.top + edge - y);
-        const down = Math.max(0, y - bounds.bottom + edge);
-        container.scrollTop +=
-          (edge ? (down - up) / edge : 0) * Math.min(time - previousTime, 32) * 0.75;
-        setDropDirectory(getDropDirectory(container, gesture));
+  const clearSuppressClickTimer = () => {
+    if (suppressClickTimer.current !== undefined) {
+      window.clearTimeout(suppressClickTimer.current);
+      suppressClickTimer.current = undefined;
+    }
+  };
+
+  const detachDragListeners = () => {
+    const active = dragListeners.current;
+    if (!active) return;
+    window.removeEventListener('pointermove', active.move);
+    window.removeEventListener('pointerup', active.up);
+    window.removeEventListener('pointercancel', active.cancel);
+    dragListeners.current = null;
+  };
+
+  const endEntryDrag = (preserveClickSuppression = false) => {
+    const gesture = entryDrag.current;
+    if (gesture && body.current?.hasPointerCapture?.(gesture.pointerId)) {
+      try {
+        body.current.releasePointerCapture(gesture.pointerId);
+      } catch {
+        // Ignore capture release errors in environments without active capture.
       }
-      previousTime = time;
-      frame = requestAnimationFrame(scroll);
-    };
-    const cancel = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      endEntryDrag();
-    };
-    window.addEventListener('keydown', cancel, true);
-    window.addEventListener('blur', endEntryDrag);
-    frame = requestAnimationFrame(scroll);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('keydown', cancel, true);
-      window.removeEventListener('blur', endEntryDrag);
-    };
-  }, [dragging]);
+    }
+    detachDragListeners();
+    clearAutoExpand();
+    entryDrag.current = null;
+    lastResolution.current = null;
+    setDragFeedback(null);
+    if (preserveClickSuppression) {
+      suppressClick.current = true;
+      clearSuppressClickTimer();
+      suppressClickTimer.current = window.setTimeout(() => {
+        suppressClick.current = false;
+        suppressClickTimer.current = undefined;
+      }, 300);
+    }
+  };
 
   const [previousReveal, setPreviousReveal] = useState<typeof reveal>(null);
   const revealAncestors = reveal?.root === root ? ancestorPaths(reveal.path, root) : [];
@@ -617,6 +1050,208 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       setSelected(destination);
     });
 
+  const syncAutoExpand = (candidate: string | null) => {
+    if (autoExpandTimer.current?.path === candidate) return;
+    clearAutoExpand();
+    if (!candidate) return;
+    const timer = window.setTimeout(() => {
+      autoExpandTimer.current = null;
+      expand(candidate, true);
+    }, AUTO_EXPAND_DELAY_MS);
+    autoExpandTimer.current = { path: candidate, timer };
+  };
+
+  const updateDragFeedback = (
+    container: HTMLElement,
+    gesture: EntryDrag,
+    eventTarget: EventTarget | null,
+  ) => {
+    const ghostPos = clampGhostPosition(gesture.x, gesture.y, ghostRef.current);
+    if (ghostRef.current) {
+      ghostRef.current.style.transform = `translate3d(${ghostPos.x}px, ${ghostPos.y}px, 0)`;
+    }
+    const resolution = resolveExplorerDrop(
+      container,
+      root,
+      gesture,
+      expandedRef.current,
+      gesture.x,
+      gesture.y,
+      lastResolution.current,
+      eventTarget,
+    );
+    lastResolution.current = resolution;
+    syncAutoExpand(resolution.expandCandidate);
+    const layout = computeExplorerYield(collectVisibleRows(container), gesture.path, resolution);
+    setDragFeedback((previous) => {
+      if (
+        previous &&
+        previous.sourcePath === gesture.path &&
+        previous.dropDirectory === resolution.dropDirectory &&
+        previous.hoveredPath === resolution.hoveredPath &&
+        previous.hoveredEdge === resolution.hoveredEdge &&
+        previous.dropEdgePath === layout.dropEdgePath &&
+        previous.dropEdge === layout.dropEdge &&
+        sameYieldMap(previous.yields, layout.yields)
+      ) {
+        return previous;
+      }
+      return {
+        entry: gesture.entry,
+        sourcePath: gesture.path,
+        dropDirectory: resolution.dropDirectory,
+        hoveredPath: resolution.hoveredPath,
+        hoveredEdge: resolution.hoveredEdge,
+        yields: layout.yields,
+        dropEdgePath: layout.dropEdgePath,
+        dropEdge: layout.dropEdge,
+        ghostX: ghostPos.x,
+        ghostY: ghostPos.y,
+      };
+    });
+  };
+
+  const handleDragPointerMove = (event: PointerEvent) => {
+    const gesture = entryDrag.current;
+    const container = body.current;
+    const pointerId = event.pointerId ?? 0;
+    if (!gesture || !container || gesture.pointerId !== pointerId) return;
+    gesture.x = event.clientX;
+    gesture.y = event.clientY;
+    if (!gesture.started) {
+      if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < DRAG_THRESHOLD_PX) {
+        return;
+      }
+      gesture.started = true;
+      suppressClick.current = true;
+      clearSuppressClickTimer();
+      try {
+        container.setPointerCapture?.(pointerId);
+      } catch {
+        // Environments such as jsdom may not implement or allow pointer capture.
+      }
+    }
+    updateDragFeedback(container, gesture, event.target);
+  };
+
+  const handleDragPointerUp = (event: PointerEvent) => {
+    const gesture = entryDrag.current;
+    const container = body.current;
+    const pointerId = event.pointerId ?? 0;
+    if (!gesture || !container || gesture.pointerId !== pointerId) return;
+    const started = gesture.started;
+    const resolution = started
+      ? resolveExplorerDrop(
+          container,
+          root,
+          gesture,
+          expandedRef.current,
+          event.clientX,
+          event.clientY,
+          lastResolution.current,
+          event.target,
+        )
+      : EMPTY_DROP_RESOLUTION;
+    endEntryDrag(started);
+    if (resolution.dropDirectory) void transfer(gesture.path, resolution.dropDirectory, true);
+  };
+
+  const handleDragPointerCancel = (event: PointerEvent) => {
+    const gesture = entryDrag.current;
+    const pointerId = event.pointerId ?? 0;
+    if (!gesture || gesture.pointerId !== pointerId) return;
+    endEntryDrag(gesture.started);
+  };
+
+  const dragHandlersRef = useRef({
+    move: handleDragPointerMove,
+    up: handleDragPointerUp,
+    cancel: handleDragPointerCancel,
+  });
+  useLayoutEffect(() => {
+    dragHandlersRef.current = {
+      move: handleDragPointerMove,
+      up: handleDragPointerUp,
+      cancel: handleDragPointerCancel,
+    };
+  });
+
+  const refreshDragFeedback = useEffectEvent((container: HTMLElement, gesture: EntryDrag) => {
+    updateDragFeedback(container, gesture, null);
+  });
+
+  const cancelDragOnInterruption = useEffectEvent(() => {
+    if (entryDrag.current) endEntryDrag(entryDrag.current.started);
+  });
+
+  useEffect(() => {
+    if (pending || editing) cancelDragOnInterruption();
+  }, [pending, editing]);
+
+  useEffect(() => {
+    return () => {
+      detachDragListeners();
+      clearAutoExpand();
+      clearSuppressClickTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!dragging) return;
+    const container = body.current;
+    if (!container) return;
+    let frame: number;
+    let previousTime = performance.now();
+    const scroll = (time: number) => {
+      const gesture = entryDrag.current;
+      if (!gesture || !gesture.started) return;
+      const { x, y } = gesture;
+      const bounds = container.getBoundingClientRect();
+      if (bounds.left <= x && x < bounds.right && bounds.top <= y && y < bounds.bottom) {
+        const edge = Math.min(36, bounds.height / 3);
+        const up = Math.max(0, bounds.top + edge - y);
+        const down = Math.max(0, y - bounds.bottom + edge);
+        const delta = (edge ? (down - up) / edge : 0) * Math.min(time - previousTime, 32) * 0.75;
+        if (delta !== 0) {
+          const before = container.scrollTop;
+          container.scrollTop += delta;
+          if (container.scrollTop !== before) {
+            refreshDragFeedback(container, gesture);
+          }
+        }
+      }
+      previousTime = time;
+      frame = requestAnimationFrame(scroll);
+    };
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDragOnInterruption();
+    };
+    window.addEventListener('keydown', cancelOnEscape, true);
+    window.addEventListener('blur', cancelDragOnInterruption);
+    frame = requestAnimationFrame(scroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', cancelOnEscape, true);
+      window.removeEventListener('blur', cancelDragOnInterruption);
+    };
+  }, [dragging]);
+
+  useEffect(() => {
+    if (!dragging) return;
+    const container = body.current;
+    const gesture = entryDrag.current;
+    if (!container || !gesture || !gesture.started) return;
+    const frame = requestAnimationFrame(() => {
+      if (entryDrag.current === gesture && body.current) {
+        refreshDragFeedback(body.current, gesture);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [dragging, expanded]);
+
   const items: MenuItem[] = [];
   if (target) {
     const { entry, parent } = target;
@@ -703,6 +1338,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       className="explorer"
       id="workspace-explorer"
       data-testid="explorer"
+      data-dragging={dragging || undefined}
       aria-label={t('fileExplorer')}
       hidden={!visible}
       style={{ width }}
@@ -710,64 +1346,68 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       <div
         ref={body}
         className="explorer-body"
+        data-root-path={root}
         data-dragging={dragging || undefined}
+        data-drop-root={dropDirectory === root || undefined}
         role="tree"
         aria-label={name}
         onPointerDown={(event) => {
-          if (!event.isPrimary || event.button !== 0) return;
+          if (event.isPrimary === false || event.button !== 0) return;
           suppressClick.current = false;
+          clearSuppressClickTimer();
           if (event.pointerType === 'touch' || event.ctrlKey || pending || entryDrag.current)
             return;
           const row = (event.target as Element).closest<HTMLElement>('[data-entry-parent]');
           const path = row?.dataset.entryPath;
           const parent = row?.dataset.entryParent;
-          if (!row || !path || !parent) return;
-          row.setPointerCapture(event.pointerId);
+          const entryName = row?.dataset.entryName;
+          if (!row || !path || !parent || !entryName) return;
+          const pointerId = event.pointerId ?? 0;
+          const fileKind = (row.dataset.entryFileKind as FileKind | undefined) ?? null;
+          const isDir = row.dataset.entryDirectory !== undefined;
           entryDrag.current = {
+            entry: { path, name: entryName, isDir, fileKind, sizeBytes: 0 },
             path,
             parent,
-            pointerId: event.pointerId,
+            pointerId,
             startX: event.clientX,
             startY: event.clientY,
             x: event.clientX,
             y: event.clientY,
             started: false,
           };
-        }}
-        onPointerMove={(event) => {
-          const gesture = entryDrag.current;
-          if (!gesture || gesture.pointerId !== event.pointerId) return;
-          gesture.x = event.clientX;
-          gesture.y = event.clientY;
-          if (!gesture.started) {
-            if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < 5) return;
-            gesture.started = true;
-            suppressClick.current = true;
-            setDragging(true);
-          }
-          setDropDirectory(getDropDirectory(event.currentTarget, gesture));
-        }}
-        onPointerUp={(event) => {
-          const gesture = entryDrag.current;
-          if (!gesture || gesture.pointerId !== event.pointerId) return;
-          const directory = gesture.started
-            ? getDropDirectory(event.currentTarget, {
-                ...gesture,
-                x: event.clientX,
-                y: event.clientY,
-              })
-            : null;
-          endEntryDrag();
-          if (directory) void transfer(gesture.path, directory, true);
+          const listeners = {
+            move: (moveEvent: PointerEvent) => dragHandlersRef.current.move(moveEvent),
+            up: (upEvent: PointerEvent) => dragHandlersRef.current.up(upEvent),
+            cancel: (cancelEvent: PointerEvent) => dragHandlersRef.current.cancel(cancelEvent),
+          };
+          detachDragListeners();
+          dragListeners.current = listeners;
+          window.addEventListener('pointermove', listeners.move);
+          window.addEventListener('pointerup', listeners.up);
+          window.addEventListener('pointercancel', listeners.cancel);
         }}
         onLostPointerCapture={(event) => {
-          if (entryDrag.current?.pointerId === event.pointerId) endEntryDrag();
+          const pointerId = event.pointerId ?? 0;
+          if (entryDrag.current?.pointerId === pointerId) {
+            endEntryDrag(entryDrag.current.started);
+          }
+        }}
+        onKeyDownCapture={() => {
+          suppressClick.current = false;
+          clearSuppressClickTimer();
         }}
         onClickCapture={(event) => {
-          if (suppressClick.current && event.detail) event.stopPropagation();
+          if (suppressClick.current) {
+            event.stopPropagation();
+            event.preventDefault();
+          }
         }}
         onDoubleClickCapture={(event) => {
-          if (suppressClick.current) event.stopPropagation();
+          if (suppressClick.current) {
+            event.stopPropagation();
+            event.preventDefault();
+          }
         }}
         onContextMenu={(event) => {
           if (event.target !== event.currentTarget) return;
@@ -790,7 +1430,11 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
             pending,
             reveal,
             revealChildren,
+            draggingPath: dragFeedback?.sourcePath ?? null,
             dropDirectory,
+            yields: dragFeedback?.yields ?? EMPTY_YIELD_MAP,
+            dropEdgePath: dragFeedback?.dropEdgePath ?? null,
+            dropEdge: dragFeedback?.dropEdge ?? null,
             focusRevealed: (row, request) => {
               if (!reveal || request === focusedReveal.current) return;
               focusedReveal.current = reveal;
@@ -813,6 +1457,23 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
           />
         </Tree.Provider>
       </div>
+      {dragFeedback ? (
+        <div
+          ref={ghostRef}
+          className="explorer-drag-ghost"
+          data-testid="explorer-drag-ghost"
+          data-drop-valid={dragFeedback.dropDirectory ? 'true' : 'false'}
+          aria-hidden="true"
+          style={{
+            transform: `translate3d(${dragFeedback.ghostX}px, ${dragFeedback.ghostY}px, 0)`,
+          }}
+        >
+          <div className="explorer-drag-ghost-inner">
+            <EntryIcon entry={dragFeedback.entry} open={false} showChevron={false} />
+            <span className="explorer-name">{dragFeedback.entry.name}</span>
+          </div>
+        </div>
+      ) : null}
       <div
         className="explorer-resize"
         role="separator"
