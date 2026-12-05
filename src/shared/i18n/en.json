@@ -507,5 +507,10 @@
   "updateReadyAnnounce": "Version {version} is ready. Use the status bar update button to install.",
   "updateReadyAnnounceGeneric": "Update is ready. Use the status bar update button to install.",
   "updateInstalling": "Updating…",
-  "updateInstallFailed": "Update failed: {error}"
+  "updateInstallFailed": "Update failed: {error}",
+  "appMenu": "Application Menu",
+  "windowControls": "Window Controls",
+  "maximize": "Maximize",
+  "restoreWindow": "Restore",
+  "closeWindow": "Close Window"
 }

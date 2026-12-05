@@ -507,5 +507,10 @@
   "updateReadyAnnounce": "新版本 v{version} 已下载完成，可点击状态栏更新按钮完成更新。",
   "updateReadyAnnounceGeneric": "新版本已下载完成，可点击状态栏更新按钮完成更新。",
   "updateInstalling": "正在更新…",
-  "updateInstallFailed": "更新失败：{error}"
+  "updateInstallFailed": "更新失败：{error}",
+  "appMenu": "应用菜单",
+  "windowControls": "窗口控制",
+  "maximize": "最大化",
+  "restoreWindow": "还原",
+  "closeWindow": "关闭窗口"
 }

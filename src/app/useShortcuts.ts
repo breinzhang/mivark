@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { hasBlockingDialog, useAppStore } from '../documents/store';
 import { fireOnce } from './actionDedup';
 import { requestDocumentSearch } from '../features/search/searchRouting';
+import { getWindowChromeMode, toggleWindowFullscreen } from './windowChrome';
 
 // Keep the default browser behavior for editing keys such as Cmd/Ctrl+A or Z.
 const blockedKeys = new Set(['p', 'n', 'o', 's', 'w', 'q', ',', 'f', 'h', '=', '+', '-', '0']);
@@ -18,6 +19,7 @@ export function useShortcuts(): void {
       const store = useAppStore.getState();
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
+      const customWindowsChrome = getWindowChromeMode() === 'windows';
       if (hasBlockingDialog(store)) {
         foldChordAt = 0;
         if (store.markdownPrint && key === 'escape' && !e.isComposing) {
@@ -31,11 +33,18 @@ export function useShortcuts(): void {
             (blockedKeys.has(key) ||
               (e.ctrlKey && key === 'tab') ||
               (e.shiftKey && key === 'e'))) ||
-            (e.altKey && key === 'f4'))
+            (e.altKey && key === 'f4') ||
+            (customWindowsChrome && key === 'f11'))
         ) {
           e.preventDefault();
           e.stopPropagation();
         }
+        return;
+      }
+      if (customWindowsChrome && !mod && !e.altKey && !e.shiftKey && key === 'f11') {
+        if (e.isComposing) return;
+        e.preventDefault();
+        if (!e.repeat) fireOnce('toggle-fullscreen', () => void toggleWindowFullscreen());
         return;
       }
       if (mod && !(e.metaKey && e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'p') {
@@ -64,9 +73,25 @@ export function useShortcuts(): void {
       if (!mod) {
         return;
       }
-      // These are distinct native commands (new window, open folder, save all,
-      // fullscreen), not variants of the simple webview fallback shortcuts.
-      if (e.altKey || (e.metaKey && e.ctrlKey) || (key === 'n' && e.shiftKey)) return;
+      if (e.metaKey && e.ctrlKey) return;
+      if (e.altKey) {
+        if (customWindowsChrome && !e.shiftKey && key === 'o') {
+          if (e.isComposing) return;
+          e.preventDefault();
+          if (!e.repeat) fireOnce('open-folder', () => void store.runMenuAction('open-folder'));
+        } else if (customWindowsChrome && !e.shiftKey && key === 's') {
+          if (e.isComposing) return;
+          e.preventDefault();
+          if (!e.repeat) fireOnce('save-all', () => void store.runMenuAction('save-all'));
+        }
+        return;
+      }
+      if (key === 'n' && e.shiftKey) {
+        if (!customWindowsChrome || e.isComposing) return;
+        e.preventDefault();
+        if (!e.repeat) fireOnce('new-window', () => void store.runMenuAction('new-window'));
+        return;
+      }
       if (key === 'k' && (e.target as Element)?.closest('.raw-viewer')) {
         foldChordAt = Date.now();
         return;
