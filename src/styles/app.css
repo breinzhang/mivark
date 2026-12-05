@@ -805,13 +805,77 @@
     flex: 1;
     overflow: auto;
     padding: 6px 0;
+    transition: box-shadow var(--dur-fast) var(--ease-out);
+  }
+
+  .explorer[data-dragging],
+  .explorer-body[data-dragging] {
+    cursor: grabbing;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .explorer-body[data-drop-root] {
+    box-shadow: inset 2px 0 0 color-mix(in oklab, var(--accent) 55%, transparent);
+  }
+
+  .explorer-row-slot {
+    position: relative;
+    padding: 1px 6px;
+  }
+
+  .explorer-row-slot[data-drop-edge='before']::after,
+  .explorer-row-slot[data-drop-edge='after']::after {
+    content: '';
+    position: absolute;
+    left: var(--explorer-drop-indent, 14px);
+    right: 10px;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  .explorer-row-slot[data-drop-edge='before']::before,
+  .explorer-row-slot[data-drop-edge='after']::before {
+    content: '';
+    position: absolute;
+    left: calc(var(--explorer-drop-indent, 14px) - 3px);
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  .explorer-row-slot[data-drop-edge='before']::after {
+    top: 0;
+    transform: translateY(-50%);
+  }
+
+  .explorer-row-slot[data-drop-edge='before']::before {
+    top: 0;
+    transform: translateY(-50%);
+  }
+
+  .explorer-row-slot[data-drop-edge='after']::after {
+    bottom: 0;
+    transform: translateY(50%);
+  }
+
+  .explorer-row-slot[data-drop-edge='after']::before {
+    bottom: 0;
+    transform: translateY(50%);
   }
 
   .explorer-row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
-    margin: 1px 6px;
+    margin: 0;
     padding: 4px 8px;
     border-radius: var(--radius-xs);
     cursor: pointer;
@@ -824,7 +888,10 @@
     color: var(--fg-secondary);
     transition:
       background-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out);
+      color var(--dur-fast) var(--ease-out),
+      opacity var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      transform 160ms var(--ease-out);
   }
 
   .explorer-row > svg {
@@ -901,10 +968,80 @@
     cursor: grabbing;
   }
 
-  .explorer-row[data-drop-target] {
-    background: var(--accent-soft);
-    outline: 1px solid var(--accent);
+  .explorer-body[data-dragging] .explorer-row:hover:not([data-drop-target], .active) {
+    background: transparent;
+    color: var(--fg-secondary);
+  }
+
+  .explorer-row[data-dragging-source] {
+    opacity: 0.36;
+    background: var(--bg-hover);
+    outline: 1px dashed var(--border-strong);
     outline-offset: -1px;
+  }
+
+  .explorer-row[data-drop-target] {
+    background: color-mix(in oklab, var(--accent) 14%, transparent);
+    color: var(--fg);
+    box-shadow:
+      inset 2px 0 0 var(--accent),
+      inset 0 0 0 1px color-mix(in oklab, var(--accent) 40%, transparent);
+  }
+
+  .explorer-row[data-yield='up'] {
+    transform: translateY(-3px);
+  }
+
+  .explorer-row[data-yield='down'] {
+    transform: translateY(3px);
+  }
+
+  .explorer-drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 80;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .explorer-drag-ghost-inner {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+    min-block-size: 28px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: color-mix(in oklab, var(--bg-elevated) 92%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-md);
+    color: var(--fg);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    white-space: nowrap;
+    overflow: hidden;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .explorer-drag-ghost-inner > svg {
+    flex-shrink: 0;
+  }
+
+  .explorer-drag-ghost[data-drop-valid='true'] .explorer-drag-ghost-inner {
+    border-color: var(--accent);
+    box-shadow:
+      var(--shadow-md),
+      0 0 0 1px color-mix(in oklab, var(--accent) 32%, transparent);
+  }
+
+  .explorer-drag-ghost[data-drop-valid='false'] .explorer-drag-ghost-inner {
+    opacity: 0.86;
   }
 
   .explorer-row:has(.explorer-rename) {
@@ -947,6 +1084,9 @@
 
   .explorer-group {
     position: relative;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      opacity var(--dur-fast) var(--ease-out);
   }
 
   .explorer-group::before {
@@ -957,12 +1097,28 @@
     background: var(--border-strong);
     pointer-events: none;
     z-index: 1;
-    transition: background-color var(--dur-fast) var(--ease-out);
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      width var(--dur-fast) var(--ease-out);
   }
 
   .explorer-group[data-active]::before {
     background: var(--accent);
     width: 2px;
+  }
+
+  .explorer-group[data-drop-group] {
+    background: color-mix(in oklab, var(--accent) 7%, transparent);
+    border-radius: var(--radius-xs);
+  }
+
+  .explorer-group[data-drop-group]::before {
+    background: var(--accent);
+    width: 2px;
+  }
+
+  .explorer-group[data-dragging-source-group] {
+    opacity: 0.45;
   }
 
   .explorer-group > .explorer-message {
@@ -4102,6 +4258,9 @@
     .toast {
       animation: mivark-slide-up var(--dur-med) var(--ease-out) both;
     }
+    .explorer-drag-ghost-inner {
+      animation: explorer-ghost-in var(--dur-fast) var(--ease-out) both;
+    }
     [popover].app-menu-popover {
       opacity: 0;
       transition: opacity, translate, display, overlay;
@@ -4144,11 +4303,27 @@
     }
   }
 
+  @keyframes explorer-ghost-in {
+    from {
+      opacity: 0;
+      transform: scale(0.94);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1.02);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .status-update-progress {
       --progress-bar-indeterminate-animation-duration: 10s;
     }
     .explorer-chevron,
+    .explorer-row,
+    .explorer-group,
+    .explorer-group::before,
+    .explorer-body,
+    .explorer-drag-ghost-inner,
     .move-tree-row,
     .move-tree-toggle,
     .move-tree-chevron,
@@ -4168,6 +4343,10 @@
       transition: none !important;
       animation: none !important;
     }
+    .explorer-row[data-yield='up'],
+    .explorer-row[data-yield='down'] {
+      transform: none !important;
+    }
     .status-update-button,
     .status-update-spinner {
       animation: none !important;
@@ -4177,6 +4356,7 @@
   @media (forced-colors: active) {
     .tab.active,
     .explorer-row.active,
+    .explorer-drag-ghost-inner,
     .modal,
     .context-menu,
     .app-menu-list,
@@ -4187,10 +4367,22 @@
     }
 
     .explorer-row.active,
+    .explorer-row[data-drop-target],
     .move-tree-row[aria-selected='true'],
     .tab.active {
       outline: 2px solid Highlight;
       outline-offset: -2px;
+    }
+
+    .explorer-row-slot[data-drop-edge]::before,
+    .explorer-row-slot[data-drop-edge]::after {
+      background: Highlight;
+    }
+
+    .explorer-drag-ghost-inner {
+      border-color: Highlight;
+      background: Canvas;
+      color: CanvasText;
     }
 
     .icon-button.active,
