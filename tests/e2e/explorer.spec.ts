@@ -450,9 +450,17 @@ test.describe('workspace explorer', () => {
     await row('notes').press('Shift+F10');
     await page.getByRole('menuitem', { name: '移动到…' }).click();
     const picker = page.getByRole('dialog', { name: '移动「notes」到' });
-    await expect(picker.getByRole('button', { name: 'notes', exact: true })).toHaveCount(0);
+    await expect(picker.getByRole('treeitem', { name: 'proj', exact: true })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await expect(picker.getByRole('treeitem', { name: 'notes', exact: true })).toHaveCount(0);
     await expect(picker.getByRole('button', { name: '移动到此处' })).toBeDisabled();
-    await picker.getByRole('button', { name: 'archive' }).click();
+    await picker.getByRole('treeitem', { name: 'archive', exact: true }).click();
+    await expect(picker.getByRole('treeitem', { name: 'archive', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     await picker.getByRole('button', { name: '移动到此处' }).click();
     await expect(tab).toHaveAttribute('title', '/proj/archive/notes/data.json');
     await expect(page.getByTestId('tab')).toHaveCount(1);
