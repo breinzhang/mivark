@@ -408,5 +408,15 @@
   "currentMatch": "現在の一致項目",
   "matchOnLine": "行番号",
   "controlCharacter": "制御文字",
-  "close": "閉じる"
+  "close": "閉じる",
+  "updateDownloadingVersion": "v{version} をダウンロード中",
+  "updateDownloading": "アップデートをダウンロード中",
+  "updateProgressLabel": "アップデートのダウンロード進行状況",
+  "updateReadyButton": "v{version} に更新",
+  "updateReadyButtonGeneric": "今すぐ更新",
+  "updateReadyTooltip": "クリックしてダウンロード済みのアップデートをインストールし再起動します",
+  "updateReadyAnnounce": "バージョン {version} の準備が完了しました。ステータスバーの更新ボタンから更新できます。",
+  "updateReadyAnnounceGeneric": "アップデートの準備が完了しました。ステータスバーの更新ボタンから更新できます。",
+  "updateInstalling": "更新中…",
+  "updateInstallFailed": "アップデートに失敗しました：{error}"
 }

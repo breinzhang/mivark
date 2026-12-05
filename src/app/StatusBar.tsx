@@ -4,6 +4,7 @@ import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
 import { isMac } from '../shared/fileActions';
 import { ThemePicker } from './ThemePicker';
+import { UpdateStatus } from './UpdateStatus';
 
 const KIND_LABEL = { markdown: 'Markdown', json: 'JSON', pdf: 'PDF' };
 function Clock(): React.ReactElement {
@@ -46,30 +47,33 @@ export function StatusBar(): React.ReactElement {
 
   return (
     <footer className="status-bar" data-testid="status-bar">
-      <button
-        type="button"
-        className="icon-button"
-        aria-label={sidebarLabel}
-        title={`${sidebarLabel} (${isMac ? '⌘⇧E' : 'Ctrl+Shift+E'})`}
-        aria-keyshortcuts={hasWorkspace ? `${isMac ? 'Meta' : 'Control'}+Shift+E` : undefined}
-        aria-expanded={hasWorkspace && explorerVisible}
-        aria-controls={hasWorkspace ? 'workspace-explorer' : undefined}
-        disabled={!hasWorkspace}
-        onClick={() => void runMenuAction('toggle-sidebar')}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="15"
-          height="15"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          aria-hidden="true"
+      <div className="status-left">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={sidebarLabel}
+          title={`${sidebarLabel} (${isMac ? '⌘⇧E' : 'Ctrl+Shift+E'})`}
+          aria-keyshortcuts={hasWorkspace ? `${isMac ? 'Meta' : 'Control'}+Shift+E` : undefined}
+          aria-expanded={hasWorkspace && explorerVisible}
+          aria-controls={hasWorkspace ? 'workspace-explorer' : undefined}
+          disabled={!hasWorkspace}
+          onClick={() => void runMenuAction('toggle-sidebar')}
         >
-          <rect x="2" y="3" width="20" height="18" rx="3" />
-          <path d="M9 3v18" />
-        </svg>
-      </button>
+          <svg
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            aria-hidden="true"
+          >
+            <rect x="2" y="3" width="20" height="18" rx="3" />
+            <path d="M9 3v18" />
+          </svg>
+        </button>
+        <UpdateStatus />
+      </div>
       <div className="status-right">
         <span className="status-document" title={details}>
           {details}

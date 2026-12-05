@@ -408,5 +408,15 @@
   "currentMatch": "Current match",
   "matchOnLine": "on line",
   "controlCharacter": "Control character",
-  "close": "Close"
+  "close": "Close",
+  "updateDownloadingVersion": "Downloading v{version}",
+  "updateDownloading": "Downloading update",
+  "updateProgressLabel": "Update download progress",
+  "updateReadyButton": "Update to v{version}",
+  "updateReadyButtonGeneric": "Update now",
+  "updateReadyTooltip": "Click to install the downloaded update and restart",
+  "updateReadyAnnounce": "Version {version} is ready. Use the status bar update button to install.",
+  "updateReadyAnnounceGeneric": "Update is ready. Use the status bar update button to install.",
+  "updateInstalling": "Updating…",
+  "updateInstallFailed": "Update failed: {error}"
 }

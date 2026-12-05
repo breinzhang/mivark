@@ -1,3 +1,4 @@
+import { isUpdateState, type UpdateState } from '../shared/types';
 import { describeGuardBanner } from '../documents/model';
 import { describeGuardReasons } from '../features/markdown/guard';
 import { t } from '../shared/i18n/locale';
@@ -74,6 +75,11 @@ export default function App(): React.ReactElement {
       requestWindowClose: () => useAppStore.getState().requestWindowClose(),
       restoreLastSession: () => useAppStore.getState().restoreLastSession(() => true),
       setPref: updatePrefs,
+      updateState: () => useAppStore.getState().appUpdate,
+      setUpdateState: (next: UpdateState) => {
+        if (isUpdateState(next)) useAppStore.getState().setAppUpdate(next);
+      },
+      checkForUpdate: (manual?: boolean) => useAppStore.getState().checkForUpdate(manual),
     };
     return () => {
       delete (window as unknown as Record<string, unknown>).__mivark;

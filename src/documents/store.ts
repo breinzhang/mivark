@@ -2,7 +2,9 @@ import { t } from '../shared/i18n/locale';
 import { create } from 'zustand';
 import { invoke, type WorkspaceAction } from '../shared/ipc';
 import {
+  INITIAL_UPDATE_STATE,
   isFileError,
+  isUpdateState,
   type JsonMode,
   type GuardReason,
   type MarkdownMode,
@@ -12,6 +14,7 @@ import {
   type TextFileKind,
   type UnsavedSessionSnapshot,
   type UnsavedTabSnapshot,
+  type UpdateState,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { getTheme, type ThemeId } from '../shared/themes';
@@ -156,6 +159,7 @@ const nextId = () => `doc-${Date.now().toString(36)}-${idCounter++}`;
 
 // Serialize disk changes per document so saves and reloads use the latest identity.
 const saveQueues = new Map<string, Promise<unknown>>();
+let updateRevision = 0;
 
 function serializeDiskChange<T>(docId: string, task: () => Promise<T>): Promise<T> {
   const prev = saveQueues.get(docId) ?? Promise.resolve();
@@ -222,6 +226,11 @@ export interface AppStore {
   workspaceDir: string | null;
   explorerVisible: boolean;
   settingsOpen: boolean;
+  appUpdate: UpdateState;
+  setAppUpdate(update: UpdateState): void;
+  syncUpdateState(): Promise<void>;
+  checkForUpdate(manual?: boolean): Promise<void>;
+  installUpdate(): Promise<void>;
 
   // actions
   openPaths(
@@ -738,6 +747,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     workspaceDir: null,
     explorerVisible: true,
     settingsOpen: false,
+    appUpdate: INITIAL_UPDATE_STATE,
 
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
@@ -900,6 +910,71 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     syncUnsavedSession: async () => {
       const snapshot = buildUnsavedSessionSnapshot(get());
       await invoke('save_unsaved_session', { snapshot }).catch(() => undefined);
+    },
+
+    setAppUpdate: (appUpdate) => {
+      if (isUpdateState(appUpdate)) {
+        updateRevision++;
+        set({ appUpdate });
+      }
+    },
+
+    syncUpdateState: async () => {
+      const rev = updateRevision;
+      try {
+        const next = await invoke('get_update_state');
+        if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+      } catch {
+        /* ignore when updater state is unavailable */
+      }
+    },
+
+    checkForUpdate: async (manual = false) => {
+      const rev = updateRevision;
+      try {
+        const next = await invoke('check_for_update', manual ? { manual: true } : undefined);
+        if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+      } catch (error) {
+        if (manual) {
+          const message = isFileError(error)
+            ? describeFileError(error)
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          get().pushToast(t('updateInstallFailed', { error: message }));
+        }
+      }
+    },
+
+    installUpdate: async () => {
+      const previous = get().appUpdate;
+      if (previous.status !== 'ready') return;
+      set({
+        appUpdate: {
+          ...previous,
+          status: 'installing',
+          error: null,
+        },
+      });
+      flushAllEditors();
+      await get().syncUnsavedSession();
+      try {
+        await invoke('install_update');
+      } catch (error) {
+        const message = isFileError(error)
+          ? describeFileError(error)
+          : error instanceof Error
+            ? error.message
+            : String(error);
+        set({
+          appUpdate: {
+            ...previous,
+            status: 'ready',
+            error: message,
+          },
+        });
+        get().pushToast(t('updateInstallFailed', { error: message }));
+      }
     },
 
     restoreUnsavedSession: async (canRestore) => {

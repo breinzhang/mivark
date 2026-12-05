@@ -175,6 +175,7 @@
       --markdown-table-line: var(--border);
       --scrollbar-thumb: #3c414d;
       --scrollbar-track: #e6e8ee;
+      --update-track-bg: color-mix(in oklab, var(--fg) 28%, transparent);
     }
 
     html[data-theme='dark'] {
@@ -183,6 +184,7 @@
       --border-strong: #9fa3b2;
       --scrollbar-thumb: #b8bcc9;
       --scrollbar-track: #141416;
+      --update-track-bg: color-mix(in oklab, var(--fg) 30%, transparent);
     }
   }
 }
@@ -1017,11 +1019,187 @@
     min-block-size: 30px;
   }
 
+  .status-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
   .status-right {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 10px;
     min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .sr-only {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .status-update {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    max-width: 100%;
+    padding-inline-start: 10px;
+    border-inline-start: 1px solid var(--border);
+    min-block-size: 24px;
+    color: var(--fg-secondary);
+  }
+
+  .status-update-icon {
+    flex: none;
+    color: var(--accent);
+  }
+
+  .status-update-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status-update-percent {
+    flex: none;
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+    min-inline-size: 3ch;
+    text-align: end;
+  }
+
+  .status-update-progress {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    container-type: inline-size;
+    flex: none;
+    inline-size: clamp(56px, 12vw, 108px);
+    block-size: 6px;
+    --progress-bar-radius: 999px;
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.5s;
+    border-radius: var(--progress-bar-radius);
+    background: var(--update-track-bg, color-mix(in oklab, var(--fg) 15%, transparent));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--border) 65%, transparent);
+  }
+
+  .status-update-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .status-update-progress::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size var(--dur-med) var(--ease-out);
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+
+  .status-update-progress::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size var(--dur-med) var(--ease-out);
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+
+  .status-update-progress:indeterminate {
+    --progress-bar-animation: var(
+      --progress-bar-indeterminate-animation,
+      mivark-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite
+        linear
+    );
+  }
+
+  .status-update-progress:dir(rtl) {
+    --progress-bar-indeterminate-animation: mivark-progress-indeterminate
+      var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+  }
+
+  @keyframes mivark-progress-indeterminate {
+    from,
+    to {
+      inline-size: var(--progress-bar-indeterminate-size);
+      margin-right: auto;
+    }
+    from {
+      translate: -100%;
+    }
+    to {
+      translate: 100cqi;
+    }
+  }
+
+  .status-update-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    min-block-size: 24px;
+    padding: 2px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--accent-contrast);
+    font-size: 0.75rem;
+    font-weight: 560;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out),
+      opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .status-update-button .status-update-icon {
+    color: currentColor;
+  }
+
+  .status-update-button-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .status-update-button:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+
+  .status-update-button:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .status-update-button:disabled {
+    opacity: 0.72;
+    cursor: default;
+  }
+
+  .status-update-spinner {
+    animation: mivark-spin 0.9s linear infinite;
+  }
+
+  @keyframes mivark-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .status-document {
@@ -1047,6 +1225,12 @@
   .status-theme-trigger[aria-expanded='true'] {
     background: var(--bg-hover);
     color: var(--fg);
+  }
+
+  @media (max-width: 560px) {
+    .status-bar:has(.status-update) .status-document {
+      display: none;
+    }
   }
 
   /* ---------- welcome ---------- */
@@ -2751,6 +2935,9 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    .status-update-button {
+      animation: mivark-pop var(--dur-med) var(--ease-out) both;
+    }
     .modal {
       animation: mivark-pop var(--dur-med) var(--ease-out) both;
     }
@@ -2778,14 +2965,22 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .status-update-progress {
+      --progress-bar-indeterminate-animation-duration: 10s;
+    }
     .explorer-chevron,
     .json-visual-chevron::before,
     button,
     .tab,
     .tab-close,
     .icon-button,
-    .welcome-action {
+    .welcome-action,
+    .status-update-button {
       transition: none !important;
+    }
+    .status-update-button,
+    .status-update-spinner {
+      animation: none !important;
     }
   }
 
@@ -2795,7 +2990,8 @@
     .modal,
     .context-menu,
     .toast,
-    .welcome-action {
+    .welcome-action,
+    .status-update-button {
       border: 1px solid ButtonBorder;
     }
 

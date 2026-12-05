@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
-import type {
-  FileError,
-  FileIdentity,
-  OpenResult,
-  UnsavedSessionSnapshot,
+import {
+  INITIAL_UPDATE_STATE,
+  type FileError,
+  type FileIdentity,
+  type OpenResult,
+  type UnsavedSessionSnapshot,
 } from '../../src/shared/types';
 import { useAppStore } from '../../src/documents/store';
 import { fileKindForPath, isDirty, newUntitledMarkdown } from '../../src/documents/model';
@@ -118,6 +119,9 @@ function makeBackend(files: Map<string, MockFile>): IpcBackend {
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
     workspace_file_action: () => Promise.resolve(null),
+    get_update_state: () => Promise.resolve(INITIAL_UPDATE_STATE),
+    check_for_update: () => Promise.resolve(INITIAL_UPDATE_STATE),
+    install_update: () => Promise.resolve(),
   };
 }
 

@@ -14,6 +14,7 @@ import type {
   RecentEntry,
   TextFileKind,
   UnsavedSessionSnapshot,
+  UpdateState,
 } from './types';
 
 import type { Locale } from './i18n/messages';
@@ -86,6 +87,9 @@ export interface IpcBackend {
   pick_folder(): Promise<string | null>;
   list_directory(args: { path: string }): Promise<DirListing>;
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
+  get_update_state(): Promise<UpdateState>;
+  check_for_update(args?: { manual?: boolean }): Promise<UpdateState>;
+  install_update(): Promise<void>;
 }
 
 export type IpcCommand = keyof IpcBackend;

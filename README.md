@@ -152,6 +152,7 @@ When automated publishing is enabled on `main`, pushing a version-bump commit tr
   ```
 - Maintainers can run the **Release** workflow manually via `workflow_dispatch` with `publish` unchecked to test cross-platform builds and download the `distribution` artifact without publishing.
 - Apple Developer ID signing/notarization and Windows Authenticode signing are both optional: leave their secrets unset for ad-hoc / unsigned builds, or configure them to enable signed releases.
+- In-app auto-updates are enabled when both `vars.TAURI_UPDATER_PUBKEY` and `secrets.TAURI_SIGNING_PRIVATE_KEY` (plus optional `secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) are configured from `npx tauri signer generate`; the workflow then signs updater bundles and publishes `latest.json`.
 
 ## Contributing
 

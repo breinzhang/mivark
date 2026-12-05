@@ -9,6 +9,7 @@ mod menu;
 mod paths;
 mod session;
 mod types;
+mod updater;
 mod watch;
 mod workspace;
 
@@ -111,6 +112,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             // Second launch: forward paths with the invoking process’s cwd.
             let state: State<AppState> = app.state();
@@ -125,6 +127,7 @@ pub fn run() {
             }
         }))
         .manage(commands::AppState::new())
+        .manage(updater::UpdaterManager::new())
         .register_uri_scheme_protocol("mdasset", asset_protocol)
         // Unsaved-changes guard (R03): intercept close requests; windows the
         // user has confirmed (frontend `confirm_close`) close immediately.
@@ -176,6 +179,9 @@ pub fn run() {
             commands::pick_folder,
             commands::list_directory,
             workspace::workspace_file_action,
+            updater::get_update_state,
+            updater::check_for_update,
+            updater::install_update,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

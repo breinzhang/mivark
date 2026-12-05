@@ -184,3 +184,48 @@ export const JSON_VISUAL_LIMITS = {
   /** Preview truncation length. */
   previewLength: 320,
 } as const;
+
+export type UpdateStatus = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  version: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  notes: string | null;
+  error: string | null;
+}
+
+export const INITIAL_UPDATE_STATE: UpdateState = {
+  status: 'idle',
+  version: null,
+  downloadedBytes: 0,
+  totalBytes: null,
+  percent: null,
+  notes: null,
+  error: null,
+};
+
+const UPDATE_STATUSES = new Set<UpdateStatus>([
+  'idle',
+  'checking',
+  'downloading',
+  'ready',
+  'installing',
+]);
+
+export function isUpdateState(value: unknown): value is UpdateState {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.status === 'string' &&
+    UPDATE_STATUSES.has(candidate.status as UpdateStatus) &&
+    (candidate.version === null || typeof candidate.version === 'string') &&
+    typeof candidate.downloadedBytes === 'number' &&
+    (candidate.totalBytes === null || typeof candidate.totalBytes === 'number') &&
+    (candidate.percent === null || typeof candidate.percent === 'number') &&
+    (candidate.notes === null || typeof candidate.notes === 'string') &&
+    (candidate.error === null || typeof candidate.error === 'string')
+  );
+}

@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../../src/app/App';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
+import { INITIAL_UPDATE_STATE } from '../../src/shared/types';
 import { useAppStore } from '../../src/documents/store';
 
 // jsdom cannot host ProseMirror/CodeMirror: the mode switch still renders,
@@ -65,6 +66,9 @@ function markdownOnlyBackend(): IpcBackend {
     pick_folder: () => Promise.resolve(null),
     list_directory: () => Promise.resolve({ path: '/', entries: [], truncated: false }),
     workspace_file_action: () => Promise.resolve(null),
+    get_update_state: () => Promise.resolve(INITIAL_UPDATE_STATE),
+    check_for_update: () => Promise.resolve(INITIAL_UPDATE_STATE),
+    install_update: () => Promise.resolve(),
   };
 }
 

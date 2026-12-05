@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
 import { isDirty, isTextDocument } from '../documents/model';
 import { PROJECTS_KEY, useAppStore } from '../documents/store';
-import { isFileError, type RecentEntry } from '../shared/types';
+import { isFileError, isUpdateState, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { fireOnce } from './actionDedup';
 
@@ -54,7 +54,12 @@ export function useAppEvents(): void {
     };
     window.addEventListener('storage', onStorage);
     const stopStorage = () => window.removeEventListener('storage', onStorage);
-    if (!isTauriRuntime()) return stopStorage;
+    if (!isTauriRuntime()) {
+      if (hasInjectedBackend()) {
+        void useAppStore.getState().checkForUpdate(false);
+      }
+      return stopStorage;
+    }
     let disposed = false;
     const unlisten: UnlistenFn[] = [stopStorage];
 
@@ -64,7 +69,7 @@ export function useAppEvents(): void {
           listen<unknown>(
             event,
             (e) => handler(e.payload),
-            event === 'mivark://external-change'
+            event === 'mivark://external-change' || event === 'mivark://update-state'
               ? undefined
               : {
                   target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
@@ -148,6 +153,22 @@ export function useAppEvents(): void {
       const a = action as Parameters<typeof runMenuAction>[0];
       fireOnce(a, () => void runMenuAction(a));
     }).catch(() => undefined);
+
+    void listen('mivark://update-state', (payload) => {
+      if (!disposed && isUpdateState(payload)) {
+        useAppStore.getState().setAppUpdate(payload);
+      }
+    })
+      .then(() => {
+        if (disposed) return;
+        const store = useAppStore.getState();
+        if (label === 'main') {
+          void store.checkForUpdate(false);
+        } else {
+          void store.syncUpdateState();
+        }
+      })
+      .catch(() => undefined);
 
     void listen('mivark://external-change', (payload) => {
       const p = payload as { path?: string } | null;

@@ -152,6 +152,7 @@ npm run test:e2e:web
   ```
 - 维护者可在 GitHub Actions 手动运行 **Release** 工作流并保持 `publish` 未勾选，下载 `distribution` 产物进行演练验证。
 - macOS Apple Developer ID 签名/公证与 Windows Authenticode 签名均为可选项：不配置对应 Secrets 时自动走免费 ad-hoc / 未签名构建；配置完整 Secrets 后自动启用正式签名流程。
+- 配置通过 `npx tauri signer generate` 生成的 `vars.TAURI_UPDATER_PUBKEY` 与 `secrets.TAURI_SIGNING_PRIVATE_KEY`（可选 `secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）后，发布流水线会自动生成签名更新包与 `latest.json` 以启用应用内自动更新。
 
 ## 参与贡献
 
