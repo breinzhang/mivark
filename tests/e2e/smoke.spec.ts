@@ -600,10 +600,10 @@ test('JSON form pages a 100k-record branch and expands nested values in place', 
 test('JSON over 8 MiB explains the visual limit and keeps raw mode available', async ({ page }) => {
   await page.goto('/');
   await page.waitForFunction(() => '__mivark' in window);
-  // This file exceeds the visual limit but still fits the editable raw view.
+  // Use just over 8 MiB without making CodeMirror lay out one enormous line.
   await page.evaluate(() => {
-    const big =
-      '{"rows":[' + Array(500000).fill('{"i":1,"pad":"xxxxxxxxxxxxxxxxxxxx"}').join(',') + ']}';
+    const row = `{"pad":"${'x'.repeat(4096)}"}`;
+    const big = '{"rows":[\n' + Array<string>(2048).fill(row).join(',\n') + '\n]}';
     (
       window as unknown as { __MIVARK_MOCK_FILES__: Record<string, { kind: string; text: string }> }
     ).__MIVARK_MOCK_FILES__['/docs/huge.json'] = {
@@ -619,7 +619,8 @@ test('JSON over 8 MiB explains the visual limit and keeps raw mode available', a
   await expect(page.getByTestId('json-visual-disabled')).toContainText('8 MiB');
   // Back to raw: original text view still available, file untouched.
   await page.getByTestId('json-mode-raw').click();
-  await expect(page.locator('.cm-content').first()).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId('json-raw').locator('.cm-content')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
 });
 
 test('invalid json shows error and keeps raw (T-011 shape)', async ({ page }) => {
