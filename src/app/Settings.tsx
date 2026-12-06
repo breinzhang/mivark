@@ -14,6 +14,7 @@ export function Settings(): React.ReactElement | null {
   const open = useAppStore((s) => s.settingsOpen && !s.modal);
   const heading = useId();
   const autoUpdateId = useId();
+  const showHiddenFilesId = useId();
   const prefs = useAppStore((s) => s.prefs);
   const update = useAppStore((s) => s.updatePrefs);
   const [fonts, setFonts] = useState<string[]>([]);
@@ -98,6 +99,15 @@ export function Settings(): React.ReactElement | null {
             value={prefs.autoSaveDelay}
             onChange={(e) => update({ autoSaveDelay: Number(e.target.value) })}
           />
+        </label>
+        <label className="settings-row settings-checkbox" htmlFor={showHiddenFilesId}>
+          <input
+            id={showHiddenFilesId}
+            type="checkbox"
+            checked={prefs.showHiddenFiles}
+            onChange={(event) => update({ showHiddenFiles: event.target.checked })}
+          />
+          {t('showHiddenFiles')}
         </label>
       </div>
       <fieldset className="settings-section">

@@ -83,6 +83,7 @@ export interface Prefs {
   fontSize: number;
   autoSave: boolean;
   autoSaveDelay: number;
+  showHiddenFiles: boolean;
   showSelectionToolbar: boolean;
   showBlockEditButtons: boolean;
   autoUpdate: boolean;
@@ -97,6 +98,7 @@ const DEFAULT_PREFS: Prefs = {
   fontSize: 16,
   autoSave: false,
   autoSaveDelay: 1500,
+  showHiddenFiles: true,
   showSelectionToolbar: true,
   showBlockEditButtons: true,
   autoUpdate: true,
@@ -130,6 +132,10 @@ function loadPrefs(): Prefs {
         ...stored,
         fontFamily: stored.fontFamily ?? '',
         theme: getTheme(stored.theme)?.id ?? preferredTheme,
+        showHiddenFiles:
+          typeof stored.showHiddenFiles === 'boolean'
+            ? stored.showHiddenFiles
+            : DEFAULT_PREFS.showHiddenFiles,
         showSelectionToolbar:
           typeof stored.showSelectionToolbar === 'boolean'
             ? stored.showSelectionToolbar
@@ -235,7 +241,6 @@ async function rebindDocumentRoot(documentId: string, path: string): Promise<boo
 
 export interface MarkdownPrintSnapshot {
   documentId: string;
-  name: string | null;
   text: string;
 }
 
@@ -1461,7 +1466,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       set({
         markdownPrint: {
           documentId: doc.id,
-          name: doc.file?.displayName ?? null,
           text: flushEditor(doc.id, 'snapshot') ?? doc.canonicalText,
         },
       });

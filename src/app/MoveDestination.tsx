@@ -16,6 +16,7 @@ import {
   relativePath,
 } from '../shared/fileActions';
 import { useTranslation } from '../shared/i18n/react';
+import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 import { isFileError, type DirEntry } from '../shared/types';
 import { Dialog } from './Dialog';
@@ -273,11 +274,13 @@ function FolderBranch({
 function MoveDestinationContent({
   root,
   source,
+  showHiddenFiles,
   cancel,
   move,
 }: {
   root: string;
   source: string;
+  showHiddenFiles: boolean;
   cancel(): void;
   move(directory: string): void;
 }): React.ReactElement {
@@ -319,7 +322,7 @@ function MoveDestinationContent({
     }
     for (const { path, attempt } of pending) {
       const key = `${attempt}:${path}`;
-      void invoke('list_directory', { path }).then(
+      void invoke('list_directory', { path, showHiddenFiles }).then(
         (listing) => {
           inFlightRef.current.delete(key);
           if (!mountedRef.current) return;
@@ -358,7 +361,7 @@ function MoveDestinationContent({
         },
       );
     }
-  }, [cache, source]);
+  }, [cache, source, showHiddenFiles]);
 
   const visibleNodes = useMemo(
     () => buildVisibleNodes(root, expanded, cache),
@@ -573,5 +576,12 @@ export function MoveDestination(props: {
   cancel(): void;
   move(directory: string): void;
 }): React.ReactElement {
-  return <MoveDestinationContent key={`${props.root}\0${props.source}`} {...props} />;
+  const showHiddenFiles = useAppStore((s) => s.prefs.showHiddenFiles);
+  return (
+    <MoveDestinationContent
+      key={`${props.root}\0${props.source}\0${showHiddenFiles}`}
+      showHiddenFiles={showHiddenFiles}
+      {...props}
+    />
+  );
 }

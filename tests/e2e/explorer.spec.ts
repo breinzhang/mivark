@@ -4,6 +4,46 @@ import type { DirListing } from '../../src/shared/types';
 import type { MockFile } from './helpers/mock-ipc';
 import { installMockIpc, readMockFile } from './helpers/mock-ipc';
 
+test('hidden entries are shown by default and the setting persists', async ({ page }) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/.root.md': { kind: 'markdown', text: '# Hidden file' },
+      '/proj/.hidden-folder/content.md': { kind: 'markdown', text: '# Hidden folder' },
+      '/proj/notes/.nested.md': { kind: 'markdown', text: '# Hidden nested file' },
+      '/proj/notes/visible.md': { kind: 'markdown', text: '# Visible file' },
+    },
+  });
+  await page.goto('/');
+  const openFolder = page.getByRole('button', { name: /打开文件夹/ });
+  await openFolder.click();
+  const explorer = page.getByTestId('explorer');
+  const row = (name: string) => explorer.getByRole('treeitem', { name, exact: true });
+  await row('notes').click();
+  const hiddenEntries = [row('.root.md'), row('.hidden-folder'), row('.nested.md')];
+  for (const entry of hiddenEntries) await expect(entry).toBeVisible();
+
+  const settings = page.getByRole('dialog', { name: '设置' });
+  const checkbox = settings.getByRole('checkbox', { name: '显示隐藏文件和文件夹' });
+  const done = settings.getByRole('button', { name: '完成' });
+  await page.keyboard.press('ControlOrMeta+,');
+  await expect(checkbox).toBeChecked();
+  await checkbox.uncheck();
+  await done.click();
+  for (const entry of hiddenEntries) await expect(entry).toHaveCount(0);
+  await expect(row('visible.md')).toBeVisible();
+
+  await page.reload();
+  await openFolder.click();
+  await row('notes').click();
+  await expect(row('visible.md')).toBeVisible();
+  for (const entry of hiddenEntries) await expect(entry).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+,');
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.check();
+  await done.click();
+  for (const entry of hiddenEntries) await expect(entry).toBeVisible();
+});
+
 /**
  * Workspace explorer E2E (user report 2026-11-03): VSCode-style directory
  * management — single click previews on the right, double click pins.

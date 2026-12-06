@@ -35,6 +35,7 @@ coverage/
 
 # project documentation, kept locally only (not part of the repository)
 Docs/
+/AGENTS.md
 
 # Generated release payloads and license copies
 /packaging/npm-platforms/*/payload/

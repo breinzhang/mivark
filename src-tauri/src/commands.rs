@@ -1491,10 +1491,11 @@ fn directory_entry(
 }
 
 /// List supported entries for an already-authorized directory. An explicitly
-/// revealed child counts toward the cap and can be a dotfile.
+/// revealed child counts toward the cap when it matches the visibility setting.
 fn list_dir_entries(
     path: &Path,
     reveal_child: Option<&Path>,
+    show_hidden_files: bool,
 ) -> Result<crate::types::DirListing, FileError> {
     let meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
     if !meta.is_dir() {
@@ -1504,9 +1505,15 @@ fn list_dir_entries(
             false,
         ));
     }
-    // An explicitly revealed child can be hidden or outside the listing cap.
+    let visible = |child: &Path| {
+        show_hidden_files
+            || !child
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+    };
+    // Include the reveal target even when it is outside the listing cap.
     let revealed = reveal_child
-        .filter(|child| child.parent() == Some(path))
+        .filter(|child| child.parent() == Some(path) && visible(child))
         .and_then(|child| {
             let meta = std::fs::symlink_metadata(child).ok()?;
             directory_entry(child, meta.file_type(), || meta.len())
@@ -1517,9 +1524,7 @@ fn list_dir_entries(
     for item in read {
         let Ok(item) = item else { continue };
         let child = item.path();
-        if item.file_name().to_string_lossy().starts_with('.')
-            || reveal_child == Some(child.as_path())
-        {
+        if !visible(&child) || reveal_child == Some(child.as_path()) {
             continue;
         }
         let Ok(ft) = item.file_type() else { continue };
@@ -1550,11 +1555,16 @@ fn list_dir_entries(
 pub async fn list_directory(
     path: String,
     reveal_child: Option<PathBuf>,
+    show_hidden_files: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<crate::types::DirListing, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
     tauri::async_runtime::spawn_blocking(move || {
-        list_dir_entries(&canonical, reveal_child.as_deref())
+        list_dir_entries(
+            &canonical,
+            reveal_child.as_deref(),
+            show_hidden_files.unwrap_or(true),
+        )
     })
     .await
     .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?
@@ -1926,15 +1936,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::write(dir.join("b.md"), b"# b").unwrap();
         std::fs::write(dir.join("a.json"), b"{}").unwrap();
-        std::fs::write(dir.join(".hidden"), b"x").unwrap();
+        std::fs::write(dir.join(".hidden.md"), b"# Hidden").unwrap();
+        std::fs::create_dir_all(dir.join(".hidden-dir")).unwrap();
         std::fs::write(dir.join("z.txt"), b"x").unwrap();
         dir
     }
 
     #[test]
-    fn listing_sorts_dirs_first_and_hides_dotfiles() {
+    fn listing_sorts_dirs_first_and_respects_hidden_visibility() {
         let dir = setup("sort");
-        let listing = list_dir_entries(&dir, None).unwrap();
+        let listing = list_dir_entries(&dir, Some(&dir.join(".hidden.md")), false).unwrap();
         let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "empty", "sub", "a.json", "b.md"]);
         assert!(listing.entries[..3].iter().all(|entry| entry.is_dir));
@@ -1947,6 +1958,24 @@ mod tests {
             Some(crate::types::FileKind::Markdown)
         );
         assert!(!listing.truncated);
+        let with_hidden = list_dir_entries(&dir, None, true).unwrap();
+        let names: Vec<&str> = with_hidden
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ".hidden-dir",
+                "alpha",
+                "empty",
+                "sub",
+                ".hidden.md",
+                "a.json",
+                "b.md"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1958,13 +1987,12 @@ mod tests {
         for i in 0..many {
             std::fs::write(dir.join(format!("f{i:05}.md")), b"x").unwrap();
         }
-        // remove earlier fixtures so only numbered files dominate the cap
-        let listing = list_dir_entries(&dir, None).unwrap();
+        let listing = list_dir_entries(&dir, None, true).unwrap();
         assert!(listing.truncated);
         assert_eq!(listing.entries.len(), DIRECTORY_LIST_CAP);
         let hidden = dir.join(".visible-on-request.md");
         std::fs::write(&hidden, b"# Hidden").unwrap();
-        let revealed = list_dir_entries(&dir, Some(&hidden)).unwrap();
+        let revealed = list_dir_entries(&dir, Some(&hidden), true).unwrap();
         assert_eq!(revealed.entries.len(), DIRECTORY_LIST_CAP);
         assert!(
             revealed
@@ -1973,7 +2001,7 @@ mod tests {
                 .any(|entry| entry.name == ".visible-on-request.md")
         );
         // A file path is not a directory.
-        let err = list_dir_entries(&dir.join("z.txt"), None).unwrap_err();
+        let err = list_dir_entries(&dir.join("z.txt"), None, true).unwrap_err();
         assert_eq!(err.code, FileErrorCode::InvalidPath);
         let _ = std::fs::remove_dir_all(&dir);
     }

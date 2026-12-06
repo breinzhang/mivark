@@ -25,6 +25,11 @@ export function MarkdownPrintPreview({
   const [printError, setPrintError] = useState(false);
   const tree = prepared?.result?.tree;
   const parseFailed = prepared?.result === null;
+  const error = printError
+    ? t('printDialogFailed')
+    : parseFailed
+      ? t('markdownPreparationFailed')
+      : null;
 
   useLayoutEffect(() => closeButton.current?.focus(), []);
 
@@ -73,39 +78,29 @@ export function MarkdownPrintPreview({
   }
 
   return (
-    <section className="markdown-print-preview" aria-labelledby="markdown-print-title">
-      <header className="markdown-print-controls">
-        <div>
-          <h1 id="markdown-print-title">{t('printPreview')}</h1>
-          <p>{snapshot.name ?? t('untitled')}</p>
-          <p role={printError || parseFailed ? 'alert' : 'status'}>
-            {printError
-              ? t('printDialogFailed')
-              : parseFailed
-                ? t('markdownPreparationFailed')
-                : !ready
-                  ? t('printPreparing')
-                  : null}
-          </p>
-        </div>
-        <button
-          ref={closeButton}
-          className="icon-button markdown-print-close"
-          type="button"
-          aria-label={t('closePrintPreview')}
-          title={t('closePrintPreview')}
-          onClick={dismiss}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="m6 6 12 12M18 6 6 18"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
-      </header>
+    <section
+      className="markdown-print-preview"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('printPreview')}
+    >
+      <button
+        ref={closeButton}
+        className="markdown-print-close"
+        type="button"
+        aria-label={t('closePrintPreview')}
+        title={t('closePrintPreview')}
+        onClick={dismiss}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="m6 6 12 12M18 6 6 18"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
       <button
         className="btn-primary markdown-print-trigger"
         type="button"
@@ -124,8 +119,14 @@ export function MarkdownPrintPreview({
           />
         </svg>
       </button>
+      <div className="markdown-print-error" role="alert">
+        {error}
+      </div>
       <div className="markdown-print-scroll" tabIndex={0} aria-label={t('printPreviewContent')}>
         <article ref={article} id="markdown-print-paper" className="reader">
+          <div className="markdown-print-status" role="status">
+            {!error && !ready ? t('printPreparing') : null}
+          </div>
           <Suspense fallback={null}>
             {tree && (
               <div data-print-content="">

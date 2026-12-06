@@ -744,6 +744,7 @@ function TreeRow({
 
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
   const t = useTranslation();
+  const showHiddenFiles = useAppStore((s) => s.prefs.showHiddenFiles);
   const { version, editing, newFolder, removeRows, revealChildren } = useTree();
   const revealChild = revealChildren.get(path);
   const [listing, setListing] = useState<DirListing | null>(null);
@@ -767,7 +768,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
 
   useEffect(() => {
     let cancelled = false;
-    void invoke('list_directory', { path, revealChild })
+    void invoke('list_directory', { path, revealChild, showHiddenFiles })
       .then((result) => {
         if (!cancelled) updateListing(result, null);
       })
@@ -777,7 +778,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
     return () => {
       cancelled = true;
     };
-  }, [path, attempt, version, revealChild]);
+  }, [path, attempt, version, revealChild, showHiddenFiles]);
 
   if (error !== null) {
     return (

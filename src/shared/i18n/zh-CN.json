@@ -120,6 +120,7 @@
   "autoSave": "自动保存已命名 Markdown 和 JSON",
   "autoSaveDelayMs": "自动保存延时（毫秒）",
   "autoSaveDelay": "自动保存延时",
+  "showHiddenFiles": "显示隐藏文件和文件夹",
   "richEditing": "富文本编辑",
   "softwareUpdates": "软件更新",
   "autoUpdate": "自动检查并下载更新",

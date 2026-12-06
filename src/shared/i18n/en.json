@@ -120,6 +120,7 @@
   "autoSave": "Autosave named Markdown and JSON files",
   "autoSaveDelayMs": "Autosave Delay (ms)",
   "autoSaveDelay": "Autosave Delay",
+  "showHiddenFiles": "Show hidden files and folders",
   "richEditing": "Rich Text Editing",
   "softwareUpdates": "Software Updates",
   "autoUpdate": "Automatically check for and download updates",

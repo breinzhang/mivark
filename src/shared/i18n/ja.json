@@ -120,6 +120,7 @@
   "autoSave": "名前の付いた Markdown と JSON ファイルを自動保存",
   "autoSaveDelayMs": "自動保存の待機時間（ミリ秒）",
   "autoSaveDelay": "自動保存の待機時間",
+  "showHiddenFiles": "隠しファイルとフォルダを表示",
   "richEditing": "リッチテキスト編集",
   "softwareUpdates": "ソフトウェアアップデート",
   "autoUpdate": "アップデートを自動で確認してダウンロード",

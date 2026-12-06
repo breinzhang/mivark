@@ -1,44 +1,33 @@
 .markdown-print-preview {
   position: fixed;
   inset: 0;
-  z-index: 10;
+  z-index: 130;
   display: flex;
   flex-direction: column;
   background: var(--bg-chrome);
 }
 
-.markdown-print-controls {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 24px;
-  border-block-end: 1px solid var(--border);
-  background: var(--bg-elevated);
+.markdown-print-close {
+  position: absolute;
+  inset-inline-end: 20px;
+  inset-block-start: 20px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-inline-size: 40px;
+  min-block-size: 40px;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: var(--shadow-md);
 }
 
-.markdown-print-controls h1,
-.markdown-print-controls p {
-  margin: 0;
+.markdown-print-close:hover {
+  background: var(--bg-subtle);
 }
 
-.markdown-print-controls h1 {
-  font-size: 1rem;
-}
-
-.markdown-print-controls p {
-  overflow-wrap: anywhere;
-  color: var(--fg-secondary);
-}
-
-.markdown-print-controls > div {
-  min-inline-size: 0;
-}
-
-.markdown-print-controls .markdown-print-close {
-  flex: none;
-  inline-size: 36px;
-  block-size: 36px;
+/* AppKit handles mouse events in the top 36px of a windowed macOS window. */
+html[data-chrome='macos']:not([data-window-fullscreen='true']) .markdown-print-close {
+  inset-block-start: 44px;
 }
 
 .markdown-print-trigger {
@@ -52,6 +41,23 @@
   block-size: 48px;
   padding: 0;
   border-radius: 50%;
+  box-shadow: var(--shadow-md);
+}
+
+.markdown-print-error {
+  position: absolute;
+  inset-inline-end: 20px;
+  inset-block-end: 80px;
+  z-index: 1;
+  max-inline-size: calc(100% - 40px);
+}
+
+.markdown-print-error:not(:empty) {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--fg);
   box-shadow: var(--shadow-md);
 }
 
@@ -137,8 +143,10 @@
   }
 
   #root:has(.markdown-print-preview) > .app-shell,
-  .markdown-print-controls,
+  .markdown-print-close,
   .markdown-print-trigger,
+  .markdown-print-error,
+  .markdown-print-status,
   .mermaid-render-staging {
     display: none;
   }

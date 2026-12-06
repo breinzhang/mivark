@@ -122,7 +122,11 @@ export interface IpcBackend extends Partial<
   forget_unsaved_tab(args: { id: string }): Promise<void>;
   load_unsaved_session(): Promise<UnsavedSessionSnapshot | null>;
   pick_folder(): Promise<string | null>;
-  list_directory(args: { path: string; revealChild?: string }): Promise<DirListing>;
+  list_directory(args: {
+    path: string;
+    revealChild?: string;
+    showHiddenFiles?: boolean;
+  }): Promise<DirListing>;
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
   get_update_state(): Promise<UpdateState>;
   check_for_update(args?: { manual?: boolean }): Promise<UpdateState>;

@@ -74,7 +74,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return 'image';
       return null;
     };
-    const listDir = (dir: string) => {
+    const listDir = (dir: string, showHiddenFiles = true) => {
       const dirs = new Set<string>();
       const filesIn = new Map<string, { kind: string; text: string }>();
       for (const [p, f] of Object.entries(files)) {
@@ -105,7 +105,11 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
             sizeBytes: f.text.length,
           })),
       ];
-      return { path: dir, entries, truncated: false };
+      return {
+        path: dir,
+        entries: showHiddenFiles ? entries : entries.filter((entry) => !entry.name.startsWith('.')),
+        truncated: false,
+      };
     };
     const attempts: string[] = [];
     const calls = {
@@ -192,7 +196,8 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         }
       },
       pick_folder: () => Promise.resolve('/proj'),
-      list_directory: ({ path }: { path: string }) => Promise.resolve(listDir(path)),
+      list_directory: ({ path, showHiddenFiles }: { path: string; showHiddenFiles?: boolean }) =>
+        Promise.resolve(listDir(path, showHiddenFiles)),
       workspace_file_action: ({ action }: { action: WorkspaceAction }) => {
         if (action.kind === 'create' && action.entry !== 'directory') {
           const extension = action.entry === 'json' ? 'json' : 'md';

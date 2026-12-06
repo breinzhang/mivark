@@ -36,9 +36,9 @@ async function state(page: Page) {
   });
 }
 
-async function open(page: Page, text: string) {
+async function open(page: Page, text: string, chrome?: 'windows' | 'macos') {
   await installMockIpc(page, { files: { [path]: { kind: 'markdown', text } } });
-  await page.goto('/');
+  await page.goto(chrome ? `/?chrome=${chrome}` : '/');
   await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(async (path) => {
     const { __mivark } = window as unknown as {
@@ -70,20 +70,24 @@ test('paginates the offline Markdown snapshot and returns to the editor', async 
     target.printCalls = 0;
     window.print = () => {
       target.printCalls += 1;
+      if (target.printCalls === 1) throw new Error('Print dialog unavailable');
     };
   });
-  await open(page, report);
+  await open(page, report, 'windows');
   await page.getByTestId('mode-source').click();
   await expect(page.locator('.cm-content')).toBeVisible();
   await page.locator('.cm-content').press('ControlOrMeta+End');
   await page.keyboard.insertText('\n\nUnsavedPrintMarker\n');
   await page.getByTestId('markdown-print').click();
 
-  const preview = page.getByRole('region', { name: '打印预览' });
+  const preview = page.getByRole('dialog', { name: '打印预览' });
   const print = preview.getByRole('button', { name: '打印 / 保存为 PDF…' });
   const close = preview.getByRole('button', { name: '关闭预览' });
   await expect(print).toBeEnabled({ timeout: 15_000 });
-  await expect(preview.locator('header').getByRole('status')).toBeEmpty();
+  await expect(preview.locator('header')).toHaveCount(0);
+  await expect(preview.getByText('打印样本.md', { exact: true })).toHaveCount(0);
+  await expect(preview.getByRole('status')).toBeEmpty();
+  await expect(close).toBeFocused();
   await expect(close).toHaveText('');
   await expect(print).toHaveText('');
   const { width, height } = page.viewportSize()!;
@@ -97,13 +101,19 @@ test('paginates the offline Markdown snapshot and returns to the editor', async 
     element.scrollTop = element.scrollHeight;
   });
   expect(await print.boundingBox()).toEqual(printBox);
+  expect(await close.boundingBox()).toEqual(closeBox);
+  await close.click({ trial: true });
   await expect(preview.getByText(/UnsavedPrintMarker/)).toBeAttached();
   await expect(preview.getByTestId('mermaid-diagram').locator('svg')).toBeAttached();
   await expect(preview.getByRole('img', { name: '本地图片' })).toHaveJSProperty('naturalWidth', 32);
   await expect(preview.getByRole('img', { name: '远程图片' })).toContainText('阻止');
   await expect(preview.getByRole('img', { name: '越界图片' })).toContainText('路径越界');
   await print.click();
-  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'printCalls'))).toBe(1);
+  const error = preview.getByRole('alert').filter({ hasText: '无法打开系统打印面板' });
+  await expect(error).toBeInViewport();
+  await print.click();
+  await expect(error).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'printCalls'))).toBe(2);
 
   if (browserName === 'chromium') {
     const pdf = await page.pdf({ format: 'A4' });
@@ -136,7 +146,7 @@ test('paginates the offline Markdown snapshot and returns to the editor', async 
     }
   } else {
     await page.emulateMedia({ media: 'print' });
-    await expect(preview.locator('header')).toBeHidden();
+    await expect(close).toBeHidden();
     await expect(print).toBeHidden();
     await expect(page.locator('.app-shell')).toBeHidden();
     await expect(preview.locator('thead')).toHaveCSS('display', 'table-header-group');
@@ -174,7 +184,7 @@ test('closing preview preserves clean text and still lets a rich edit synchroniz
   await page.keyboard.press('End');
   await page.keyboard.insertText(' RichDraft');
   await page.getByTestId('markdown-print').click();
-  const preview = page.getByRole('region', { name: '打印预览' });
+  const preview = page.getByRole('dialog', { name: '打印预览' });
   await expect(preview.getByText(/RichDraft/)).toBeAttached();
   await page.getByRole('button', { name: '关闭预览' }).click();
   await expect.poll(() => state(page)).toMatchObject({ dirty: true, mode: 'wysiwyg' });
@@ -193,7 +203,7 @@ test('keeps the localized Reader and its scroll position after print preview', a
     '',
     ...Array.from({ length: 70 }, () => 'A paragraph to make the document scroll.\n'),
   ].join('\n');
-  await open(page, text);
+  await open(page, text, 'macos');
   const reader = page.getByLabel('Markdown reading area');
   await expect(reader.getByLabel('Table, scrollable horizontally')).toBeVisible();
   const position = await reader.evaluate((element) => {
@@ -202,10 +212,14 @@ test('keeps the localized Reader and its scroll position after print preview', a
   });
   expect(position).toBeGreaterThan(0);
   await page.getByRole('button', { name: 'Print / Export PDF' }).click();
-  const preview = page.getByRole('region', { name: 'Print preview' });
+  const preview = page.getByRole('dialog', { name: 'Print preview' });
   await expect(preview.getByRole('table')).toBeVisible();
   await expect(preview.getByRole('button', { name: 'Print / Save as PDF…' })).toBeEnabled();
-  await preview.getByRole('button', { name: 'Close preview' }).click();
+  const close = preview.getByRole('button', { name: 'Close preview' });
+  const closeBox = (await close.boundingBox())!;
+  expect(closeBox.y).toBeGreaterThan(36);
+  expect(closeBox.y).toBeLessThan(56);
+  await close.click();
   await expect.poll(() => reader.evaluate((element) => element.scrollTop)).toBe(position);
   await page.keyboard.press('ControlOrMeta+p');
   await expect(page.getByRole('dialog', { name: 'Quick Open' })).toBeVisible();

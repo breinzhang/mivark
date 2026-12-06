@@ -1732,6 +1732,7 @@ describe('prefs', () => {
         fontSize: 16,
         autoSave: false,
         autoSaveDelay: 1500,
+        showHiddenFiles: false,
         showSelectionToolbar: false,
         showBlockEditButtons: false,
         showLineNumbers: true,
@@ -1761,6 +1762,7 @@ describe('prefs', () => {
     useAppStore.getState().syncPrefsFromStorage();
     expect(useAppStore.getState().prefs).toMatchObject({
       theme: 'light',
+      showHiddenFiles: true,
       showSelectionToolbar: true,
       showBlockEditButtons: true,
       autoUpdate: true,
