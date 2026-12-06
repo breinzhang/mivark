@@ -161,8 +161,8 @@ test('large Markdown Reader preserves rendering and asset rules after Worker par
   expect(workerErrors).toEqual([]);
   await expect.poll(() => workerReplies).toEqual([true]);
   await expect(reader.getByRole('heading', { name: 'Final section' })).toHaveAttribute(
-    'id',
-    'reader-h-final-section',
+    'data-markdown-heading-id',
+    'final-section',
   );
   await expect(reader.getByRole('table').locator('del')).toHaveText('old');
   await expect(reader.getByRole('table').locator('u')).toHaveText('underlined');

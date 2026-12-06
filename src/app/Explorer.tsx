@@ -990,7 +990,8 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     try {
       const path = await workspaceAction(root, action);
       refresh();
-      await onSuccess?.(path);
+      const followUp = onSuccess?.(path);
+      if (followUp) await followUp;
     } catch (error) {
       showError(error);
     } finally {

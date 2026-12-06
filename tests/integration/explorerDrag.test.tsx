@@ -368,7 +368,12 @@ describe('Explorer drag-and-drop UX integration', () => {
     });
 
     // 2. Drag moved todo.md from archive onto empty bottom area of explorer-body -> moves to root /proj.
-    const movedTodo = await screen.findByRole('treeitem', { name: 'todo.md' });
+    const movedTodo = await waitFor(() => {
+      const row = container.querySelector<HTMLElement>('[data-entry-path="/proj/archive/todo.md"]');
+      expect(row).not.toBeNull();
+      expect(row).toHaveAttribute('aria-selected', 'true');
+      return row!;
+    });
     const updatedLayout = layoutExplorerTree(container);
     const movedPos = updatedLayout.rowCenters.get('/proj/archive/todo.md')!;
     fireEvent.pointerDown(movedTodo, {
