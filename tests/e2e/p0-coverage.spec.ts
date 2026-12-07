@@ -543,6 +543,11 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
       .poll(async () => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
       .toBe(1);
     const firstSrc = await img.getAttribute('src');
+    const callsBeforeSaveAs = await page.evaluate(
+      () =>
+        (window as unknown as { __MIVARK_CALLS__: { register_asset: number } }).__MIVARK_CALLS__
+          .register_asset,
+    );
 
     // Stash the WYSIWYG editor (mode switch)…
     await page.getByTestId('mode-source').click();
@@ -579,7 +584,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
     await expect(page.locator('.ProseMirror')).toBeVisible({ timeout: 15000 });
     await expect
       .poll(async () => img.getAttribute('src'), { timeout: 10000 })
-      .toContain('asset-2-'); // second register_asset call, not the stale URL
+      .toContain(`asset-${callsBeforeSaveAs + 1}-`); // next register_asset call, not the stale URL
     const secondSrc = await img.getAttribute('src');
     expect(secondSrc).not.toBe(firstSrc);
     await expect
@@ -589,7 +594,7 @@ test.describe('P0 coverage: rich edit, image viewer, multi-open', () => {
       () =>
         (window as unknown as { __MIVARK_CALLS__: { register_asset: number } }).__MIVARK_CALLS__,
     );
-    expect(calls.register_asset).toBe(2); // exactly one re-resolution, no spam
+    expect(calls.register_asset).toBe(callsBeforeSaveAs + 1); // exactly one re-resolution, no spam
     // The serialized document still carries the RELATIVE reference.
     await page.getByTestId('mode-source').click();
     await expect(page.locator('.cm-content')).toContainText('![logo](pic.png)', {

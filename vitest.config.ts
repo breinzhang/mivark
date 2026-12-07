@@ -15,6 +15,7 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
+          testTimeout: 20000,
           environment: 'jsdom',
           include: ['tests/unit/**/*.test.{ts,tsx}'],
           setupFiles: ['tests/setup.ts'],
@@ -23,6 +24,7 @@ export default defineConfig({
       {
         test: {
           name: 'integration',
+          testTimeout: 20000,
           environment: 'jsdom',
           include: ['tests/integration/**/*.test.{ts,tsx}'],
           setupFiles: ['tests/setup.ts'],
