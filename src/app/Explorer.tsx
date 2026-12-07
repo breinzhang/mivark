@@ -182,12 +182,18 @@ const EMPTY_DROP_RESOLUTION: DropResolution = {
   expandCandidate: null,
 };
 
+export interface SelectedEntry {
+  path: string;
+  isDir: boolean;
+}
+
 interface TreeState {
   expanded: ReadonlySet<string>;
   version: number;
   editing: string | null;
   newFolder: string | null;
   selected: string | null;
+  tabStopPath: string;
   pending: boolean;
   reveal: { path: string } | null;
   revealChildren: ReadonlyMap<string, string>;
@@ -198,8 +204,9 @@ interface TreeState {
   dropEdge: 'before' | 'after' | null;
   focusRevealed(row: HTMLElement, request: { path: string }): void;
   expand(path: string, open: boolean): void;
-  select(path: string): void;
+  select(path: string, isDir: boolean): void;
   removeRows(parent: string, paths: ReadonlySet<string>, prune: boolean): void;
+  syncEntries(parent: string, entries: readonly DirEntry[]): void;
   edit(path: string | null): void;
   rename(entry: DirEntry, name: string): Promise<void>;
   showMenu(target: MenuTarget): void;
@@ -209,6 +216,15 @@ const Tree = createContext<TreeState | null>(null);
 const useTree = () => useContext(Tree)!;
 
 const isVisibleEntry = (entry: DirEntry) => entry.isDir || entry.fileKind !== null;
+const hasNativeFocusGroup =
+  typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+
+export function resolveCreateDirectory(root: string, selected: SelectedEntry | null): string {
+  if (!selected || !isPathWithin(selected.path, root)) return root;
+  if (selected.isDir) return selected.path;
+  const parent = parentPath(selected.path);
+  return parent && isPathWithin(parent, root) ? parent : root;
+}
 
 function ancestorPaths(path: string, root: string): string[] {
   const paths: string[] = [];
@@ -601,6 +617,157 @@ function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
   );
 }
 
+function RootActionIcon({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {children}
+    </svg>
+  );
+}
+
+function RootActions({
+  pending,
+  onFocusToolbar,
+  onNewFile,
+  onNewFolder,
+  onRefresh,
+  onCollapseAll,
+}: {
+  pending: boolean;
+  onFocusToolbar(): void;
+  onNewFile(): void;
+  onNewFolder(): void;
+  onRefresh(): void;
+  onCollapseAll(): void;
+}): React.ReactElement {
+  const t = useTranslation();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const actions = [
+    {
+      id: 'new-file',
+      label: t('newFile'),
+      disabled: pending,
+      run: onNewFile,
+      icon: (
+        <RootActionIcon>
+          <path d="M7.5 14H3V2h5.5L12 5.5V7.5M8.5 2v3.5H12" />
+          <path d="M11.5 9.5v4M9.5 11.5h4" />
+        </RootActionIcon>
+      ),
+    },
+    {
+      id: 'new-folder',
+      label: t('newFolder'),
+      disabled: pending,
+      run: onNewFolder,
+      icon: (
+        <RootActionIcon>
+          <path d="M7.5 13H2V3h4l1.5 1.5H14V7.5" />
+          <path d="M11.5 9.5v4M9.5 11.5h4" />
+        </RootActionIcon>
+      ),
+    },
+    {
+      id: 'refresh',
+      label: t('explorerRefresh'),
+      disabled: false,
+      run: onRefresh,
+      icon: (
+        <RootActionIcon>
+          <path d="M13 8a5 5 0 1 1-1-3" />
+          <path d="M12 2.25V5H9.25" />
+        </RootActionIcon>
+      ),
+    },
+    {
+      id: 'collapse-all',
+      label: t('collapseAllFolders'),
+      disabled: pending,
+      run: onCollapseAll,
+      icon: (
+        <RootActionIcon>
+          <rect x="2.5" y="5" width="8.5" height="8.5" rx="1.2" />
+          <path d="M4.75 9.25h4" />
+          <path d="M5.5 5V3.7c0-.66.54-1.2 1.2-1.2h5.6c.66 0 1.2.54 1.2 1.2v5.6c0 .66-.54 1.2-1.2 1.2H11" />
+        </RootActionIcon>
+      ),
+    },
+  ] as const;
+
+  return (
+    <div
+      className="explorer-root-actions"
+      data-testid="explorer-root-actions"
+      role="toolbar"
+      aria-label={t('explorerActions')}
+      {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
+      onFocus={onFocusToolbar}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onKeyDown={(event) => {
+        if (hasNativeFocusGroup) return;
+        const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
+        let nextIndex: number | null = null;
+        if (event.key === 'ArrowRight') {
+          nextIndex = (activeIndex + (rtl ? -1 : 1) + actions.length) % actions.length;
+        } else if (event.key === 'ArrowLeft') {
+          nextIndex = (activeIndex + (rtl ? 1 : -1) + actions.length) % actions.length;
+        } else if (event.key === 'Home') {
+          nextIndex = 0;
+        } else if (event.key === 'End') {
+          nextIndex = actions.length - 1;
+        }
+        if (nextIndex === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveIndex(nextIndex);
+        buttonRefs.current[nextIndex]?.focus();
+      }}
+    >
+      {actions.map((action, index) => (
+        <button
+          key={action.id}
+          ref={(node) => {
+            buttonRefs.current[index] = node;
+          }}
+          type="button"
+          className="explorer-root-action"
+          data-testid={`explorer-action-${action.id}`}
+          aria-label={action.label}
+          title={action.label}
+          aria-disabled={action.disabled || undefined}
+          tabIndex={hasNativeFocusGroup ? undefined : activeIndex === index ? 0 : -1}
+          onFocus={() => {
+            if (!hasNativeFocusGroup) setActiveIndex(index);
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (action.disabled) return;
+            action.run();
+          }}
+        >
+          {action.icon}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function TreeRow({
   entry,
   parent,
@@ -644,7 +811,7 @@ function TreeRow({
   return (
     <div role="none">
       <div
-        className="explorer-row-slot"
+        className={root ? 'explorer-row-slot explorer-root-slot' : 'explorer-row-slot'}
         role="none"
         data-slot-path={entry.path}
         data-slot-parent={parent}
@@ -672,9 +839,9 @@ function TreeRow({
           data-drop-target={isDropTarget || undefined}
           data-yield={yieldDirection}
           data-drop-edge={dropEdge}
-          tabIndex={editing ? -1 : 0}
+          tabIndex={editing ? -1 : tree.tabStopPath === entry.path ? 0 : -1}
           title={entry.path}
-          onFocus={() => tree.select(entry.path)}
+          onFocus={() => tree.select(entry.path, entry.isDir)}
           onClick={(event) => {
             if (editing) return;
             event.currentTarget.focus({ preventScroll: true });
@@ -745,15 +912,16 @@ function TreeRow({
 function DirectoryListing({ path, depth }: { path: string; depth: number }): React.ReactElement {
   const t = useTranslation();
   const showHiddenFiles = useAppStore((s) => s.prefs.showHiddenFiles);
-  const { version, editing, newFolder, removeRows, revealChildren } = useTree();
+  const { version, editing, newFolder, removeRows, syncEntries, revealChildren } = useTree();
   const revealChild = revealChildren.get(path);
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<FileError | string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const updateListing = useEffectEvent(
     (next: DirListing | null, failure: FileError | string | null) => {
+      const visibleEntries = next ? next.entries.filter(isVisibleEntry) : [];
       if (listing) {
-        const remaining = new Set(next?.entries.filter(isVisibleEntry).map((entry) => entry.path));
+        const remaining = new Set(visibleEntries.map((entry) => entry.path));
         const removed = new Set(
           listing.entries
             .filter((entry) => isVisibleEntry(entry) && !remaining.has(entry.path))
@@ -761,6 +929,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
         );
         if (removed.size) removeRows(path, removed, next !== null);
       }
+      if (next) syncEntries(path, visibleEntries);
       setListing(next);
       setError(failure);
     },
@@ -837,12 +1006,19 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const pushToast = useAppStore((s) => s.pushToast);
   const [width, setWidth] = useState(240);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([root]));
-  const [selected, setSelected] = useState<string | null>(root);
+  const [selected, setSelected] = useState<SelectedEntry | null>(() => ({
+    path: root,
+    isDir: true,
+  }));
   const [editing, setEditing] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState<string | null>(null);
   const [version, refresh] = useReducer((revision: number) => revision + 1, 0);
   const [target, setTarget] = useState<MenuTarget | null>(null);
-  const [clipboard, setClipboard] = useState<{ path: string; cut: boolean } | null>(null);
+  const [clipboard, setClipboard] = useState<{
+    path: string;
+    cut: boolean;
+    isDir: boolean;
+  } | null>(null);
   const [pending, setPending] = useState(false);
   const focusRefresh = useRef<number | undefined>(undefined);
   const body = useRef<HTMLDivElement>(null);
@@ -1020,13 +1196,114 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   const removeRows = (parent: string, paths: ReadonlySet<string>, prune: boolean) => {
     const branches = [...paths];
     const isRemoved = (path: string) => branches.some((branch) => isPathWithin(path, branch));
-    setSelected((path) => (path && isRemoved(path) ? parent : path));
+    setSelected((previous) =>
+      previous && isRemoved(previous.path) ? { path: parent, isDir: true } : previous,
+    );
     setEditing((path) => (path && isRemoved(path) ? null : path));
     setTarget((menu) => (menu && isRemoved(menu.entry.path) ? null : menu));
     if (prune) {
       setExpanded((previous) => new Set([...previous].filter((path) => !isRemoved(path))));
     }
   };
+
+  const syncEntries = (parent: string, entries: readonly DirEntry[]) => {
+    const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+    const filesNow = entries.filter((entry) => !entry.isDir).map((entry) => entry.path);
+    const hasDescendantOfFile = (path: string) =>
+      filesNow.some((filePath) => path !== filePath && isPathWithin(path, filePath));
+
+    setSelected((previous) => {
+      if (!previous) return previous;
+      const direct = byPath.get(previous.path);
+      if (direct) {
+        return previous.isDir === direct.isDir
+          ? previous
+          : { path: direct.path, isDir: direct.isDir };
+      }
+      if (hasDescendantOfFile(previous.path)) {
+        return { path: parent, isDir: true };
+      }
+      return previous;
+    });
+
+    if (filesNow.length > 0) {
+      const isNoLongerDir = (path: string) =>
+        filesNow.some((filePath) => isPathWithin(path, filePath));
+      setExpanded((previous) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const path of previous) {
+          if (isNoLongerDir(path)) changed = true;
+          else next.add(path);
+        }
+        return changed ? next : previous;
+      });
+      setEditing((previous) => (previous && hasDescendantOfFile(previous) ? null : previous));
+      setNewFolder((previous) => (previous && isNoLongerDir(previous) ? null : previous));
+    }
+
+    setClipboard((previous) => {
+      if (!previous) return previous;
+      const direct = byPath.get(previous.path);
+      if (direct) {
+        return previous.isDir === direct.isDir ? previous : { ...previous, isDir: direct.isDir };
+      }
+      if (hasDescendantOfFile(previous.path)) return null;
+      return previous;
+    });
+  };
+
+  const selectEntry = (path: string, isDir: boolean) => setSelected({ path, isDir });
+
+  const createEntry = (
+    directory: string,
+    kind: Extract<WorkspaceAction, { kind: 'create' }>['entry'],
+  ) =>
+    void perform({ kind: 'create', parent: directory, entry: kind }, async (path) => {
+      const isCurrentProject = () => {
+        const state = useAppStore.getState();
+        return (state.explorerReveal?.root ?? state.workspaceDir) === root;
+      };
+      if (!path || !isCurrentProject()) return;
+      if (kind !== 'directory') {
+        await openPaths([path], {
+          editNewMarkdown: kind === 'markdown',
+          canOpen: isCurrentProject,
+        });
+      }
+      if (!isCurrentProject()) return;
+      setExpanded(
+        (previous) => new Set([...previous, ...ancestorPaths(directory, root), directory]),
+      );
+      setSelected({ path, isDir: kind === 'directory' });
+      if (kind === 'directory') setNewFolder(path);
+      setEditing(path);
+    });
+
+  const handleRefresh = () => {
+    if (!expandedRef.current.has(root)) expand(root, true);
+    refresh();
+  };
+
+  const collapseAll = () => {
+    if (pending) return;
+    const keepRoot = expandedRef.current.has(root);
+    setExpanded(keepRoot ? new Set([root]) : new Set());
+    const isStillVisible = (path: string) =>
+      path === root || (keepRoot && parentPath(path) === root);
+    setSelected((previous) =>
+      previous && !isStillVisible(previous.path) ? { path: root, isDir: true } : previous,
+    );
+    setEditing((previous) => (previous && !isStillVisible(previous) ? null : previous));
+    setNewFolder((previous) => (previous && !isStillVisible(previous) ? null : previous));
+  };
+
+  const isSelectedVisible =
+    selected !== null &&
+    (selected.path === root ||
+      (isPathWithin(selected.path, root) &&
+        ancestorPaths(selected.path, root).every((ancestor) => expanded.has(ancestor))));
+  const tabStopPath = isSelectedVisible ? selected.path : root;
 
   const rename = async (entry: DirEntry, name: string) => {
     if (name === entry.name) {
@@ -1037,19 +1314,25 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     await perform({ kind: 'rename', path: entry.path, name }, (path) => {
       relocate(entry.path, path);
       setEditing(null);
-      setSelected(path);
+      setSelected(path ? { path, isDir: entry.isDir } : null);
     });
   };
   const resize = (next: number) =>
     setWidth(Math.max(160, Math.min(580, window.innerWidth - 280, next)));
 
-  const transfer = (path: string, directory: string, cut: boolean, clearClipboard = false) =>
+  const transfer = (
+    path: string,
+    directory: string,
+    cut: boolean,
+    isDir: boolean,
+    clearClipboard = false,
+  ) =>
     perform({ kind: 'transfer', path, parent: directory, cut }, (destination) => {
       if (!destination) return;
       if (cut) relocate(path, destination);
       if (clearClipboard) setClipboard(null);
       setExpanded((previous) => new Set([...previous, ...ancestorPaths(destination, root)]));
-      setSelected(destination);
+      setSelected({ path: destination, isDir });
     });
 
   const syncAutoExpand = (candidate: string | null) => {
@@ -1155,7 +1438,8 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         )
       : EMPTY_DROP_RESOLUTION;
     endEntryDrag(started);
-    if (resolution.dropDirectory) void transfer(gesture.path, resolution.dropDirectory, true);
+    if (resolution.dropDirectory)
+      void transfer(gesture.path, resolution.dropDirectory, true, gesture.entry.isDir);
   };
 
   const handleDragPointerCancel = (event: PointerEvent) => {
@@ -1260,27 +1544,10 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     const isRoot = entry.path === root;
     const directory = entry.isDir ? entry.path : parent;
     const create = (kind: Extract<WorkspaceAction, { kind: 'create' }>['entry']) =>
-      void perform({ kind: 'create', parent: directory, entry: kind }, async (path) => {
-        const isCurrentProject = () => {
-          const state = useAppStore.getState();
-          return (state.explorerReveal?.root ?? state.workspaceDir) === root;
-        };
-        if (!path || !isCurrentProject()) return;
-        if (kind !== 'directory') {
-          await openPaths([path], {
-            editNewMarkdown: kind === 'markdown',
-            canOpen: isCurrentProject,
-          });
-        }
-        if (!isCurrentProject()) return;
-        expand(directory, true);
-        setSelected(path);
-        if (kind === 'directory') setNewFolder(path);
-        setEditing(path);
-      });
+      createEntry(directory, kind);
     const paste = () => {
       if (!clipboard) return;
-      void transfer(clipboard.path, directory, clipboard.cut, clipboard.cut);
+      void transfer(clipboard.path, directory, clipboard.cut, clipboard.isDir, clipboard.cut);
     };
     if (entry.isDir)
       items.push(
@@ -1301,10 +1568,18 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         {
           label: t('duplicate'),
           run: () =>
-            void perform({ kind: 'transfer', path: entry.path, parent, cut: false }, setSelected),
+            void perform({ kind: 'transfer', path: entry.path, parent, cut: false }, (path) => {
+              if (path) setSelected({ path, isDir: entry.isDir });
+            }),
         },
-        { label: t('copy'), run: () => setClipboard({ path: entry.path, cut: false }) },
-        { label: t('cut'), run: () => setClipboard({ path: entry.path, cut: true }) },
+        {
+          label: t('copy'),
+          run: () => setClipboard({ path: entry.path, cut: false, isDir: entry.isDir }),
+        },
+        {
+          label: t('cut'),
+          run: () => setClipboard({ path: entry.path, cut: true, isDir: entry.isDir }),
+        },
       );
     items.push(
       { label: t('paste'), disabled: !clipboard, run: paste },
@@ -1328,7 +1603,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         run: () =>
           void perform({ kind: 'trash', path: entry.path }, () => {
             relocate(entry.path, null);
-            setSelected(parent);
+            setSelected({ path: parent, isDir: true });
             focusEntry(parent);
           }),
       });
@@ -1345,6 +1620,22 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
       hidden={!visible}
       style={{ width }}
     >
+      {!dragging ? (
+        <RootActions
+          pending={pending}
+          onFocusToolbar={() => {
+            if (body.current && body.current.scrollTop > 0) {
+              body.current.scrollTop = 0;
+              aside.current?.style.setProperty('--explorer-scroll-top', '0px');
+              aside.current?.removeAttribute('data-root-scrolled');
+            }
+          }}
+          onNewFile={() => createEntry(resolveCreateDirectory(root, selected), 'markdown')}
+          onNewFolder={() => createEntry(resolveCreateDirectory(root, selected), 'directory')}
+          onRefresh={handleRefresh}
+          onCollapseAll={collapseAll}
+        />
+      ) : null}
       <div
         ref={body}
         className="explorer-body"
@@ -1353,6 +1644,12 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         data-drop-root={dropDirectory === root || undefined}
         role="tree"
         aria-label={name}
+        onScroll={(event) => {
+          const top = event.currentTarget.scrollTop;
+          aside.current?.style.setProperty('--explorer-scroll-top', `${top}px`);
+          if (top >= 28) aside.current?.setAttribute('data-root-scrolled', 'true');
+          else aside.current?.removeAttribute('data-root-scrolled');
+        }}
         onPointerDown={(event) => {
           if (event.isPrimary === false || event.button !== 0) return;
           suppressClick.current = false;
@@ -1428,7 +1725,8 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
             version,
             editing,
             newFolder,
-            selected,
+            selected: selected?.path ?? null,
+            tabStopPath,
             pending,
             reveal,
             revealChildren,
@@ -1441,11 +1739,12 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
               if (!reveal || request === focusedReveal.current) return;
               focusedReveal.current = reveal;
               row.focus({ preventScroll: true });
-              row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+              row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
             },
             expand,
-            select: setSelected,
+            select: selectEntry,
             removeRows,
+            syncEntries,
             edit: setEditing,
             rename,
             showMenu: setTarget,
@@ -1521,8 +1820,16 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
           source={movePath}
           cancel={() => void resolveModal('cancel')}
           move={(directory) => {
+            const moveIsDir =
+              selected?.path === movePath
+                ? selected.isDir
+                : Boolean(
+                    body.current
+                      ?.querySelector<HTMLElement>(`[data-entry-path="${CSS.escape(movePath)}"]`)
+                      ?.hasAttribute('data-entry-directory'),
+                  );
             void resolveModal('cancel');
-            void transfer(movePath, directory, true);
+            void transfer(movePath, directory, true, moveIsDir);
           }}
         />
       ) : null}

@@ -30,6 +30,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
   await page.addInitScript(({ files: seedFiles, shareOpenerDisk, allowPdfAssets, updater }) => {
     const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
     const files: Record<string, MockFile> = openerFiles ?? seedFiles;
+    const emptyDirs = new Set<string>();
     let startupCheckStarted = false;
     const idleUpdateState: UpdateState = {
       status: 'idle',
@@ -77,15 +78,22 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
     const listDir = (dir: string, showHiddenFiles = true) => {
       const dirs = new Set<string>();
       const filesIn = new Map<string, { kind: string; text: string }>();
+      const prefix = dir.endsWith('/') ? dir : `${dir}/`;
       for (const [p, f] of Object.entries(files)) {
-        if (!p.startsWith(dir.endsWith('/') ? dir : `${dir}/`)) continue;
-        const rel = p.slice(dir.length).replace(/^\//, '');
+        if (!p.startsWith(prefix)) continue;
+        const rel = p.slice(prefix.length);
         const segs = rel.split('/');
         if (segs.length > 1) {
-          dirs.add(`${dir}/${segs[0]}`);
+          dirs.add(`${prefix}${segs[0]}`);
         } else {
           filesIn.set(p, f);
         }
+      }
+      for (const d of emptyDirs) {
+        if (!d.startsWith(prefix)) continue;
+        const rel = d.slice(prefix.length);
+        const first = rel.split('/')[0];
+        if (first) dirs.add(`${prefix}${first}`);
       }
       const entries = [
         ...[...dirs].sort().map((d) => ({
@@ -151,8 +159,15 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         scans.delete(id);
       },
       list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
-      path_is_directory: ({ path }: { path: string }) =>
-        Promise.resolve(listDir(path).entries.length > 0 || path === '/proj'),
+      path_is_directory: ({ path }: { path: string }) => {
+        const prefix = path.endsWith('/') ? path : `${path}/`;
+        const isDir =
+          path === '/proj' ||
+          emptyDirs.has(path) ||
+          Object.keys(files).some((p) => p.startsWith(prefix)) ||
+          [...emptyDirs].some((d) => d.startsWith(prefix));
+        return Promise.resolve(isDir);
+      },
       read_pdf: ({ path }: { path: string }) =>
         Promise.resolve(new TextEncoder().encode(files[path]?.text).buffer),
       open_folder_window: () => Promise.resolve(),
@@ -199,38 +214,123 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       list_directory: ({ path, showHiddenFiles }: { path: string; showHiddenFiles?: boolean }) =>
         Promise.resolve(listDir(path, showHiddenFiles)),
       workspace_file_action: ({ action }: { action: WorkspaceAction }) => {
-        if (action.kind === 'create' && action.entry !== 'directory') {
-          const extension = action.entry === 'json' ? 'json' : 'md';
-          let path = `${action.parent}/未命名.${extension}`;
-          for (let number = 2; files[path]; number++) {
-            path = `${action.parent}/未命名 ${number}.${extension}`;
+        const isDir = (candidate: string) => {
+          if (files[candidate]) return false;
+          if (candidate === '/proj' || emptyDirs.has(candidate)) return true;
+          const prefix = candidate.endsWith('/') ? candidate : `${candidate}/`;
+          return (
+            Object.keys(files).some((p) => p.startsWith(prefix)) ||
+            [...emptyDirs].some((d) => d.startsWith(prefix))
+          );
+        };
+        const exists = (candidate: string) => Boolean(files[candidate]) || isDir(candidate);
+        const uniquePath = (parent: string, base: string, ext = '') => {
+          let candidate = `${parent}/${base}${ext}`;
+          for (let number = 2; exists(candidate); number++) {
+            candidate = `${parent}/${base} ${number}${ext}`;
           }
+          return candidate;
+        };
+
+        if (action.kind === 'create') {
+          if (!isDir(action.parent)) return Promise.reject(err('INVALID_PATH', 'notFolder'));
+          if (action.entry === 'directory') {
+            const path = uniquePath(action.parent, '新建文件夹');
+            emptyDirs.add(path);
+            return Promise.resolve(path);
+          }
+          const extension = action.entry === 'json' ? '.json' : '.md';
+          const path = uniquePath(action.parent, '未命名', extension);
           files[path] = { kind: action.entry, text: action.entry === 'json' ? '{}\n' : '' };
           return Promise.resolve(path);
         }
-        if (action.kind === 'rename' && files[action.path]) {
+        if (action.kind === 'rename') {
           const path = `${action.path.slice(0, action.path.lastIndexOf('/'))}/${action.name}`;
-          if (files[path]) return Promise.reject(err('PATH_EXISTS', path));
-          files[path] = files[action.path]!;
-          delete files[action.path];
-          return Promise.resolve(path);
-        }
-        if (action.kind === 'transfer' && action.cut) {
-          const name = action.path.split('/').at(-1);
-          const destination = `${action.parent}/${name}`;
-          const affected = Object.keys(files).filter(
-            (path) => path === action.path || path.startsWith(action.path + '/'),
-          );
-          const moves = affected.map(
-            (path) => [path, destination + path.slice(action.path.length)] as const,
-          );
-          if (moves.some(([, path]) => files[path]))
-            return Promise.reject(err('PATH_EXISTS', destination));
-          for (const [source, target] of moves) {
-            files[target] = files[source]!;
-            delete files[source];
+          if (files[action.path]) {
+            if (exists(path)) return Promise.reject(err('PATH_EXISTS', path));
+            files[path] = files[action.path]!;
+            delete files[action.path];
+            return Promise.resolve(path);
           }
-          return Promise.resolve(destination);
+          if (isDir(action.path)) {
+            if (exists(path)) return Promise.reject(err('PATH_EXISTS', path));
+            const prefix = `${action.path}/`;
+            const affectedFiles = Object.keys(files).filter((p) => p.startsWith(prefix));
+            const affectedDirs = [...emptyDirs].filter(
+              (d) => d === action.path || d.startsWith(prefix),
+            );
+            for (const source of affectedFiles) {
+              files[path + source.slice(action.path.length)] = files[source]!;
+              delete files[source];
+            }
+            for (const source of affectedDirs) {
+              emptyDirs.delete(source);
+              emptyDirs.add(path + source.slice(action.path.length));
+            }
+            return Promise.resolve(path);
+          }
+        }
+        if (action.kind === 'transfer') {
+          if (!isDir(action.parent)) return Promise.reject(err('INVALID_PATH', 'notFolder'));
+          if (action.parent === action.path || action.parent.startsWith(`${action.path}/`)) {
+            return Promise.reject(err('INVALID_PATH', 'transferIntoSelfDenied'));
+          }
+          const name = action.path.split('/').at(-1) ?? '';
+          const dot = !isDir(action.path) ? name.lastIndexOf('.') : -1;
+          const base = dot > 0 ? name.slice(0, dot) : name;
+          const ext = dot > 0 ? name.slice(dot) : '';
+          const destination = action.cut
+            ? `${action.parent}/${name}`
+            : uniquePath(action.parent, base, ext);
+          if (action.cut && exists(destination)) {
+            return Promise.reject(err('PATH_EXISTS', destination));
+          }
+          if (files[action.path]) {
+            files[destination] = { ...files[action.path]! };
+            if (action.cut) {
+              delete files[action.path];
+              const sourceParent = action.path.slice(0, action.path.lastIndexOf('/'));
+              if (sourceParent && sourceParent !== '/proj') emptyDirs.add(sourceParent);
+            }
+            return Promise.resolve(destination);
+          }
+          if (isDir(action.path)) {
+            const prefix = `${action.path}/`;
+            const affectedFiles = Object.keys(files).filter((p) => p.startsWith(prefix));
+            const affectedDirs = [...emptyDirs].filter(
+              (d) => d === action.path || d.startsWith(prefix),
+            );
+            for (const source of affectedFiles) {
+              files[destination + source.slice(action.path.length)] = { ...files[source]! };
+              if (action.cut) delete files[source];
+            }
+            for (const source of affectedDirs) {
+              if (action.cut) emptyDirs.delete(source);
+              emptyDirs.add(destination + source.slice(action.path.length));
+            }
+            if (affectedFiles.length === 0 && affectedDirs.length === 0) {
+              emptyDirs.add(destination);
+            }
+            return Promise.resolve(destination);
+          }
+        }
+        if (action.kind === 'trash') {
+          if (files[action.path]) {
+            delete files[action.path];
+            const sourceParent = action.path.slice(0, action.path.lastIndexOf('/'));
+            if (sourceParent && sourceParent !== '/proj') emptyDirs.add(sourceParent);
+            return Promise.resolve(null);
+          }
+          if (isDir(action.path)) {
+            const prefix = `${action.path}/`;
+            for (const key of Object.keys(files)) {
+              if (key.startsWith(prefix)) delete files[key];
+            }
+            for (const dirPath of [...emptyDirs]) {
+              if (dirPath === action.path || dirPath.startsWith(prefix)) emptyDirs.delete(dirPath);
+            }
+            return Promise.resolve(null);
+          }
         }
         return Promise.reject(err('UNKNOWN', 'unsupported workspace action in e2e'));
       },

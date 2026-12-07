@@ -118,6 +118,161 @@ test.describe('workspace explorer', () => {
     await expect(projects.getByRole('button', { name: '移除项目 proj' })).toBeVisible();
   });
 
+  test('hovering the root folder reveals quick actions for creating, refreshing, and collapsing all folders', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.evaluate(() => {
+      const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+      };
+      files['/proj/notes/deep/keep.md'] = { kind: 'markdown', text: '# Keep\n' };
+      files['/proj/archive/old.md'] = { kind: 'markdown', text: '# Old\n' };
+    });
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+
+    const row = (name: string) => page.getByRole('treeitem', { name, exact: true });
+    const rootRow = row('proj');
+    const actions = page.getByTestId('explorer-root-actions');
+    const newFileBtn = page.getByTestId('explorer-action-new-file');
+    const newFolderBtn = page.getByTestId('explorer-action-new-folder');
+    const refreshBtn = page.getByTestId('explorer-action-refresh');
+    const collapseBtn = page.getByTestId('explorer-action-collapse-all');
+
+    // Actions stay hidden until the pointer moves onto the root folder.
+    await expect(actions).toHaveCSS('opacity', '0');
+    await expect(actions).toHaveCSS('pointer-events', 'none');
+
+    await rootRow.hover();
+    await expect(actions).toHaveCSS('opacity', '1');
+    await expect(actions).toHaveCSS('pointer-events', 'auto');
+    await expect(newFileBtn).toHaveAttribute('aria-label', '新建文件');
+    await expect(newFolderBtn).toHaveAttribute('aria-label', '新建文件夹');
+    await expect(refreshBtn).toHaveAttribute('aria-label', '刷新');
+    await expect(collapseBtn).toHaveAttribute('aria-label', '文件夹全部闭合');
+
+    // Expand notes -> select file todo.md -> New File creates a sibling file inside notes/.
+    await row('notes').click();
+    await row('todo.md').click();
+    await rootRow.hover();
+    await newFileBtn.click();
+    const fileInput = page.getByRole('textbox', { name: '项目名称' });
+    await expect(fileInput).toBeFocused();
+    await fileInput.fill('sibling.md');
+    await fileInput.press('Enter');
+    await expect(row('sibling.md')).toBeVisible();
+    expect(await readMockFile(page, '/proj/notes/sibling.md')).toEqual({
+      kind: 'markdown',
+      text: '',
+    });
+
+    // With file sibling.md selected -> New Folder creates a sibling folder inside notes/.
+    await rootRow.hover();
+    await newFolderBtn.click();
+    const folderInput = page.getByRole('textbox', { name: '项目名称' });
+    await expect(folderInput).toBeFocused();
+    await folderInput.fill('drafts');
+    await folderInput.press('Enter');
+    await expect(row('drafts')).toBeVisible();
+
+    // With folder drafts selected -> New File creates inside notes/drafts/.
+    await row('drafts').focus();
+    await rootRow.hover();
+    await newFileBtn.click();
+    const nestedFileInput = page.getByRole('textbox', { name: '项目名称' });
+    await expect(nestedFileInput).toBeFocused();
+    await nestedFileInput.fill('inside.md');
+    await nestedFileInput.press('Enter');
+    await expect(row('inside.md')).toBeVisible();
+    expect(await readMockFile(page, '/proj/notes/drafts/inside.md')).toEqual({
+      kind: 'markdown',
+      text: '',
+    });
+
+    // Refresh loads new files added externally without collapsing expanded folders.
+    await row('deep').click();
+    await expect(row('keep.md')).toBeVisible();
+    await row('archive').click();
+    await expect(row('old.md')).toBeVisible();
+    await page.evaluate(() => {
+      const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+      };
+      files['/proj/external.md'] = { kind: 'markdown', text: '# External\n' };
+    });
+    await rootRow.hover();
+    await refreshBtn.click();
+    await expect(row('external.md')).toBeVisible();
+    await expect(row('keep.md')).toBeVisible();
+
+    // Collapse all closes all opened subfolders (including deeply nested ones).
+    await rootRow.hover();
+    await collapseBtn.click();
+    await expect(rootRow).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('notes')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row('archive')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row('keep.md')).toHaveCount(0);
+    await expect(row('old.md')).toHaveCount(0);
+
+    await row('notes').click();
+    await expect(row('deep')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row('keep.md')).toHaveCount(0);
+
+    // Keyboard Shift+Tab from a nested file jumps straight to the root toolbar without overwriting selection.
+    await row('todo.md').click();
+    await expect(row('todo.md')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Shift+Tab');
+    await expect(collapseBtn).toBeFocused();
+    await expect(actions).toHaveCSS('opacity', '1');
+    await expect(row('todo.md')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Home');
+    await expect(newFileBtn).toBeFocused();
+    await page.keyboard.press('Enter');
+    const kbInput = page.getByRole('textbox', { name: '项目名称' });
+    await expect(kbInput).toBeFocused();
+    await kbInput.fill('keyboard.md');
+    await kbInput.press('Enter');
+    await expect(row('keyboard.md')).toBeVisible();
+    expect(await readMockFile(page, '/proj/notes/keyboard.md')).toEqual({
+      kind: 'markdown',
+      text: '',
+    });
+
+    // Refresh when root itself is collapsed expands root and loads newly added files.
+    await rootRow.click();
+    await expect(rootRow).toHaveAttribute('aria-expanded', 'false');
+    await page.evaluate(() => {
+      const { __MIVARK_MOCK_FILES__: files } = window as unknown as {
+        __MIVARK_MOCK_FILES__: Record<string, MockFile>;
+      };
+      files['/proj/after-root-collapse.md'] = { kind: 'markdown', text: '# After\n' };
+    });
+    await rootRow.hover();
+    await refreshBtn.click();
+    await expect(rootRow).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('after-root-collapse.md')).toBeVisible();
+
+    // At minimum 160px sidebar width, hovering root keeps the root name visible without overlapping buttons.
+    const resizer = page.getByRole('separator', { name: '侧边栏宽度' });
+    await resizer.focus();
+    for (let step = 0; step < 6; step++) {
+      await page.keyboard.press('ArrowLeft');
+    }
+    await expect(resizer).toHaveAttribute('aria-valuenow', '160');
+    await rootRow.hover({ position: { x: 12, y: 14 } });
+    const layout = await page.evaluate(() => {
+      const name = document
+        .querySelector<HTMLElement>('.explorer-root-slot .explorer-name')!
+        .getBoundingClientRect();
+      const toolbar = document
+        .querySelector<HTMLElement>('[data-testid="explorer-root-actions"]')!
+        .getBoundingClientRect();
+      return { nameWidth: name.width, nameRight: name.right, toolbarLeft: toolbar.left };
+    });
+    expect(layout.nameWidth).toBeGreaterThan(10);
+    expect(layout.nameRight).toBeLessThanOrEqual(layout.toolbarLeft + 1);
+  });
+
   test('open folder → tree lists files; single click previews; double click pins', async ({
     page,
   }) => {
