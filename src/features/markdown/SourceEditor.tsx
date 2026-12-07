@@ -14,7 +14,7 @@ import {
 } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
 import { alignTabNavigationWithGutter } from '../../shared/cmLineNumbers';
-import { registerSearchTarget } from '../search/searchRouting';
+import { registerSearchTarget, staysInSearchScope } from '../search/searchRouting';
 
 /**
  * Source mode: CodeMirror 6. Uncontrolled — mounts once per (docId, mode)
@@ -44,6 +44,7 @@ export default function SourceEditor(props: {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const scope = host.closest<HTMLElement>('[data-search-scope]')?.dataset.searchScope;
     const adapter = createSourceMarkdownAdapter();
     const unregisterSearch = registerSearchTarget(
       host,
@@ -99,6 +100,7 @@ export default function SourceEditor(props: {
         push(final);
       }
       // Keep undo history / view state for the next mount of this document.
+      if (!scope || !staysInSearchScope(docId, mountedGeneration, scope)) adapter.closeSearch();
       const st = adapter.exportState();
       if (st && !isStale()) saveEditorState(docId, { editorState: st, ...viewState.current });
       adapterRef.current = null;

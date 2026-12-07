@@ -7,7 +7,7 @@ import {
 } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { searchMatches, searchText } from '../search/indexedSearch';
 import { createSearchBar } from '../search/searchBar';
-import { registerSearchTarget } from '../search/searchRouting';
+import { registerSearchTarget, searchCache } from '../search/searchRouting';
 
 export interface PdfMatch {
   page: number;
@@ -129,6 +129,8 @@ export function usePdfSearch(
   useEffect(() => {
     const element = host.current;
     if (!element) return;
+    const cache = searchCache(element);
+    const saved = cache?.load();
     let task: AbortController | undefined;
     let timer: number | undefined;
     let result: Awaited<ReturnType<typeof findPdfMatches>> | undefined;
@@ -143,14 +145,16 @@ export function usePdfSearch(
     };
     const close = () => {
       stop();
+      cache?.clear();
       bar.dom.hidden = true;
       bar.setCount(0, 0);
       setView(EMPTY);
       scroll.current?.focus({ preventScroll: true });
     };
-    const search = (next: SearchQuery) => {
+    const search = (next: SearchQuery, restoreIndex = -1) => {
       query = next;
       stop();
+      current = restoreIndex;
       setView(EMPTY);
       const term = query.search.trim();
       if (!term) {
@@ -164,7 +168,8 @@ export function usePdfSearch(
           .then((found) => {
             if (signal.aborted) return;
             result = found;
-            setView({ byPage: found.byPage });
+            current = Math.min(current, found.matches.length - 1);
+            setView({ byPage: found.byPage, current: found.matches[current] });
             const status = found.matches.length
               ? undefined
               : found.incomplete
@@ -172,7 +177,7 @@ export function usePdfSearch(
                 : found.hasText
                   ? undefined
                   : 'pdfSearchNoText';
-            bar.setCount(0, found.matches.length, found.incomplete, status);
+            bar.setCount(current + 1, found.matches.length, found.incomplete, status);
           })
           .catch(() => {
             if (!signal.aborted) bar.setCount(0, 0, false, 'pdfSearchFailed');
@@ -181,6 +186,7 @@ export function usePdfSearch(
     };
     const bar = createSearchBar({
       literal: true,
+      query: saved?.query,
       onQuery: search,
       navigate(direction) {
         const count = result?.matches.length ?? 0;
@@ -194,16 +200,23 @@ export function usePdfSearch(
       },
       close,
     });
-    bar.dom.hidden = true;
+    bar.dom.hidden = !saved;
     element.append(bar.dom);
-    const unregister = registerSearchTarget(element, () => {
-      if (bar.dom.hidden) {
-        bar.dom.hidden = false;
-        search(query);
-      }
-      bar.focus();
-    });
+    if (saved) search(saved.query, saved.index);
+    const unregister = registerSearchTarget(
+      element,
+      () => {
+        if (bar.dom.hidden) {
+          bar.dom.hidden = false;
+          search(query);
+        }
+        bar.focus();
+      },
+      close,
+    );
     return () => {
+      if (!bar.dom.hidden && cache?.canSave()) cache.save({ query, index: current });
+      else cache?.clear();
       stop();
       unregister();
       bar.dispose();

@@ -1,7 +1,7 @@
 import { SearchQuery } from '@codemirror/search';
 import { EditorState } from '@codemirror/state';
 import { createSearchBar } from './searchBar';
-import { registerSearchTarget } from './searchRouting';
+import { registerSearchTarget, searchCache } from './searchRouting';
 
 export type SearchMatch = { from: number; to: number; match?: RegExpExecArray };
 
@@ -36,7 +36,10 @@ export function installIndexedSearch<T>(
     replace?: (matches: Iterable<T>, query: SearchQuery) => void;
   },
 ) {
-  let query = new SearchQuery({ search: '' });
+  const cache = searchCache(host);
+  const saved = cache?.load();
+  let query = saved?.query ?? new SearchQuery({ search: '' });
+  let restoringIndex = saved?.index;
   let matches: T[] = [];
   let index = -1;
   let capped = false;
@@ -59,7 +62,9 @@ export function installIndexedSearch<T>(
         matches.push(match);
       }
     }
-    index = keepPosition ? Math.min(index, matches.length - 1) : -1;
+    const desiredIndex = keepPosition ? (restoringIndex ?? index) : -1;
+    index = Math.min(desiredIndex, matches.length - 1);
+    if (index === restoringIndex) restoringIndex = undefined;
     updateHighlight();
   };
 
@@ -68,17 +73,23 @@ export function installIndexedSearch<T>(
     if (bar.dom.contains(document.activeElement)) target.focus();
     bar.dom.hidden = true;
     matches = [];
+    cache?.clear();
     target.highlight([]);
   };
 
   const bar = createSearchBar({
+    query,
     onQuery(next) {
       const patternChanged = !query.eq(new SearchQuery({ ...next, replace: query.replace }));
       query = next;
-      if (patternChanged) refresh();
+      if (patternChanged) {
+        restoringIndex = undefined;
+        refresh();
+      }
     },
     navigate(direction) {
       if (matches.length === 0) return;
+      restoringIndex = undefined;
       index =
         index === -1 && direction === -1
           ? matches.length - 1
@@ -101,8 +112,12 @@ export function installIndexedSearch<T>(
         }
       : undefined,
   });
-  bar.dom.hidden = true;
+  bar.dom.hidden = !saved;
   host.prepend(bar.dom);
+  if (saved) {
+    bar.setReplaceOpen(!!saved.replaceOpen);
+    refresh(true);
+  }
 
   const unregister = registerSearchTarget(
     host,
@@ -125,6 +140,11 @@ export function installIndexedSearch<T>(
   return {
     refresh: () => refresh(true),
     destroy() {
+      if (!bar.dom.hidden && cache?.canSave()) {
+        cache.save({ query, index: restoringIndex ?? index, replaceOpen: bar.replaceOpen });
+      } else {
+        cache?.clear();
+      }
       unregister();
       target.highlight([]);
       bar.dispose();

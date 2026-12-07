@@ -4,6 +4,8 @@ import { MarkdownView } from '../features/markdown/MarkdownView';
 import { useAppStore } from '../documents/store';
 import type { DocRecord } from '../documents/model';
 import { JSON_VISUAL_LIMITS, type JsonErrorLocation } from '../shared/types';
+import { documentSearchScope } from '../features/search/searchRouting';
+import { useDocumentSelection } from '../documents/useDocumentSelection';
 
 // Heavyweight editors load lazily per mode (02-ARCHITECTURE.md §9).
 const RawViewer = lazy(() => import('../features/json/RawViewer'));
@@ -22,6 +24,9 @@ function Loading(): React.ReactElement {
 export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
   const t = useTranslation();
   const { doc } = props;
+  const scope = documentSearchScope(doc);
+  const viewRef = useRef<HTMLDivElement>(null);
+  useDocumentSelection(viewRef, doc.id, doc.generation, scope);
   const setJsonMode = useAppStore((s) => s.setJsonMode);
   const zoomBy = useAppStore((s) => s.zoomBy);
   const rawJump = useRef<{ text: string; location: JsonErrorLocation } | null>(null);
@@ -71,6 +76,8 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       } else if (doc.jsonMode === 'visual') {
         content = (
           <VisualViewer
+            docId={doc.id}
+            generation={doc.generation}
             rawText={text}
             onEdit={(location) => {
               if (location) rawJump.current = { text, location };
@@ -130,16 +137,11 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
   return (
     <div
       className="document-view"
+      ref={viewRef}
       data-kind={doc.kind}
-      data-search-scope={
-        doc.kind === 'markdown'
-          ? doc.mode
-          : doc.kind === 'json'
-            ? doc.jsonMode
-            : doc.kind === 'pdf'
-              ? 'pdf'
-              : undefined
-      }
+      data-document-id={doc.id}
+      data-document-generation={doc.generation}
+      data-search-scope={scope}
       onFocusCapture={rememberPane}
       onPointerDownCapture={rememberPane}
     >

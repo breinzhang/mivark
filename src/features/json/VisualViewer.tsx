@@ -12,6 +12,9 @@ import {
   type JsonValueType,
 } from '../../shared/types';
 import { installIndexedSearch, searchText } from '../search/indexedSearch';
+import { staysInSearchScope } from '../search/searchRouting';
+import { visualJsonViewStates } from '../../documents/editorRegistry';
+import { useDocumentScroll } from '../../documents/useDocumentScroll';
 import { createJsonClient, type JsonClient } from './jsonClient';
 import { AddJsonField, DEFAULT_TOKENS, JsonFormRow, TYPE_LABELS } from './JsonFormRow';
 
@@ -121,10 +124,14 @@ function visibleRows(branches: Map<string, Branch>, expanded: Set<string>, t: Tr
 }
 
 export default function VisualViewer({
+  docId,
+  generation,
   rawText,
   onEdit,
   onChange,
 }: {
+  docId: string;
+  generation: number;
   rawText: string;
   onEdit: (location?: JsonErrorLocation) => void;
   onChange: (text: string, previous: string) => boolean;
@@ -134,7 +141,8 @@ export default function VisualViewer({
   const hostRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<{ client: JsonClient; text: string; ready: boolean } | null>(null);
-  const pages = useRef(new Map<string, number>([['', 0]]));
+  const [savedView] = useState(() => visualJsonViewStates.get(docId));
+  const pages = useRef(savedView?.pages ?? new Map<string, number>([['', 0]]));
   const searchRef = useRef<ReturnType<typeof installIndexedSearch> | null>(null);
   const indexedRows = useRef<Row[]>([]);
   const editBuffer = useRef<{ base: string; text: string; changes: ChangeSet } | null>(null);
@@ -143,10 +151,20 @@ export default function VisualViewer({
   const pendingRemoval = useRef<{ text: string; path: string } | null>(null);
   const [removedCount, setRemovedCount] = useState(0);
   const [addedField, setAddedField] = useState<{ id: string; text: string }>();
-  const [expanded, setExpanded] = useState(new Set<string>());
+  const [expanded, setExpanded] = useState(() => savedView?.expanded ?? new Set<string>());
   const [copied, setCopied] = useState<string | null>(null);
   const [matches, setMatches] = useState(new Set<string>());
   const [activeMatch, setActiveMatch] = useState<string>();
+  useDocumentScroll(docId, 'json-visual', scrollRef, !!snapshot, undefined);
+
+  useLayoutEffect(() => {
+    if (staysInSearchScope(docId, generation, 'visual')) {
+      visualJsonViewStates.set(docId, { expanded, pages: pages.current });
+    }
+    return () => {
+      if (!staysInSearchScope(docId, generation, 'visual')) visualJsonViewStates.delete(docId);
+    };
+  }, [docId, generation, expanded]);
 
   const loadPage = useCallback(async (parent: string, offset: number) => {
     pages.current.set(parent, offset);

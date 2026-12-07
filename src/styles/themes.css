@@ -213,11 +213,6 @@ html:where([data-theme]):not([data-theme='light'], [data-theme='dark']) .milkdow
     background: var(--cm-active-line);
   }
 
-  & .cm-selectionBackground,
-  & .cm-focused .cm-selectionBackground {
-    background: var(--cm-selection);
-  }
-
   & .cm-cursor,
   & .cm-dropCursor {
     border-color: var(--fg);

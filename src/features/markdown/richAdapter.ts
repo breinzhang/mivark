@@ -33,6 +33,7 @@ import { $remark } from '@milkdown/kit/utils';
 import { installRichSearch, richSearchPlugin } from './richSearch';
 import type { RichEditGuardResult } from '../../shared/types';
 import { richCodeHighlighting } from '../../shared/cmTheme';
+import { dismissCodeMirrorSelection } from '../search/codeMirrorSearch';
 import { assessRichEditEligibility } from './guard';
 import { isTauriRuntime, invoke } from '../../shared/ipc';
 import {
@@ -387,7 +388,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         // token, so a render that waited in the queue applies only while its
         // block is still current (H03 + round-7 I01).
         [Crepe.Feature.CodeMirror]: {
-          extensions: [...richCodeHighlighting, localizedCodeMirror()],
+          extensions: [...richCodeHighlighting, localizedCodeMirror(), dismissCodeMirrorSelection],
           previewOnlyByDefault: true,
           previewToggleIcon: (previewOnlyMode) =>
             previewOnlyMode ? PREVIEW_EDIT_ICON : PREVIEW_ONLY_ICON,

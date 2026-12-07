@@ -7,7 +7,7 @@ import {
   useAppStore,
 } from '../documents/store';
 import { fireOnce } from './actionDedup';
-import { requestDocumentSearch } from '../features/search/searchRouting';
+import { closeActiveDocumentSearch, requestDocumentSearch } from '../features/search/searchRouting';
 import { getWindowChromeMode, toggleWindowFullscreen } from './windowChrome';
 
 // Keep the default browser behavior for editing keys such as Cmd/Ctrl+A or Z.
@@ -75,6 +75,15 @@ export function useShortcuts(): void {
         return;
       }
       const activeId = store.activeId;
+      if (
+        key === 'escape' &&
+        !e.isComposing &&
+        !document.activeElement?.closest('input, textarea, select, [contenteditable="true"]') &&
+        closeActiveDocumentSearch()
+      ) {
+        e.preventDefault();
+        return;
+      }
       // Ctrl+Tab (and Ctrl+Shift+Tab) cycles tabs in the active pane. Must be
       // checked BEFORE the mod branch: mod includes ctrlKey, so the old
       // placement below `if (!mod)` was unreachable dead code (R10).

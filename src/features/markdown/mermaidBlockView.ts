@@ -22,16 +22,16 @@
 //   generation gate — the block lifecycle context the upstream component
 //   does not provide.
 //
-// Only destroy() is overridden: a destroyed node view (block deleted, editor
-// disposed) permanently invalidates its pending previews. Everything else is
-// upstream CodeMirrorBlock behavior, untouched.
+// The node view also forwards document search decorations into CodeMirror.
 import type { LanguageDescription, LanguageSupport } from '@codemirror/language';
+import type { DecorationSet } from '@codemirror/view';
 import {
   CodeMirrorBlock,
   codeBlockConfig,
   type CodeBlockConfig,
 } from '@milkdown/kit/component/code-block';
 import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
+import type { Decoration } from '@milkdown/kit/prose/view';
 import { $view } from '@milkdown/kit/utils';
 import { THEME_CHANGE_EVENT } from '../../shared/themes';
 import {
@@ -43,6 +43,7 @@ import {
   type MermaidPreviewBlockToken,
 } from './mermaid';
 import { richText as t } from './richLocale';
+import { codeSearchMarks, codeSearchMarksFrom, setCodeSearchMarks } from './richSearch';
 
 function unwatchTheme(token: MermaidPreviewBlockToken): void {
   if (!token.themeListener) return;
@@ -118,6 +119,8 @@ export function bindPreviewToken(
 
 /** Exported for unit tests (destroy→token wiring). */
 export class MermaidPreviewCodeBlock extends CodeMirrorBlock {
+  private readonly search: { marks: DecorationSet };
+
   constructor(
     node: ConstructorParameters<typeof CodeMirrorBlock>[0],
     view: ConstructorParameters<typeof CodeMirrorBlock>[1],
@@ -128,8 +131,42 @@ export class MermaidPreviewCodeBlock extends CodeMirrorBlock {
     config: CodeBlockConfig,
     watchConfig: ConstructorParameters<typeof CodeMirrorBlock>[5],
     private readonly previewToken: MermaidPreviewBlockToken,
+    decorations: readonly Decoration[] = [],
   ) {
-    super(node, view, getPos, loader, config, watchConfig);
+    const search = { marks: codeSearchMarksFrom(decorations) };
+    // Milkdown mounts and tears down CodeMirror as the block enters and leaves
+    // the viewport. Each new instance starts with the latest search ranges.
+    const searchExtension = codeSearchMarks.init(() => search.marks);
+    config.extensions = [...config.extensions, searchExtension];
+    super(
+      node,
+      view,
+      getPos,
+      loader,
+      config,
+      watchConfig &&
+        ((watcher) =>
+          watchConfig((next) =>
+            watcher({ ...next, extensions: [...next.extensions, searchExtension] }),
+          )),
+    );
+    this.search = search;
+  }
+
+  update(
+    node: ConstructorParameters<typeof CodeMirrorBlock>[0],
+    decorations: readonly Decoration[] = [],
+  ) {
+    if (!super.update(node)) return false;
+    const marks = codeSearchMarksFrom(decorations);
+    if (marks !== this.search.marks) {
+      this.search.marks = marks;
+      // A stashed editor can leave the document while its CodeMirror is still mounted.
+      if (this.cm && this.dom.contains(this.cm.dom)) {
+        this.cm.dispatch({ effects: setCodeSearchMarks.of(marks) });
+      }
+    }
+    return true;
   }
 
   destroy(): void {
@@ -153,7 +190,7 @@ export const mermaidPreviewCodeBlockView = $view(codeBlockSchema.node, (ctx) => 
   const loader = new LanguageLoaderMirror(
     configSlice.get().languages,
   ) as unknown as ConstructorParameters<typeof CodeMirrorBlock>[3];
-  return (node, view, getPos) => {
+  return (node, view, getPos, decorations) => {
     // Large documents can contain thousands of fences. Mounting a nested
     // CodeMirror/Vue instance for each fence consumes gigabytes. ProseMirror
     // can edit these code nodes directly without a nested editor.
@@ -209,6 +246,7 @@ export const mermaidPreviewCodeBlockView = $view(codeBlockSchema.node, (ctx) => 
       },
       (watcher) => configSlice.on(watcher),
       token,
+      decorations,
     );
   };
 });

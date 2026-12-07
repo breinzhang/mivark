@@ -15,6 +15,7 @@ import {
   closeCodeMirrorSearch,
   codeMirrorSearch,
   openCodeMirrorSearch,
+  restoreCodeMirrorSearch,
 } from '../search/codeMirrorSearch';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
@@ -112,7 +113,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
       ? viewState?.scrollSnapshot
       : selection && EditorView.scrollIntoView(selection.anchor, { y: 'center' });
     this.view = new EditorView({
-      state,
+      state: restoreCodeMirrorSearch(state),
       parent: host,
       scrollTo,
     });
@@ -157,9 +158,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   }
 
   exportState(): EditorState | null {
-    if (!this.view) return null;
-    this.closeSearch();
-    return this.view.state;
+    return this.view?.state ?? null;
   }
 
   openSearch(replace: boolean): void {

@@ -23,7 +23,8 @@ export const mivarkCmTheme = EditorView.theme({
     fontVariantNumeric: 'tabular-nums',
   },
   '.cm-activeLineGutter': { backgroundColor: 'var(--cm-active-line)', color: 'var(--fg)' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
+  '.cm-selectionBackground': { backgroundColor: 'var(--cm-selection)' },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
     backgroundColor: 'var(--cm-selection)',
   },
   '.cm-searchMatch': { backgroundColor: 'var(--cm-search-match)' },

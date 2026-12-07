@@ -32,6 +32,7 @@ export default defineConfig({
         '**/explorer.spec.ts',
         '**/markdown-outline.spec.ts',
         '**/markdown-print.spec.ts',
+        '**/markdown-search.spec.ts',
         '**/milkdown-roundtrip.spec.ts',
         '**/pdf.spec.ts',
         '**/quick-open.spec.ts',

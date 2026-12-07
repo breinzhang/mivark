@@ -62,6 +62,7 @@ export function createSearchBar({
   close,
   selectAll,
   replace,
+  onReplaceToggle,
 }: {
   query?: SearchQuery;
   literal?: boolean;
@@ -70,6 +71,7 @@ export function createSearchBar({
   close(): void;
   selectAll?: () => void;
   replace?: (all: boolean) => void;
+  onReplaceToggle?: (open: boolean) => void;
 }) {
   let query = initialQuery ?? new SearchQuery({ search: '', literal });
   let countStatus: MessageKey | undefined;
@@ -110,7 +112,9 @@ export function createSearchBar({
   const replaceOne = button('replace', () => replace?.(false));
   const replaceAll = button('replaceAll', () => replace?.(true));
   const replaceToggle = button('replace', () => {
-    setReplaceOpen(replacementRow.hidden === true);
+    const open = replacementRow.hidden === true;
+    setReplaceOpen(open);
+    onReplaceToggle?.(open);
   });
   replaceToggle.name = 'toggleReplace';
   main.append(box);
@@ -233,6 +237,9 @@ export function createSearchBar({
     setQuery,
     setCount,
     setReplaceOpen,
+    get replaceOpen() {
+      return !replacementRow.hidden;
+    },
     focus() {
       find.focus();
       find.select();

@@ -1,5 +1,6 @@
 import type { StateEffect } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import type { SearchQuery } from '@codemirror/search';
 
 // Editor flush registry: heavyweight editors (CodeMirror / Milkdown) keep
 // their own in-memory state and push edits to the store debounced; before any
@@ -56,13 +57,83 @@ export interface CachedEditorState {
 }
 
 const editorStates = new Map<string, CachedEditorState>();
-export type ScrollPane = 'read' | 'split' | 'wysiwyg' | 'pdf';
+export type ScrollPane = 'read' | 'split' | 'wysiwyg' | 'pdf' | 'json-visual';
 interface ScrollPosition {
   top: number;
   left: number;
 }
 
 const scrollPositions = new Map<string, Partial<Record<ScrollPane, ScrollPosition>>>();
+
+export interface VisualJsonViewState {
+  expanded: Set<string>;
+  pages: Map<string, number>;
+}
+export const visualJsonViewStates = new Map<string, VisualJsonViewState>();
+
+export interface CachedSearchState {
+  query: SearchQuery;
+  index: number;
+  replaceOpen?: boolean;
+}
+
+const searchStates = new Map<string, Map<string, CachedSearchState>>();
+
+export function documentSearchCache(docId: string, pane: string) {
+  return {
+    load: () => searchStates.get(docId)?.get(pane),
+    save(state: CachedSearchState) {
+      const panes = searchStates.get(docId) ?? new Map<string, CachedSearchState>();
+      panes.set(pane, state);
+      searchStates.set(docId, panes);
+    },
+    clear: () => searchStates.get(docId)?.delete(pane),
+  };
+}
+
+export interface SelectionPoint {
+  root: string;
+  path: number[];
+  offset: number;
+}
+export interface CachedTextSelection {
+  scope: string;
+  anchor: SelectionPoint;
+  focus: SelectionPoint;
+  text: string;
+}
+const textSelections = new Map<string, CachedTextSelection>();
+
+type DismissSelection = (target: Node | null, force: boolean) => void;
+const editorSelections = new WeakMap<HTMLElement, DismissSelection>();
+
+export function registerEditorSelection(host: HTMLElement, dismiss: DismissSelection) {
+  editorSelections.set(host, dismiss);
+  return () => editorSelections.delete(host);
+}
+
+export function dismissEditorSelection(
+  host: HTMLElement,
+  target: EventTarget | null,
+  force = false,
+) {
+  const node = target instanceof Node ? target : null;
+  for (const editor of host.querySelectorAll<HTMLElement>('.cm-editor')) {
+    editorSelections.get(editor)?.(node, force);
+  }
+}
+
+export function documentSelectionCache(docId: string, scope: string) {
+  return {
+    load() {
+      const saved = textSelections.get(docId);
+      return saved?.scope === scope ? saved : undefined;
+    },
+    save: (state: Omit<CachedTextSelection, 'scope'>) =>
+      textSelections.set(docId, { ...state, scope }),
+    clear: () => textSelections.delete(docId),
+  };
+}
 
 export function saveEditorState(docId: string, entry: CachedEditorState): void {
   editorStates.set(docId, entry);
@@ -104,4 +175,7 @@ export function loadScrollPosition(docId: string, pane: ScrollPane): ScrollPosit
 export function dropDocumentViewState(docId: string): void {
   editorStates.delete(docId);
   scrollPositions.delete(docId);
+  searchStates.delete(docId);
+  textSelections.delete(docId);
+  visualJsonViewStates.delete(docId);
 }

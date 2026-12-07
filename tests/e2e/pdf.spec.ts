@@ -237,6 +237,38 @@ test('selects and copies PDF text, then keeps CJK and cross-page highlights alig
   expect(await readAttempts(page)).toEqual([]);
 });
 
+test('restores the PDF search and manual text selection after switching tabs', async ({ page }) => {
+  await openTextPdf(page, textPdf());
+  const pdf = page.getByTestId('pdf-viewer');
+  const pdfTab = page.getByRole('tab', { name: 'text.pdf', exact: true });
+  await page.getByRole('button', { name: '搜索文档' }).click();
+  const find = pdf.getByRole('textbox', { name: '查找', exact: true });
+  const count = pdf.locator('.search-count');
+  await find.fill('Common page');
+  await expect(count).toHaveText('0/2');
+  await find.press('Enter');
+  await expect(count).toHaveText('1/2');
+  const text = pdf.locator('.pdf-text-layer').getByText('Common page 1', { exact: true });
+  await text.evaluate((element) => getSelection()?.selectAllChildren(element));
+
+  await page.evaluate(() => {
+    (
+      window as unknown as { __mivark: { openText(name: string, text: string): string } }
+    ).__mivark.openText('other.md', 'Another document.');
+  });
+  const other = page.getByRole('tab', { name: 'other.md', exact: true });
+  await expect(other).toHaveAttribute('aria-selected', 'true');
+  await pdfTab.click();
+  await expect(find).toHaveValue('Common page');
+  await expect(count).toHaveText('1/2');
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Common page 1');
+  await expect
+    .poll(() => page.evaluate(() => CSS.highlights.get('mivark-pdf-current')?.size))
+    .toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(find).toBeHidden();
+});
+
 for (const outline of [false, true]) {
   test(`follows search matches in the PDF ${outline ? 'outline' : 'thumbnails'}`, async ({
     page,

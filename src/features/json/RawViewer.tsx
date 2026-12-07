@@ -13,6 +13,7 @@ import {
   closeCodeMirrorSearch,
   codeMirrorSearch,
   openCodeMirrorSearch,
+  restoreCodeMirrorSearch,
 } from '../search/codeMirrorSearch';
 import { registerSearchTarget } from '../search/searchRouting';
 import { json } from '@codemirror/lang-json';
@@ -127,7 +128,7 @@ export default function RawViewer({
     openingJump.current ??= takeJump(doc.canonicalText);
     const initialScroll = reuse && !openingJump.current ? cached?.scrollSnapshot : undefined;
     const view = new EditorView({
-      state,
+      state: restoreCodeMirrorSearch(state),
       parent: host,
       scrollTo: initialScroll,
     });
@@ -148,7 +149,11 @@ export default function RawViewer({
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: syncedText } });
     });
 
-    const offSearch = registerSearchTarget(host, (replace) => openCodeMirrorSearch(view, replace));
+    const offSearch = registerSearchTarget(
+      host,
+      (replace) => openCodeMirrorSearch(view, replace),
+      () => closeCodeMirrorSearch(view),
+    );
     const offFlush = registerFlush(docId, () => {
       if (!isCurrent()) return null;
       syncedText = view.state.doc.toString();
@@ -163,7 +168,7 @@ export default function RawViewer({
       offText();
       if (isCurrent()) {
         sync(view);
-        closeCodeMirrorSearch(view);
+        if (getDoc()?.jsonMode !== 'raw') closeCodeMirrorSearch(view);
         saveEditorState(docId, { editorState: view.state, scrollSnapshot: scrollSnapshot.current });
       }
       captureScroll.current = null;
@@ -229,7 +234,11 @@ export function PagedJsonViewer(props: {
       ],
     });
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
-    const unregisterSearch = registerSearchTarget(host, () => openCodeMirrorSearch(view, false));
+    const unregisterSearch = registerSearchTarget(
+      host,
+      () => openCodeMirrorSearch(view, false),
+      () => closeCodeMirrorSearch(view),
+    );
     let alive = true;
     let busy = false;
     let done = false;

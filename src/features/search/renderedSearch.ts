@@ -11,6 +11,96 @@ import {
 const BLOCK = 'p, h1, h2, h3, h4, h5, h6, li, td, th, pre, blockquote';
 const EXCLUDED = 'svg, [hidden], .img-placeholder';
 
+type PaintMatches = (matches: Range[], active?: Range) => void;
+
+function nativePainter(registry: HighlightRegistry): PaintMatches {
+  const getHighlight = (name: string, priority: number) => {
+    const existing = registry.get(name);
+    if (existing) return existing;
+    const highlight = new Highlight();
+    highlight.priority = priority;
+    registry.set(name, highlight);
+    return highlight;
+  };
+  const all = getHighlight('mivark-find', 0);
+  const current = getHighlight('mivark-find-active', 1);
+  let previous: Range[] = [];
+  let previousActive: Range | undefined;
+  return (matches, active) => {
+    // The registry is shared by every reader in the window.
+    if (previousActive) current.delete(previousActive);
+    if (previous !== matches) {
+      for (const range of previous) all.delete(range);
+      for (const range of matches) if (range !== active) all.add(range);
+    } else if (previousActive) {
+      all.add(previousActive);
+    }
+    if (active) {
+      all.delete(active);
+      current.add(active);
+    }
+    previous = matches;
+    previousActive = active;
+  };
+}
+
+function fallbackPainter(host: HTMLElement, scroller: HTMLElement, root: HTMLElement) {
+  const layer = document.createElement('div');
+  layer.className = 'reader-search-layer';
+  layer.setAttribute('aria-hidden', 'true');
+  host.append(layer);
+
+  let matches: Range[] = [];
+  let active: Range | undefined;
+  let frame = 0;
+  const schedulePaint = () => {
+    if (frame || !matches.length) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      const bounds = layer.getBoundingClientRect();
+      const viewport = scroller.getBoundingClientRect();
+      const fragment = document.createDocumentFragment();
+      for (const range of matches) {
+        const scrollBox = range.startContainer.parentElement?.closest('pre, .table-scroll');
+        const clip = scrollBox?.getBoundingClientRect() ?? viewport;
+        for (const rect of range.getClientRects()) {
+          const left = Math.max(rect.left, clip.left, viewport.left);
+          const right = Math.min(rect.right, clip.right, viewport.left + scroller.clientWidth);
+          const top = Math.max(rect.top, clip.top, viewport.top);
+          const bottom = Math.min(rect.bottom, clip.bottom, viewport.top + scroller.clientHeight);
+          if (right <= left || bottom <= top) continue;
+          const mark = document.createElement('span');
+          mark.className = range === active ? 'rich-search-active' : 'rich-search-match';
+          mark.style.left = `${left - bounds.left}px`;
+          mark.style.top = `${top - bounds.top}px`;
+          mark.style.width = `${right - left}px`;
+          mark.style.height = `${bottom - top}px`;
+          fragment.append(mark);
+        }
+      }
+      layer.replaceChildren(fragment);
+    });
+  };
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedulePaint) : null;
+  resize?.observe(root);
+  resize?.observe(scroller);
+  scroller.addEventListener('scroll', schedulePaint, { capture: true, passive: true });
+  return {
+    paint(next: Range[], nextActive?: Range) {
+      matches = next;
+      active = nextActive;
+      if (matches.length) schedulePaint();
+      else layer.replaceChildren();
+    },
+    destroy() {
+      cancelAnimationFrame(frame);
+      resize?.disconnect();
+      scroller.removeEventListener('scroll', schedulePaint, true);
+      layer.remove();
+    },
+  };
+}
+
 function indexText(root: HTMLElement) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const chunks: Array<{ text: EditorState; nodes: Array<{ node: Text; offset: number }> }> = [];
@@ -59,15 +149,9 @@ function makeRange(nodes: Array<{ node: Text; offset: number }>, match: SearchMa
 
 export function installRenderedSearch(host: HTMLElement, scroller: HTMLElement, root: HTMLElement) {
   const registry = globalThis.CSS?.highlights;
-  let selected: Range | undefined;
+  const native = registry && typeof Highlight === 'function' ? nativePainter(registry) : null;
+  const fallback = native ? null : fallbackPainter(host, scroller, root);
   let chunks: ReturnType<typeof indexText> | null = null;
-  const clearSelection = () => {
-    const selection = document.getSelection();
-    if (selected && selection?.rangeCount && selection.getRangeAt(0) === selected) {
-      selection.removeAllRanges();
-    }
-    selected = undefined;
-  };
   const search = installIndexedSearch(host, {
     focus: () => scroller.focus({ preventScroll: true }),
     selectedText() {
@@ -83,24 +167,7 @@ export function installRenderedSearch(host: HTMLElement, scroller: HTMLElement, 
       }
     },
     highlight(matches, active) {
-      if (registry) {
-        registry.delete('mivark-find');
-        registry.delete('mivark-find-active');
-        if (matches.length) registry.set('mivark-find', new Highlight(...matches));
-        if (active) {
-          const highlight = new Highlight(active);
-          highlight.priority = 1;
-          registry.set('mivark-find-active', highlight);
-        }
-      } else {
-        clearSelection();
-        if (active) {
-          const selection = document.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(active);
-          selected = active;
-        }
-      }
+      (native ?? fallback?.paint)?.(matches, active);
     },
     reveal: (range) => scrollToMatch(range.getBoundingClientRect(), scroller),
   });
@@ -112,7 +179,7 @@ export function installRenderedSearch(host: HTMLElement, scroller: HTMLElement, 
 
   return () => {
     observer.disconnect();
-    clearSelection();
     search.destroy();
+    fallback?.destroy();
   };
 }
