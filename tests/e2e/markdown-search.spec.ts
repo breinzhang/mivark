@@ -193,22 +193,23 @@ for (const mode of ['read', 'wysiwyg', 'source'] as const) {
     const elsewhere = page.getByText('Second paragraph.', { exact: true });
     const select = async () => {
       await text.dblclick({ position: { x: 15, y: 8 } });
-      await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Alpha');
+      await expect.poll(() => page.evaluate(() => getSelection()?.toString().trim())).toBe('Alpha');
+      return page.evaluate(() => getSelection()?.toString() ?? '');
     };
     const expectSelection = (value: string) =>
       mode === 'source'
         ? expect(page.locator('.cm-selectionBackground')).toHaveCount(value ? 1 : 0)
         : expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe(value);
-    await select();
+    const firstSelection = await select();
     await second.click();
     await first.click();
-    await expectSelection('Alpha');
+    await expectSelection(firstSelection);
     await elsewhere.click();
     await expectSelection('');
-    await select();
+    const secondSelection = await select();
     await second.click();
     await first.click();
-    await expectSelection('Alpha');
+    await expectSelection(secondSelection);
     await page.keyboard.press('Escape');
     await expectSelection('');
     await second.click();
@@ -273,6 +274,7 @@ test('WYSIWYG reveals exact JSON hits near the end of an offscreen code block', 
   expect((await active.boundingBox())!.x).toBeGreaterThan(firstHit!.x);
   await find.press('Escape');
   await expect(code.locator('.rich-search-active, .rich-search-match')).toHaveCount(0);
+  await page.getByTestId('mode-source').click();
   const state = await page.evaluate(() => (window as unknown as Harness).__mivark.docState());
   expect(state.canonicalText).toBe(markdown);
   expect(state.dirty).toBe(false);

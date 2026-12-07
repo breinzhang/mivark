@@ -21,6 +21,8 @@ import {
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { lift, wrapIn } from '@milkdown/kit/prose/commands';
 import { uploadConfig } from '@milkdown/kit/plugin/upload';
+import { trailingConfig, type TrailingConfigOptions } from '@milkdown/kit/plugin/trailing';
+import type { EditorView } from '@milkdown/kit/prose/view';
 import { imageBlockConfig, imageBlockSchema } from '@milkdown/kit/component/image-block';
 import { inlineImageConfig } from '@milkdown/kit/component/image-inline';
 import { linkTooltipConfig } from '@milkdown/kit/component/link-tooltip';
@@ -552,6 +554,10 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       return guard;
     }
     this.crepe = crepe;
+    crepe.editor.action((ctx) => {
+      if (!ctx.isInjected(trailingConfig.key)) return;
+      settleTrailingBlock(ctx.get(editorViewCtx), ctx.get(trailingConfig.key));
+    });
     this.suppressChange = false;
 
     // Round-trip check: serialize what Milkdown actually built and compare
@@ -721,6 +727,24 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
       }
     }
   }
+}
+
+/**
+ * Settle Milkdown's trailing-paragraph plugin during mount (while change
+ * tracking is suppressed) so the first read-only transaction — such as search
+ * highlight decorations — does not append a trailing paragraph later and
+ * falsely mark an unedited document dirty.
+ */
+export function settleTrailingBlock(
+  view: Pick<EditorView, 'state' | 'dispatch'>,
+  config: Partial<TrailingConfigOptions>,
+): boolean {
+  const { state } = view;
+  if (!config.shouldAppend?.(state.doc.lastChild, state)) return false;
+  const node = config.getNode?.(state);
+  if (!node) return false;
+  view.dispatch(state.tr.insert(state.doc.content.size, node).setMeta('addToHistory', false));
+  return true;
 }
 
 export function createRichMarkdownAdapter(): RichMarkdownAdapterLike {

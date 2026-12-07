@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { RichMarkdownAdapter } from '../../src/features/markdown/richAdapter';
+import { describe, expect, it, vi } from 'vitest';
+import { RichMarkdownAdapter, settleTrailingBlock } from '../../src/features/markdown/richAdapter';
 
 /**
  * F01 regression: a SUCCESSFUL serialization to '' (user deleted everything
@@ -44,5 +44,42 @@ describe('RichMarkdownAdapter export fallback (F01)', () => {
     internalsOf.lastSerialized = null;
     internalsOf.crepe = null;
     expect(adapter.exportMarkdownBody()).toBe('Original\n');
+  });
+});
+
+describe('settleTrailingBlock', () => {
+  it('inserts the trailing node out of history when the document ends in a non-text block', () => {
+    const trailingNode = { type: 'paragraph' };
+    const setMeta = vi.fn().mockReturnValue('settled-tr');
+    const insert = vi.fn().mockReturnValue({ setMeta });
+    const dispatch = vi.fn();
+    const lastChild = { type: { name: 'code_block' } };
+    const state = { doc: { lastChild, content: { size: 42 } }, tr: { insert } };
+
+    const settled = settleTrailingBlock({ state, dispatch } as never, {
+      shouldAppend: (last) => last?.type.name !== 'paragraph',
+      getNode: () => trailingNode as never,
+    });
+
+    expect(settled).toBe(true);
+    expect(insert).toHaveBeenCalledWith(42, trailingNode);
+    expect(setMeta).toHaveBeenCalledWith('addToHistory', false);
+    expect(dispatch).toHaveBeenCalledWith('settled-tr');
+  });
+
+  it('does nothing when the trailing plugin does not need an appended node', () => {
+    const dispatch = vi.fn();
+    const state = {
+      doc: { lastChild: { type: { name: 'paragraph' } }, content: { size: 12 } },
+      tr: { insert: vi.fn() },
+    };
+
+    const settled = settleTrailingBlock({ state, dispatch } as never, {
+      shouldAppend: () => false,
+      getNode: () => ({ type: 'paragraph' }) as never,
+    });
+
+    expect(settled).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

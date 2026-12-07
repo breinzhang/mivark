@@ -6,8 +6,9 @@ import { defineConfig } from '@playwright/test';
 const runDir =
   (process.env.MIVARK_PLAYWRIGHT_RUN_DIR ??= `artifacts/playwright/${Date.now()}-${randomUUID().slice(0, 8)}`);
 
+const host = '127.0.0.1';
 const port = Number(process.env.MIVARK_PLAYWRIGHT_PORT ?? 1420);
-const baseURL = `http://localhost:${port}`;
+const baseURL = `http://${host}:${port}`;
 
 export default defineConfig({
   testDir: 'tests/e2e',
@@ -52,7 +53,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: `npm run dev -- --port ${port}`,
+    command: `npm run dev -- --host ${host} --port ${port}`,
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

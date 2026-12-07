@@ -10,7 +10,7 @@ export default defineConfig({
     },
   },
   test: {
-    timeout: 20000,
+    testTimeout: 20000,
     projects: [
       {
         test: {

@@ -516,9 +516,8 @@ test('JSON diagnostics jump from Form to the exact Raw position and preserve ori
   await externalWrite(page, path, original);
   await page.evaluate((file) => {
     const { __mivark } = window as unknown as {
-      __mivark: { openPaths(p: string[]): void; setPref(patch: object): void };
+      __mivark: { openPaths(p: string[]): void };
     };
-    __mivark.setPref({ autoSave: true, autoSaveDelay: 500 });
     void __mivark.openPaths([file]);
   }, path);
   const error = page.getByTestId('json-raw-diagnostic');
