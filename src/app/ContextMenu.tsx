@@ -46,19 +46,23 @@ export function ContextMenu({
       className="context-menu"
       role="menu"
       aria-label={label}
+      onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         if (event.key === 'Escape' || event.key === 'Tab') {
           event.preventDefault();
           close(true);
-        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
           event.preventDefault();
-          const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+          const buttons = [
+            ...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
+          ];
+          if (event.key === 'Home' || event.key === 'End') {
+            buttons.at(event.key === 'Home' ? 0 : -1)?.focus();
+            return;
+          }
           const delta = event.key === 'ArrowDown' ? 1 : -1;
-          (
-            buttons[
-              (buttons.indexOf(event.target as Element) + delta + buttons.length) % buttons.length
-            ] as HTMLElement
-          )?.focus();
+          const current = buttons.findIndex((button) => button === event.target);
+          buttons[(current + delta + buttons.length) % buttons.length]?.focus();
         }
       }}
     >

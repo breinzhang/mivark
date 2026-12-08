@@ -1415,7 +1415,8 @@ pub fn build_app_window<R: tauri::Runtime>(
     builder = builder
         .title("Mivark")
         .inner_size(1180.0, 780.0)
-        .min_inner_size(640.0, 420.0);
+        .min_inner_size(640.0, 420.0)
+        .enable_clipboard_access();
     #[cfg(target_os = "macos")]
     {
         builder = builder

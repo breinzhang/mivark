@@ -1943,17 +1943,11 @@
   }
 
   .welcome-tagline {
-    margin: 0 0 6px;
+    margin: 0;
     font-size: 1.0625rem;
     font-weight: 500;
     color: var(--fg-secondary);
     text-wrap: pretty;
-  }
-
-  .welcome-description {
-    margin: 0;
-    font-size: 0.8125rem;
-    color: var(--fg-muted);
   }
 
   .welcome-columns {

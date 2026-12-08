@@ -9,10 +9,10 @@ import {
 import { describeFileError } from '../shared/errors';
 import { useTranslation } from '../shared/i18n/react';
 import { isFileError, type RecentEntry } from '../shared/types';
+import { runEditCommand, type EditCommand } from './editCommands';
 import { minimizeWindow, toggleWindowFullscreen } from './windowChrome';
 
 type MenuActionName = Parameters<ReturnType<typeof useAppStore.getState>['runMenuAction']>[0];
-type EditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll';
 
 type MenuCommand =
   | { type: 'action'; action: MenuActionName }
@@ -744,23 +744,7 @@ export function MenuBar(): React.ReactElement {
               )
               ?.focus({ preventScroll: true });
           }
-          if (command.command === 'paste') {
-            const pasted = document.execCommand?.('paste') ?? false;
-            if (!pasted && navigator.clipboard?.readText) {
-              void navigator.clipboard
-                .readText()
-                .then((text) => {
-                  if (text) document.execCommand?.('insertText', false, text);
-                })
-                .catch(() => undefined);
-            }
-            return;
-          }
-          try {
-            document.execCommand?.(command.command);
-          } catch {
-            // Ignore execCommand failures when no editable selection exists.
-          }
+          runEditCommand(command.command);
           return;
         }
       }

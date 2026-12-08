@@ -146,7 +146,8 @@ export function useDocumentSelection(
       )
         return;
       if (
-        ['Control', 'Meta', 'Alt', 'Shift'].includes(event.key) ||
+        ['Control', 'Meta', 'Alt', 'Shift', 'ContextMenu'].includes(event.key) ||
+        (event.shiftKey && event.key === 'F10') ||
         (event.ctrlKey && event.key === 'Tab') ||
         ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') ||
         (target instanceof Element &&
