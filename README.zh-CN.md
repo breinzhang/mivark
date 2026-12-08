@@ -71,21 +71,27 @@
 | 平台 | 安装包 |
 | --- | --- |
 | macOS（Apple 芯片 M1/M2/M3/M4） | `Mivark-<version>-darwin-arm64.dmg` |
-| macOS（Intel 芯片） | `Mivark-<version>-darwin-x64.dmg` |
 | Windows（64 位 x64） | `Mivark-<version>-win32-x64-setup.exe`（安装版）或 `Mivark-<version>-win32-x64.exe`（便携版） |
 
 每次发布均附带 `SHA256SUMS.txt`，可用于校验安装包完整性。
+Intel Mac 可从 [Mivark v0.1.10](https://github.com/breinzhang/mivark/releases/tag/v0.1.10) 下载最后一个兼容版。
 
-### 2. 通过 npm 安装启动器（macOS / Windows 通用，安装后离线可用）
+### 2. 通过 npm 安装
 
-若维护者已发布至 npm，可通过命令行全局安装预编译桌面启动器（需 **Node.js 20+**；不包含 Rust 编译，运行时不会从 GitHub 下载任何文件）：
+在 macOS Apple Silicon 或 Windows x64 上使用 **Node.js 20+**。Apple Silicon 请选择原生 arm64 Node.js。
 
 ```sh
 npm install -g @breinzhang/mivark
-mivark --version
+mivark install-app
 mivark /path/to/README.md
 mivark /path/to/project
 ```
+
+旧版 npm 用户先安装一次 `@breinzhang/mivark@latest`，再执行 `mivark install-app`。命令会复用已有桌面安装。首次安装时，macOS 会将应用放入 `~/Applications`，Windows 会启动 Setup 安装向导。CLI 与系统入口启动同一份应用。若系统缺少 WebView2，Windows Setup 可能联网下载它。
+
+公开的 v0.1.10 CLI 仍启动自己的缓存副本或便携 EXE。从首个支持 `install-app` 的 CLI 版本起，重装 CLI 后仍会启动已安装的桌面应用，包括已通过应用内更新升级的版本。
+
+桌面安装版默认从 npmmirror 检查更新，并可回退至 GitHub Releases。在「设置 → 软件更新」可手动检查、切换更新源或指定 HTTPS npm 镜像。应用会先验证更新签名，再允许安装。
 
 ### 3. 通过 Homebrew Cask 安装（macOS）
 

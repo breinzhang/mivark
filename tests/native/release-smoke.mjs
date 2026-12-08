@@ -8,11 +8,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { URL } from 'node:url';
 
-const platforms = {
-  'darwin-arm64': { artifact: 'Mivark.app.zip', extensions: ['dmg', 'zip'] },
-  'darwin-x64': { artifact: 'Mivark.app.zip', extensions: ['dmg', 'zip'] },
-  'win32-x64': { artifact: 'Mivark.exe', extensions: ['exe', 'setup.exe'] },
-};
+import { releaseFilename, releaseTargets } from '../../scripts/release-targets.mjs';
+
 const [action, directory, ...args] = process.argv.slice(2);
 
 function digest(data, algorithm = 'sha256', encoding = 'hex') {
@@ -75,7 +72,6 @@ function createFixtures(root) {
 }
 
 function verifyDistribution(root, version, scope) {
-  const required = Object.keys(platforms);
   const github = path.join(root, 'github');
   const npm = path.join(root, 'npm');
   const sums = readFileSync(path.join(github, 'SHA256SUMS.txt'), 'utf8')
@@ -83,78 +79,132 @@ function verifyDistribution(root, version, scope) {
     .split(/\r?\n/)
     .map((entry) => {
       const match = /^([a-f0-9]{64}) [ *]([^/\\]+)$/.exec(entry);
-      assert(match, `Invalid checksum entry: ${entry}`);
+      assert(match, 'Invalid checksum entry: ' + entry);
       return [match[2], match[1]];
     });
-  const sumsByName = new Map(sums);
-  assert.equal(sumsByName.size, sums.length, 'Duplicate release checksum');
+  const byName = new Map(sums);
+  assert.equal(byName.size, sums.length, 'Duplicate release checksum');
+  const names = new Set(['latest.json']);
+  const updaterManifest = JSON.parse(readFileSync(path.join(github, 'latest.json'), 'utf8'));
+  assert.equal(updaterManifest.version, version);
   assert.deepEqual(
-    [...sumsByName.keys()].sort(),
-    readdirSync(github)
-      .filter((file) => file !== 'SHA256SUMS.txt')
+    Object.keys(updaterManifest.platforms).sort(),
+    Object.values(releaseTargets)
+      .map((item) => item.manifestKey)
       .sort(),
   );
+  for (const [key, { extensions, updaterExtension }] of Object.entries(releaseTargets)) {
+    for (const extension of [...extensions, updaterExtension, updaterExtension + '.sig']) {
+      names.add(releaseFilename(version, key, extension));
+    }
+  }
+  assert.deepEqual([...byName.keys()].sort(), [...names].sort());
+  assert.deepEqual(readdirSync(github).sort(), [...names, 'SHA256SUMS.txt'].sort());
   for (const [file, sha256] of sums) {
     assert.equal(digest(readFileSync(path.join(github, file))), sha256, file);
   }
 
   const readTarFile = (tarball, file) =>
-    execFileSync('tar', ['-xOf', path.join(npm, tarball), `package/${file}`], {
+    execFileSync('tar', ['-xOf', path.join(npm, tarball), 'package/' + file], {
       maxBuffer: 256 * 1024 * 1024,
     });
   const manifest = JSON.parse(readFileSync(path.join(npm, 'packages.json'), 'utf8'));
   assert.equal(manifest.version, version);
+  const keys = Object.keys(releaseTargets);
+  const installNames = keys.map((key) => scope + '/mivark-' + key);
+  const updaterNames = keys.map((key) => scope + '/mivark-updater-' + key);
   assert.deepEqual(
-    manifest.packed.map(({ name }) => name).sort(),
-    [`${scope}/mivark`, ...required.map((key) => `${scope}/mivark-${key}`)].sort(),
+    manifest.packed.map(({ name }) => name),
+    [...updaterNames, ...installNames, scope + '/mivark'],
   );
   const tarballs = new Map();
-  for (const { name, filename, integrity } of manifest.packed) {
-    assert.equal(filename, `${name.slice(1).replace('/', '-')}-${version}.tgz`);
-    const hash = digest(readFileSync(path.join(npm, filename)), 'sha512', 'base64');
-    assert.equal(integrity, `sha512-${hash}`, filename);
+  for (const { name, filename, integrity, size, files } of manifest.packed) {
+    assert.equal(filename, name.slice(1).replace('/', '-') + '-' + version + '.tgz');
+    const bytes = readFileSync(path.join(npm, filename));
+    assert.equal(size, bytes.length, filename);
+    assert.equal(integrity, 'sha512-' + digest(bytes, 'sha512', 'base64'), filename);
+    const entries = execFileSync('tar', ['-tzf', path.join(npm, filename)], { encoding: 'utf8' });
+    assert.deepEqual(
+      entries.trim().split(/\r?\n/).sort(),
+      files.map((file) => 'package/' + file).sort(),
+    );
     const metadata = JSON.parse(readTarFile(filename, 'package.json'));
     assert.equal(metadata.name, name);
     assert.equal(metadata.version, version);
-    tarballs.set(name, { filename, metadata });
+    tarballs.set(name, { filename, metadata, files });
   }
-  const launcher = tarballs.get(`${scope}/mivark`).metadata;
+  assert.deepEqual(
+    readdirSync(npm).sort(),
+    ['packages.json', ...[...tarballs.values()].map((item) => item.filename)].sort(),
+  );
+  const launcher = tarballs.get(scope + '/mivark').metadata;
   assert.equal(launcher.bin.mivark, 'bin/mivark.mjs');
   assert.deepEqual(
     launcher.optionalDependencies,
-    Object.fromEntries(Object.keys(platforms).map((key) => [`${scope}/mivark-${key}`, version])),
+    Object.fromEntries(installNames.map((name) => [name, version])),
+  );
+  assert(
+    launcher.mivarkApp.appIdentifier &&
+      launcher.mivarkApp.productName &&
+      launcher.mivarkApp.publisher,
   );
 
-  const cask = readFileSync(path.join(root, 'mivark.rb'), 'utf8');
-  for (const key of required) {
-    const { artifact, extensions } = platforms[key];
-    const [platform, arch] = key.split('-');
-    const prefix = `Mivark-${version}-${key}`;
-    for (const extension of extensions) {
-      const file = extension === 'setup.exe' ? `${prefix}-${extension}` : `${prefix}.${extension}`;
-      assert(sumsByName.has(file), `Missing ${file}`);
-    }
-    const { filename, metadata } = tarballs.get(`${scope}/mivark-${key}`);
+  for (const [key, { platform, arch, payloads, updaterExtension, manifestKey }] of Object.entries(
+    releaseTargets,
+  )) {
+    const { filename, metadata } = tarballs.get(scope + '/mivark-' + key);
     assert.deepEqual(metadata.os, [platform]);
     assert.deepEqual(metadata.cpu, [arch]);
-    const payload = JSON.parse(readTarFile(filename, 'payload/manifest.json'));
-    const isMac = platform === 'darwin';
-    const releasePayload = sumsByName.get(`${prefix}.${isMac ? 'zip' : 'exe'}`);
-    assert.deepEqual(payload, { version, platform, arch, artifact, sha256: releasePayload });
-    assert.equal(digest(readTarFile(filename, `payload/${artifact}`)), releasePayload);
-    if (isMac) {
-      const block = cask.match(
-        new RegExp(`on_${arch === 'arm64' ? 'arm' : 'intel'} do([\\s\\S]*?)^  end`, 'm'),
-      )?.[1];
-      assert(cask.includes(`version "${version}"`), 'Cask version mismatch');
-      assert(block?.includes(`sha256 "${releasePayload}"`), `Cask checksum mismatch: ${key}`);
-      assert(
-        block.includes(`v#{version}/Mivark-#{version}-${key}.zip"`),
-        `Cask URL mismatch: ${key}`,
-      );
+    const artifacts = {};
+    for (const [kind, [extension, file]] of Object.entries(payloads)) {
+      const sha256 = byName.get(releaseFilename(version, key, extension));
+      artifacts[kind] = { file, sha256 };
+      assert.equal(digest(readTarFile(filename, 'payload/' + file)), sha256);
     }
-    console.log(`${key}: release checksums, npm payload${isMac ? ', and cask mapping' : ''} match`);
+    assert.deepEqual(JSON.parse(readTarFile(filename, 'payload/manifest.json')), {
+      schema: 2,
+      ...launcher.mivarkApp,
+      version,
+      platform,
+      arch,
+      artifacts,
+    });
+    const updater = tarballs.get(scope + '/mivark-updater-' + key);
+    const file = releaseFilename(version, key, updaterExtension);
+    const signature = readFileSync(path.join(github, file + '.sig'), 'utf8').trim();
+    assert.equal(updaterManifest.platforms[manifestKey].signature, signature);
+    assert(
+      new URL(updaterManifest.platforms[manifestKey].url).pathname.endsWith(
+        '/v' + version + '/' + file,
+      ),
+    );
+    assert.deepEqual(updater.metadata.mivarkUpdater, {
+      schema: 1,
+      target: manifestKey,
+      file,
+      signedFilename: file,
+      signature,
+      pubDate: updaterManifest.pub_date,
+      notes: updaterManifest.notes,
+    });
+    assert.deepEqual(
+      updater.files,
+      ['LICENSE', file, 'THIRD_PARTY_NOTICES.txt', 'package.json'].sort(),
+    );
+    assert.equal(digest(readTarFile(updater.filename, file)), byName.get(file));
+    console.log(key + ': release assets, npm install payloads and signed update match');
   }
+
+  const cask = readFileSync(path.join(root, 'mivark.rb'), 'utf8');
+  assert(cask.includes('version "' + version + '"'), 'Cask version mismatch');
+  assert(
+    cask.includes('sha256 "' + byName.get(releaseFilename(version, 'darwin-arm64', '.zip')) + '"'),
+    'Cask checksum mismatch',
+  );
+  assert(cask.includes('v#{version}/Mivark-#{version}-darwin-arm64.zip"'), 'Cask URL mismatch');
+  assert.match(cask, /auto_updates true/);
+  assert.match(cask, /depends_on arch: :arm64/);
+  assert(!/on_intel|darwin-x64/.test(cask), 'Unexpected Intel Mac Cask entry');
 }
 
 function verifyWindowsPayload(installed, portable) {

@@ -6,21 +6,41 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish to GitHub, npm and Homebrew
+        description: Publish a production distribution
         type: boolean
         default: false
+      profile:
+        description: Build an isolated preview or production distribution
+        type: choice
+        options: [preview, production]
+        default: preview
+      replay_run_id:
+        description: Original production release run ID
+        type: string
+      channel:
+        description: Channel to replay
+        type: choice
+        options: [all, github, npm, cask]
+        default: all
 
 permissions:
   contents: read
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
+      profile: ${{ steps.plan.outputs.profile }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      effective_npm_scope: ${{ steps.plan.outputs.effective_npm_scope }}
+      effective_app_identifier: ${{ steps.plan.outputs.effective_app_identifier }}
+      effective_product_name: ${{ steps.plan.outputs.effective_product_name }}
+      effective_publisher: ${{ steps.plan.outputs.effective_publisher }}
+      effective_github_repository: ${{ steps.plan.outputs.effective_github_repository }}
+      effective_registry: ${{ steps.plan.outputs.effective_registry }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,49 +48,58 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - id: plan
-        shell: bash
         env:
           BEFORE: ${{ github.event.before }}
           ENABLED: ${{ vars.RELEASE_ENABLED }}
           REQUEST_PUBLISH: ${{ inputs.publish }}
+          REPLAY_RUN_ID: ${{ inputs.replay_run_id }}
+          RELEASE_PROFILE: ${{ inputs.profile }}
           NPM_SCOPE: ${{ vars.NPM_SCOPE }}
-          TAP: ${{ vars.HOMEBREW_TAP_REPOSITORY }}
           APP_IDENTIFIER: ${{ vars.RELEASE_APP_IDENTIFIER }}
+          PREVIEW_NPM_SCOPE: ${{ vars.PREVIEW_NPM_SCOPE }}
+          PREVIEW_GITHUB_REPOSITORY: ${{ vars.PREVIEW_GITHUB_REPOSITORY }}
+          PREVIEW_NPM_REGISTRY: ${{ vars.PREVIEW_NPM_REGISTRY }}
         run: |
           version=$(node scripts/release-version.mjs)
           publish=false
+          build=true
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             [[ "$ENABLED" == true ]] || exit 0
             if [[ ! "$BEFORE" =~ ^0+$ ]]; then
               previous=$(git show "$BEFORE:package.json" | jq -er .version)
-              if [[ "$previous" == "$version" ]]; then
-                echo "No version change. Nothing to publish."
-                exit 0
-              fi
+              [[ "$version" != "$previous" ]] || exit 0
               node -e '
-                const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
+                const [a, b] = process.argv.slice(1).map(v => v.split(".").map(Number));
                 if (!(a.map((part, i) => part - b[i]).find(Boolean) > 0)) {
                   throw new Error("The new version must be greater than the previous version.");
                 }
               ' "$version" "$previous"
             fi
             publish=true
-          elif [[ "$REQUEST_PUBLISH" == true ]]; then
-            [[ "$ENABLED" == true ]] || { echo "Set RELEASE_ENABLED=true to publish."; exit 1; }
+            export RELEASE_PROFILE=production
+          elif [[ -n "$REPLAY_RUN_ID" ]]; then
+            [[ "$REPLAY_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+            export RELEASE_PROFILE=production
             publish=true
+            build=false
+            version=
+          elif [[ "$REQUEST_PUBLISH" == true ]]; then
+            publish=true
+            export RELEASE_PROFILE=production
           fi
-
+          if [[ "$RELEASE_PROFILE" == production ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+          fi
           if [[ "$publish" == true ]]; then
-            [[ "$NPM_SCOPE" =~ ^@[a-z0-9][a-z0-9_-]*$ ]] || { echo "Set NPM_SCOPE to @your-scope."; exit 1; }
-            [[ "$TAP" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/homebrew-[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo "Set HOMEBREW_TAP_REPOSITORY to OWNER/homebrew-NAME."; exit 1; }
-            [[ "$APP_IDENTIFIER" =~ ^[a-z0-9-]+(\.[a-z0-9-]+){2,}$ && "$APP_IDENTIFIER" != dev.example.* ]] || { echo "Set RELEASE_APP_IDENTIFIER to a unique reverse-DNS identifier."; exit 1; }
+            [[ "$ENABLED" == true ]]
           fi
-
+          node scripts/release-config.mjs plan
           {
-            echo "build=true"
+            echo "build=$build"
             echo "publish=$publish"
+            echo "profile=$RELEASE_PROFILE"
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
@@ -79,30 +108,28 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            platform: darwin-arm64
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            platform: darwin-x64
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            platform: win32-x64
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       VERSION: ${{ needs.plan.outputs.version }}
-      APP_IDENTIFIER: ${{ vars.RELEASE_APP_IDENTIFIER }}
+      RELEASE_PROFILE: ${{ needs.plan.outputs.profile }}
+      EFFECTIVE_NPM_SCOPE: ${{ needs.plan.outputs.effective_npm_scope }}
+      EFFECTIVE_APP_IDENTIFIER: ${{ needs.plan.outputs.effective_app_identifier }}
+      EFFECTIVE_PRODUCT_NAME: ${{ needs.plan.outputs.effective_product_name }}
+      EFFECTIVE_PUBLISHER: ${{ needs.plan.outputs.effective_publisher }}
+      EFFECTIVE_GITHUB_REPOSITORY: ${{ needs.plan.outputs.effective_github_repository }}
+      MIVARK_UPDATE_REGISTRY: ${{ needs.plan.outputs.effective_registry }}
+      MIVARK_NPM_SCOPE: ${{ needs.plan.outputs.effective_npm_scope }}
+      TAURI_UPDATER_PUBKEY: ${{ vars[needs.plan.outputs.profile == 'production' && 'TAURI_UPDATER_PUBKEY' || 'PREVIEW_TAURI_UPDATER_PUBKEY'] }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -110,37 +137,13 @@ jobs:
       - run: npm ci
       - run: npm run test:unit && npm run test:integration && npm run test:launcher
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - name: Configure app identifier
+      - name: Configure release identity
         shell: bash
         env:
-          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const identifier = process.env.APP_IDENTIFIER || "dev.example.mivark";
-            const pubkey = (process.env.TAURI_UPDATER_PUBKEY || "").trim();
-            const hasKey = Boolean((process.env.TAURI_SIGNING_PRIVATE_KEY || "").trim());
-            if (Boolean(pubkey) !== hasKey) {
-              throw new Error("Set both vars.TAURI_UPDATER_PUBKEY and secrets.TAURI_SIGNING_PRIVATE_KEY, or leave both unset.");
-            }
-            const config = { identifier };
-            if (pubkey) {
-              const repo = process.env.GITHUB_REPOSITORY;
-              if (!repo) throw new Error("GITHUB_REPOSITORY is required for updater configuration.");
-              config.bundle = { createUpdaterArtifacts: true };
-              config.plugins = {
-                updater: {
-                  endpoints: [`https://github.com/${repo}/releases/latest/download/latest.json`],
-                  pubkey,
-                  windows: { installMode: "passive" },
-                },
-              };
-            }
-            fs.writeFileSync("release-config.json", JSON.stringify(config, null, 2));
-          '
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets[needs.plan.outputs.profile == 'production' && 'TAURI_SIGNING_PRIVATE_KEY' || 'PREVIEW_TAURI_SIGNING_PRIVATE_KEY'] }}
+        run: node scripts/release-config.mjs build release-config.json
       - name: Configure optional macOS signing
-        if: runner.os == 'macOS' && needs.plan.outputs.publish == 'true'
+        if: runner.os == 'macOS' && needs.plan.outputs.profile == 'production'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -185,8 +188,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets[needs.plan.outputs.profile == 'production' && 'TAURI_SIGNING_PRIVATE_KEY' || 'PREVIEW_TAURI_SIGNING_PRIVATE_KEY'] }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets[needs.plan.outputs.profile == 'production' && 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD' || 'PREVIEW_TAURI_SIGNING_PRIVATE_KEY_PASSWORD'] }}
         run: |
           if [[ "${VERIFY_MACOS_NOTARIZATION:-}" != true ]]; then
             export APPLE_SIGNING_IDENTITY=-
@@ -195,7 +198,9 @@ jobs:
           npm run tauri build -- --target "$TARGET" --bundles app,dmg --config release-config.json
           mkdir release
           bundle="src-tauri/target/$TARGET/release/bundle"
-          app="$bundle/macos/Mivark.app"
+          app="$bundle/macos/$EFFECTIVE_PRODUCT_NAME.app"
+          test "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "$EFFECTIVE_APP_IDENTIFIER"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/mivark")" = arm64
           codesign --verify --deep --strict "$app"
           if [[ "${VERIFY_MACOS_NOTARIZATION:-}" == true ]]; then
             xcrun stapler validate "$app"
@@ -203,14 +208,10 @@ jobs:
           name="Mivark-$VERSION-$PLATFORM"
           cp "$bundle"/dmg/*.dmg "release/$name.dmg"
           ditto -c -k --keepParent "$app" "release/$name.zip"
-          tar_gz=$(find "$bundle/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1)
-          sig=$(find "$bundle/macos" -maxdepth 1 -name '*.app.tar.gz.sig' | head -n 1)
-          if [[ -n "$tar_gz" && -n "$sig" ]]; then
-            cp "$tar_gz" "release/$name.app.tar.gz"
-            cp "$sig" "release/$name.app.tar.gz.sig"
-          fi
+          cp "$bundle/macos/$EFFECTIVE_PRODUCT_NAME.app.tar.gz" "release/$name.app.tar.gz"
+          npm run tauri -- signer sign --app-version "$VERSION" "release/$name.app.tar.gz"
       - name: Configure optional Windows signing
-        if: runner.os == 'Windows' && needs.plan.outputs.publish == 'true'
+        if: runner.os == 'Windows' && needs.plan.outputs.profile == 'production'
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -239,13 +240,13 @@ jobs:
             tsp = $true
           }
           $config | ConvertTo-Json -Depth 5 | Set-Content release-config.json
-          'VERIFY_WINDOWS_SIGNATURE=true' >> $env:GITHUB_ENV
+          "WINDOWS_SIGNING_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets[needs.plan.outputs.profile == 'production' && 'TAURI_SIGNING_PRIVATE_KEY' || 'PREVIEW_TAURI_SIGNING_PRIVATE_KEY'] }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets[needs.plan.outputs.profile == 'production' && 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD' || 'PREVIEW_TAURI_SIGNING_PRIVATE_KEY_PASSWORD'] }}
         run: |
           npm run tauri build -- --target $env:TARGET --bundles nsis --config release-config.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -253,18 +254,39 @@ jobs:
           $root = "src-tauri/target/$env:TARGET/release"
           $name = "Mivark-$env:VERSION-$env:PLATFORM"
           Copy-Item "$root/bundle/nsis/*.exe" "release/$name-setup.exe"
-          $setupSig = Get-ChildItem "$root/bundle/nsis/*.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($setupSig) {
-            Copy-Item $setupSig.FullName "release/$name-setup.exe.sig"
-          }
+          npm run tauri -- signer sign --app-version $env:VERSION "release/$name-setup.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "$root/mivark.exe" "release/$name.exe"
-          if ($env:VERIFY_WINDOWS_SIGNATURE) {
+          $portableFile = Get-Item "release/$name.exe"
+          $info = $portableFile.VersionInfo
+          if ($info.ProductName -cne $env:EFFECTIVE_PRODUCT_NAME -or $info.CompanyName -cne $env:EFFECTIVE_PUBLISHER -or $info.ProductVersion -cne $env:VERSION) {
+            throw 'The bundled executable identity differs from the release plan.'
+          }
+          if ($env:WINDOWS_SIGNING_THUMBPRINT) {
+            # Tauri marks and signs the EXE inside Setup. Sign the copied,
+            # unbundled executable in place to retain its portable marker.
+            $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+            $signtool = Get-ChildItem "$sdk/*/x64/signtool.exe" -File |
+              Sort-Object -Property { [version]$_.Directory.Parent.Name } -Descending |
+              Select-Object -First 1
+            if (!$signtool) { throw 'Windows SDK SignTool is required.' }
+            & $signtool.FullName sign /sha1 $env:WINDOWS_SIGNING_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $portableFile.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Get-ChildItem release/*.exe | ForEach-Object {
-              if ((Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid') {
-                throw "Invalid Authenticode signature on $($_.Name)"
+              $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName
+              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $env:WINDOWS_SIGNING_THUMBPRINT) {
+                throw "Unexpected Authenticode status or signer on $($_.Name)"
               }
             }
           }
+          $portable = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($portableFile.FullName))
+          $marker = '__TAURI_BUNDLE_TYPE_VAR_UNK'
+          $markerOffset = $portable.IndexOf($marker, [StringComparison]::Ordinal)
+          if ($markerOffset -lt 0 -or $portable.LastIndexOf($marker, [StringComparison]::Ordinal) -ne $markerOffset) {
+            throw 'The final executable lacks a unique Tauri portable bundle marker.'
+          }
+      - run: node scripts/release-config.mjs record release/$PLATFORM.build.json
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
@@ -275,103 +297,100 @@ jobs:
     needs: [plan, build]
     runs-on: ubuntu-latest
     env:
-      NPM_SCOPE: ${{ vars.NPM_SCOPE || '@mivark-preview' }}
+      RELEASE_PROFILE: ${{ needs.plan.outputs.profile }}
+      EFFECTIVE_NPM_SCOPE: ${{ needs.plan.outputs.effective_npm_scope }}
+      EFFECTIVE_APP_IDENTIFIER: ${{ needs.plan.outputs.effective_app_identifier }}
+      EFFECTIVE_PRODUCT_NAME: ${{ needs.plan.outputs.effective_product_name }}
+      EFFECTIVE_PUBLISHER: ${{ needs.plan.outputs.effective_publisher }}
+      EFFECTIVE_GITHUB_REPOSITORY: ${{ needs.plan.outputs.effective_github_repository }}
+      MIVARK_UPDATE_REGISTRY: ${{ needs.plan.outputs.effective_registry }}
+      MIVARK_NPM_SCOPE: ${{ needs.plan.outputs.effective_npm_scope }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAURI_UPDATER_PUBKEY: ${{ vars[needs.plan.outputs.profile == 'production' && 'TAURI_UPDATER_PUBKEY' || 'PREVIEW_TAURI_UPDATER_PUBKEY'] }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: release
           merge-multiple: true
-      - env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          mkdir distribution
-          node scripts/package-npm.mjs release distribution/npm
-          node scripts/release-cask.mjs release distribution/mivark.rb
+      - run: |
+          node scripts/release-distribution.mjs assemble release distribution
           ruby -c distribution/mivark.rb
-          node scripts/release-updater-manifest.mjs release release/latest.json
-          (cd release && sha256sum -- * > SHA256SUMS.txt)
-          mv release distribution/github
+          node tests/native/release-smoke.mjs verify distribution "$VERSION" "$EFFECTIVE_NPM_SCOPE"
+          sha256sum distribution/distribution.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: distribution
+          name: distribution-v${{ needs.plan.outputs.version }}-${{ github.sha }}
           path: distribution/
           if-no-files-found: error
 
   publish:
     needs: [plan, assemble]
-    if: needs.plan.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.assemble.result == 'success' || inputs.replay_run_id != '') }}
     runs-on: ubuntu-latest
     concurrency:
       group: publish-mivark
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       id-token: write
     env:
+      RELEASE_PROFILE: ${{ needs.plan.outputs.profile }}
+      EFFECTIVE_NPM_SCOPE: ${{ needs.plan.outputs.effective_npm_scope }}
+      EFFECTIVE_APP_IDENTIFIER: ${{ needs.plan.outputs.effective_app_identifier }}
+      EFFECTIVE_PRODUCT_NAME: ${{ needs.plan.outputs.effective_product_name }}
+      EFFECTIVE_PUBLISHER: ${{ needs.plan.outputs.effective_publisher }}
+      EFFECTIVE_GITHUB_REPOSITORY: ${{ needs.plan.outputs.effective_github_repository }}
+      MIVARK_UPDATE_REGISTRY: ${{ needs.plan.outputs.effective_registry }}
+      MIVARK_NPM_SCOPE: ${{ needs.plan.outputs.effective_npm_scope }}
       VERSION: ${{ needs.plan.outputs.version }}
+      TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
       GH_REPO: ${{ github.repository }}
+      REPLAY_RUN_ID: ${{ inputs.replay_run_id }}
+      CHANNEL: ${{ inputs.replay_run_id != '' && inputs.channel || 'all' }}
+      ARCHIVE_REPO: ${{ vars.RELEASE_ARCHIVE_REPOSITORY }}
+      ARCHIVE_TOKEN: ${{ secrets.RELEASE_ARCHIVE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Ensure npm supports Trusted Publishing (OIDC)
-        run: |
-          npm install -g npm@latest
-          npm --version
+          node-version: 24
       - uses: actions/download-artifact@v4
+        if: inputs.replay_run_id == ''
         with:
-          name: distribution
+          name: distribution-v${{ needs.plan.outputs.version }}-${{ github.sha }}
           path: distribution
-      - name: Check channel credentials
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP: ${{ vars.HOMEBREW_TAP_REPOSITORY }}
-        run: |
-          : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN}"
-          gh api "repos/$TAP/contents" --silent
-          if [[ -n "$NPM_TOKEN" ]]; then
-            echo "Using NPM_TOKEN secret for npm authentication."
-            npmrc="$RUNNER_TEMP/mivark.npmrc"
-            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$npmrc"
-            echo "NPM_CONFIG_USERCONFIG=$npmrc" >> "$GITHUB_ENV"
-            NODE_AUTH_TOKEN="$NPM_TOKEN" NPM_CONFIG_USERCONFIG="$npmrc" npm whoami
-          else
-            echo "No NPM_TOKEN secret set; using npm Trusted Publishing (OIDC)."
-          fi
-      - name: Stage or verify GitHub Release
+      - name: Recover, verify and archive frozen distribution
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release-github.sh "$VERSION" distribution/github
-      - name: Publish npm platform packages and launcher
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
-            unset NODE_AUTH_TOKEN
-          fi
-          node scripts/publish-npm.mjs distribution/npm
-      - name: Publish GitHub Release
+        run: bash scripts/release-replay.sh
+      - name: Publish or verify GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-github.sh "$VERSION" distribution
+      - name: Pin npm CLI for Trusted Publishing
+        if: env.CHANNEL == 'all' || env.CHANNEL == 'npm'
         run: |
-          tag="v$VERSION"
-          draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
-          if [[ "$draft" == true ]]; then
-            gh release edit "$tag" --draft=false --latest
-          fi
-      - name: Update Homebrew tap
+          cd "$RUNNER_TEMP"
+          npm install --global npm@11.21.0 --registry=https://registry.npmjs.org/ --userconfig=/dev/null --globalconfig=/dev/null
+          test "$(npm --version)" = 11.21.0
+      - name: Publish npm updater, installer and CLI packages
+        if: env.CHANNEL == 'all' || env.CHANNEL == 'npm'
+        run: node scripts/publish-npm.mjs distribution/npm
+      - name: Update and verify Homebrew tap
+        if: env.CHANNEL == 'all' || env.CHANNEL == 'cask'
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           HOMEBREW_TAP_REPOSITORY: ${{ vars.HOMEBREW_TAP_REPOSITORY }}
         run: node scripts/release-cask.mjs distribution/github distribution/mivark.rb --publish

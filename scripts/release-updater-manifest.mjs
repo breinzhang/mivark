@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { releaseFilename, releaseTargets } from './release-targets.mjs';
 
 const repositoryPattern = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i;
 
@@ -19,11 +20,10 @@ export function buildUpdaterManifest({
     throw new Error('Version is required.');
   }
 
-  const targets = [
-    ['darwin-aarch64', `Mivark-${version}-darwin-arm64.app.tar.gz`],
-    ['darwin-x86_64', `Mivark-${version}-darwin-x64.app.tar.gz`],
-    ['windows-x86_64', `Mivark-${version}-win32-x64-setup.exe`],
-  ];
+  const targets = Object.entries(releaseTargets).map(([key, target]) => [
+    target.manifestKey,
+    releaseFilename(version, key, target.updaterExtension),
+  ]);
 
   const hasSig = targets.map(([, file]) => existsSync(join(releaseDir, `${file}.sig`)));
   if (hasSig.every((present) => !present)) {
@@ -70,6 +70,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     releaseDir,
     version,
     repo: process.env.GITHUB_REPOSITORY,
+    pubDate: new Date(
+      execFileSync('git', ['show', '-s', '--format=%cI'], { encoding: 'utf8' }).trim(),
+    ).toISOString(),
   });
   if (!manifest) {
     console.log('No updater signatures found; skipping latest.json generation.');

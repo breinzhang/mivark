@@ -46,6 +46,7 @@ export function runChecked(command, args) {
       `${command} 失败: ${result.error?.message ?? result.stderr?.trim() ?? result.status}`,
     );
   }
+  return result.stdout;
 }
 
 export async function withCacheLock(lock, action, timeoutMs = 30_000) {
@@ -81,6 +82,8 @@ export async function prepareMacCache({
   manifest,
   run = runChecked,
   renameCache = rename,
+  appName = 'Mivark.app',
+  validate,
 }) {
   if (!/^[a-f0-9]{64}$/.test(manifest.sha256)) throw new Error('无效的 payload SHA-256。');
   if ((await sha256File(zipPath)) !== manifest.sha256)
@@ -89,11 +92,12 @@ export async function prepareMacCache({
   const cacheRoot = path.join(cacheBase, `${manifest.version}-${manifest.arch}-${manifest.sha256}`);
   await mkdir(cacheBase, { recursive: true });
   return withCacheLock(`${cacheRoot}.lock`, async () => {
-    const app = path.join(cacheRoot, 'Mivark.app');
+    const app = path.join(cacheRoot, appName);
     try {
       const stamp = JSON.parse(await readFile(path.join(cacheRoot, '.unpacked-ok'), 'utf8'));
       if (stamp.sha256 === manifest.sha256 && stamp.digest === (await bundleDigest(app))) {
         run('codesign', ['--verify', '--deep', '--strict', app]);
+        validate?.(app);
         return app;
       }
     } catch {
@@ -104,8 +108,9 @@ export async function prepareMacCache({
     let cleanupBackup = false;
     try {
       run('ditto', ['-x', '-k', zipPath, stage]);
-      const extracted = path.join(stage, 'Mivark.app');
+      const extracted = path.join(stage, appName);
       run('codesign', ['--verify', '--deep', '--strict', extracted]);
+      validate?.(extracted);
       const digest = await bundleDigest(extracted);
       await writeFile(
         path.join(stage, '.unpacked-ok'),
@@ -135,12 +140,13 @@ export async function prepareMacCache({
   });
 }
 
-export async function launchDetached(executable, args, spawnProcess = spawn) {
+export async function launchDetached(executable, args, spawnProcess = spawn, env) {
   await new Promise((resolve, reject) => {
     const child = spawnProcess(executable, args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      env,
     });
     child.once('error', reject);
     child.once('spawn', () => {

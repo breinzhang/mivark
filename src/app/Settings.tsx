@@ -1,19 +1,19 @@
 import { useLocale, useTranslation } from '../shared/i18n/react';
 import { useEffect, useId, useState } from 'react';
 import { isAutoSaveCandidate } from '../documents/model';
-import { useAppStore } from '../documents/store';
+import { updateLocksEditing, useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
 import { setLocale } from '../shared/i18n/locale';
 import { locales, type Locale } from '../shared/i18n/messages';
 import { Dialog } from './Dialog';
 import { PreferencePicker } from './PreferencePicker';
 import { ThemePicker } from './ThemePicker';
+import { UpdateSettings } from './UpdateSettings';
 
 export function Settings(): React.ReactElement | null {
   const t = useTranslation();
   const open = useAppStore((s) => s.settingsOpen && !s.modal);
   const heading = useId();
-  const autoUpdateId = useId();
   const showHiddenFilesId = useId();
   const prefs = useAppStore((s) => s.prefs);
   const update = useAppStore((s) => s.updatePrefs);
@@ -131,23 +131,7 @@ export function Settings(): React.ReactElement | null {
           </label>
         </div>
       </fieldset>
-      <fieldset className="settings-section">
-        <legend>{t('softwareUpdates')}</legend>
-        <div className="settings-group">
-          <label className="settings-row" htmlFor={autoUpdateId}>
-            {t('autoUpdate')}
-            <input
-              id={autoUpdateId}
-              className="settings-switch"
-              type="checkbox"
-              {...{ switch: '' }}
-              role="switch"
-              checked={prefs.autoUpdate}
-              onChange={(event) => update({ autoUpdate: event.target.checked })}
-            />
-          </label>
-        </div>
-      </fieldset>
+      <UpdateSettings />
       {fontsUnavailable ? <p className="muted settings-hint">{t('fontsUnavailable')}</p> : null}
       <p className="muted settings-hint">{t('preferencesHint')}</p>
       <div className="modal-actions">
@@ -164,6 +148,7 @@ export function useDocumentPreferences(): void {
   const { autoSave, autoSaveDelay } = prefs;
   const docs = useAppStore((s) => s.docs);
   const modal = useAppStore((s) => s.modal);
+  const updateLocked = useAppStore((s) => updateLocksEditing(s.appUpdate));
   useEffect(() => {
     const style = document.documentElement.style;
     style.setProperty('--document-font-size', `${prefs.fontSize}px`);
@@ -196,13 +181,14 @@ export function useDocumentPreferences(): void {
     return () => window.removeEventListener('wheel', onWheel);
   }, []);
   useEffect(() => {
-    if (!autoSave || modal || !docs.some(isAutoSaveCandidate)) return;
+    if (!autoSave || modal || updateLocked || !docs.some(isAutoSaveCandidate)) return;
     const timer = setTimeout(() => {
       const current = useAppStore.getState();
       // The store can change before React cleans up the previous timer.
       if (
         !current.prefs.autoSave ||
         current.prefs.autoSaveDelay !== autoSaveDelay ||
+        updateLocksEditing(current.appUpdate) ||
         current.modal ||
         current.docs !== docs
       )
@@ -212,5 +198,5 @@ export function useDocumentPreferences(): void {
       }
     }, autoSaveDelay);
     return () => clearTimeout(timer);
-  }, [docs, modal, autoSave, autoSaveDelay]);
+  }, [docs, modal, updateLocked, autoSave, autoSaveDelay]);
 }

@@ -3,8 +3,13 @@ import { syncLocale, t } from '../shared/i18n/locale';
 import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { hasInjectedBackend, invoke, isTauriRuntime } from '../shared/ipc';
-import { hasBlockingDialog, PROJECTS_KEY, useAppStore } from '../documents/store';
-import { isFileError, isUpdateState, type RecentEntry } from '../shared/types';
+import {
+  hasBlockingDialog,
+  PROJECTS_KEY,
+  updateLocksEditing,
+  useAppStore,
+} from '../documents/store';
+import { isFileError, isUpdateConfig, isUpdateState, type RecentEntry } from '../shared/types';
 import { describeFileError } from '../shared/errors';
 import { fireOnce } from './actionDedup';
 
@@ -39,7 +44,7 @@ export function useAppEvents(): void {
     const stopStorage = () => window.removeEventListener('storage', onStorage);
     if (!isTauriRuntime()) {
       if (hasInjectedBackend()) {
-        void useAppStore.getState().checkForUpdate(false);
+        void useAppStore.getState().initializeUpdateConfig(true);
       }
       return stopStorage;
     }
@@ -78,9 +83,15 @@ export function useAppEvents(): void {
     }).catch(() => undefined);
 
     let receivedOpenSignal = false;
+    let deferredOpen = false;
     const drainOpenBatches = async (initial: boolean) => {
       if (disposed) return;
       const store = useAppStore.getState();
+      if (!initial && updateLocksEditing(store.appUpdate)) {
+        deferredOpen = true;
+        return;
+      }
+      deferredOpen = false;
       const folder = initial ? await invoke('take_pending_folder').catch(() => null) : null;
       if (disposed) return;
       const batches = await invoke('take_pending_open_paths');
@@ -119,7 +130,7 @@ export function useAppEvents(): void {
       const p = payload as { action?: string; recent?: RecentEntry; project?: string } | null;
       const action = p?.action;
       const store = useAppStore.getState();
-      if (!action || hasBlockingDialog(store)) return;
+      if (!action || hasBlockingDialog(store) || updateLocksEditing(store.appUpdate)) return;
       if (action === 'open-recent' || action === 'open-project') {
         const recent = p?.recent;
         const project = p?.project;
@@ -153,21 +164,29 @@ export function useAppEvents(): void {
       fireOnce(a, () => void runMenuAction(a));
     }).catch(() => undefined);
 
-    void listen(
-      'mivark://update-state',
-      (payload) => {
-        if (isUpdateState(payload)) useAppStore.getState().setAppUpdate(payload);
-      },
-      'app',
-    )
+    void Promise.all([
+      listen(
+        'mivark://update-state',
+        (payload) => {
+          if (!isUpdateState(payload)) return;
+          useAppStore.getState().setAppUpdate(payload);
+          if (deferredOpen && !updateLocksEditing(useAppStore.getState().appUpdate)) {
+            opening = opening.then(() => drainOpenBatches(false)).catch(reportOpenFailure);
+          }
+        },
+        'app',
+      ),
+      listen(
+        'mivark://update-config',
+        (payload) => {
+          if (isUpdateConfig(payload)) useAppStore.getState().setUpdateConfigSnapshot(payload);
+        },
+        'app',
+      ),
+    ])
       .then(() => {
         if (disposed) return;
-        const store = useAppStore.getState();
-        if (label === 'main') {
-          void store.checkForUpdate(false);
-        } else {
-          void store.syncUpdateState();
-        }
+        void useAppStore.getState().initializeUpdateConfig(label === 'main');
       })
       .catch(() => undefined);
 

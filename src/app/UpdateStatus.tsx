@@ -1,5 +1,6 @@
 import { useAppStore } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
+import { updateSourceLabels } from './UpdateSettings';
 
 function DownloadIcon(): React.ReactElement {
   return (
@@ -65,14 +66,19 @@ export function UpdateStatus(): React.ReactElement {
   const appUpdate = useAppStore((s) => s.appUpdate);
   const installUpdate = useAppStore((s) => s.installUpdate);
 
-  const { status, version, percent } = appUpdate;
+  const { status, version, percent, candidateId } = appUpdate;
+  const candidate = version && typeof candidateId === 'number' ? { version, candidateId } : null;
+  const source = appUpdate.source ? t(updateSourceLabels[appUpdate.source]) : null;
+  const sourceDescription = source
+    ? t(appUpdate.fallback ? 'updateFallback' : 'updateUsingSource', { source })
+    : null;
   const announcement =
     status === 'ready'
       ? version
         ? t('updateReadyAnnounce', { version })
         : t('updateReadyAnnounceGeneric')
-      : status === 'installing'
-        ? t('updateInstalling')
+      : status === 'verifying'
+        ? t('updateVerifying')
         : '';
   const clampedPercent =
     typeof percent === 'number' && Number.isFinite(percent)
@@ -99,7 +105,7 @@ export function UpdateStatus(): React.ReactElement {
         <div
           className="status-update status-update-downloading"
           data-testid="update-downloading"
-          title={downloadLabel}
+          title={sourceDescription ? downloadLabel + '\n' + sourceDescription : downloadLabel}
         >
           <DownloadIcon />
           <span className="status-update-label">{downloadLabel}</span>
@@ -117,20 +123,26 @@ export function UpdateStatus(): React.ReactElement {
           ) : null}
         </div>
       ) : null}
+      {status === 'verifying' && (
+        <span className="status-update" aria-hidden="true">
+          <SpinnerIcon />
+          <span className="status-update-label">{t('updateVerifying')}</span>
+        </span>
+      )}
       {status === 'ready' || status === 'installing' ? (
         <div className="status-update status-update-action">
           <button
             type="button"
             className="status-update-button"
             data-testid="update-install-button"
-            disabled={status === 'installing'}
+            disabled={status === 'installing' || !candidate}
             aria-busy={status === 'installing' || undefined}
-            title={
-              appUpdate.notes
-                ? `${t('updateReadyTooltip')}\n${appUpdate.notes}`
-                : t('updateReadyTooltip')
-            }
-            onClick={() => void installUpdate()}
+            title={[t('updateReadyTooltip'), sourceDescription, appUpdate.notes]
+              .filter(Boolean)
+              .join('\n')}
+            onClick={() => {
+              if (candidate) void installUpdate(candidate);
+            }}
           >
             {status === 'installing' ? <SpinnerIcon /> : <UpdateArrowIcon />}
             <span className="status-update-button-text">

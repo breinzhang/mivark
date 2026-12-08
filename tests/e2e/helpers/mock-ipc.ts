@@ -1,6 +1,12 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { WorkspaceAction } from '../../../src/shared/ipc';
-import type { FileKind, TextFileKind, UpdateState } from '../../../src/shared/types';
+import type {
+  FileKind,
+  TextFileKind,
+  UpdateConfig,
+  UpdateConfigSnapshot,
+  UpdateState,
+} from '../../../src/shared/types';
 
 export interface MockFile {
   kind: FileKind;
@@ -11,6 +17,7 @@ export interface MockUpdaterSpec {
   initialState?: UpdateState;
   checkResult?: UpdateState;
   installError?: string;
+  sessionSaveError?: string;
 }
 
 export interface MockSpec {
@@ -42,6 +49,19 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       error: null,
     };
     let currentUpdateState = updater?.initialState ?? idleUpdateState;
+    let updateConfig: UpdateConfigSnapshot | null = null;
+    let revision = 0;
+    let nextInstallId = 0;
+    let pendingInstall: { id: number; finish(error?: string): void } | null = null;
+    const updateConfigKey = 'mivark.test.updater-config';
+    const notifyUpdate = (state: UpdateState) => {
+      currentUpdateState = { ...state, revision: ++revision };
+      const bridge = (
+        window as unknown as { __mivark?: { setUpdateState(state: UpdateState): void } }
+      ).__mivark;
+      bridge?.setUpdateState(currentUpdateState);
+      return currentUpdateState;
+    };
     const sha = (s: string): string => {
       let h = 0x811c9dc5;
       for (let i = 0; i < s.length; i++) {
@@ -189,6 +209,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       },
       save_unsaved_session: ({ snapshot }: { snapshot: { tabs?: unknown[] } }) => {
         calls.save_unsaved_session++;
+        if (updater?.sessionSaveError) return Promise.reject(updater.sessionSaveError);
         try {
           if (snapshot?.tabs?.length) {
             localStorage.setItem('mivark.unsavedSession', JSON.stringify(snapshot));
@@ -464,6 +485,49 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         return Promise.resolve();
       },
       get_update_state: () => Promise.resolve(currentUpdateState),
+      initialize_update_config: ({ legacyAutoCheck }: { legacyAutoCheck?: boolean }) => {
+        const prior = localStorage.getItem(updateConfigKey);
+        updateConfig = {
+          ...(prior
+            ? JSON.parse(prior)
+            : {
+                schema: 1,
+                source: 'npmMirror',
+                customRegistry: null,
+                autoCheck: legacyAutoCheck ?? true,
+              }),
+          revision: ++revision,
+        };
+        localStorage.setItem(updateConfigKey, JSON.stringify(updateConfig));
+        return Promise.resolve(updateConfig);
+      },
+      get_update_config: () => Promise.resolve(updateConfig),
+      set_update_config: ({
+        config,
+        expectedRevision,
+      }: {
+        config: UpdateConfig;
+        expectedRevision: number;
+      }) => {
+        const previous = updateConfig;
+        if (!previous) return Promise.reject('Update settings are still initializing.');
+        if (previous.revision !== expectedRevision)
+          return Promise.reject('Update settings changed in another window.');
+        updateConfig = { ...config, revision: ++revision };
+        localStorage.setItem(updateConfigKey, JSON.stringify(updateConfig));
+        if (
+          !config.autoCheck ||
+          previous.source !== config.source ||
+          previous.customRegistry !== config.customRegistry
+        ) {
+          startupCheckStarted = false;
+          notifyUpdate({ ...idleUpdateState, channel: currentUpdateState.channel });
+        }
+        if (config.autoCheck && (!previous.autoCheck || previous.source !== config.source)) {
+          void backend.check_for_update();
+        }
+        return Promise.resolve(updateConfig);
+      },
       check_for_update: (args?: { manual?: boolean }) => {
         const manual = args?.manual ?? false;
         if (!manual) {
@@ -472,29 +536,57 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         }
         calls.check_for_update++;
         if (updater?.checkResult) {
-          currentUpdateState = updater.checkResult;
+          notifyUpdate(updater.checkResult);
         }
         return Promise.resolve(currentUpdateState);
       },
-      cancel_automatic_update: () => {
-        startupCheckStarted = false;
+      install_update: ({ candidateId, version }: { candidateId: number; version: string }) => {
+        const installed = currentUpdateState;
         if (
-          currentUpdateState.status === 'checking' ||
-          currentUpdateState.status === 'downloading'
+          installed.status !== 'ready' ||
+          installed.candidateId !== candidateId ||
+          installed.version !== version
         ) {
-          currentUpdateState = idleUpdateState;
+          return Promise.reject('The displayed update has expired.');
         }
-        return Promise.resolve(currentUpdateState);
+        const id = ++nextInstallId;
+        return new Promise<void>((resolve, reject) => {
+          pendingInstall = {
+            id,
+            finish(error) {
+              pendingInstall = null;
+              const failure = error ?? updater?.installError;
+              if (failure) {
+                notifyUpdate({
+                  ...installed,
+                  status: 'ready',
+                  installationId: null,
+                  error: failure,
+                });
+                reject(failure);
+                return;
+              }
+              calls.install_update++;
+              notifyUpdate({ ...installed, status: 'installing', installationId: id });
+              resolve();
+            },
+          };
+          notifyUpdate({ ...installed, status: 'preparing', installationId: id });
+        });
       },
-      install_update: () => {
-        calls.install_update++;
-        if (updater?.installError) {
-          return Promise.reject(updater.installError);
-        }
+      confirm_update_window: ({
+        installationId,
+        error,
+      }: {
+        installationId: number;
+        error?: string;
+      }) => {
+        if (pendingInstall?.id === installationId) pendingInstall.finish(error);
         return Promise.resolve();
       },
     };
     (window as unknown as Record<string, unknown>).__MIVARK_MOCK_IPC__ = backend;
+    (window as unknown as Record<string, unknown>).__MIVARK_SET_UPDATE_STATE__ = notifyUpdate;
     (window as unknown as Record<string, unknown>).__MIVARK_MOCK_FILES__ = files;
     (window as unknown as Record<string, unknown>).__MIVARK_ATTEMPTS__ = attempts;
     (window as unknown as Record<string, unknown>).__MIVARK_CALLS__ = calls;

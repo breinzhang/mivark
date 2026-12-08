@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { installMockIpc } from './helpers/mock-ipc';
-import type { UpdateState } from '../../src/shared/types';
+import { INITIAL_UPDATE_STATE, type UpdateState } from '../../src/shared/types';
 
 type Harness = {
   __mivark: {
@@ -9,6 +9,7 @@ type Harness = {
     setPref(patch: Record<string, unknown>): void;
     setUpdateState(next: UpdateState): void;
   };
+  __MIVARK_SET_UPDATE_STATE__(next: UpdateState): void;
   __MIVARK_CALLS__: {
     check_for_update: number;
     install_update: number;
@@ -53,7 +54,7 @@ test('auto-checks update, shows progress bar, replaces it with install button, a
   expect(checkCalls).toBe(1);
 
   await page.evaluate(() => {
-    (window as unknown as Harness).__mivark.setUpdateState({
+    (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__({
       status: 'downloading',
       version: '0.1.7',
       downloadedBytes: 3600,
@@ -74,8 +75,9 @@ test('auto-checks update, shows progress bar, replaces it with install button, a
   expect(statusBarOverflow).toBe(true);
 
   await page.evaluate(() => {
-    (window as unknown as Harness).__mivark.setUpdateState({
+    (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__({
       status: 'ready',
+      candidateId: 1,
       version: '0.1.7',
       downloadedBytes: 10000,
       totalBytes: 10000,
@@ -147,6 +149,35 @@ test('the software update setting stops an automatic download and persists acros
   expect(await calls()).toBe(1);
 });
 
+test('a stale update button cannot install a different candidate at the same version', async ({
+  page,
+}) => {
+  const ready: UpdateState = {
+    ...INITIAL_UPDATE_STATE,
+    status: 'ready',
+    version: '0.1.11',
+    candidateId: 32,
+    revision: 1,
+  };
+  await installMockIpc(page, { files: {}, updater: { initialState: ready } });
+  await page.goto('/');
+  const button = page.getByTestId('update-install-button');
+  await expect(button).toBeEnabled();
+  // The native candidate changed before the newer update-state event arrived.
+  await page.evaluate((old) => {
+    (window as unknown as Harness).__mivark.setUpdateState({
+      ...old,
+      candidateId: 31,
+      revision: undefined,
+    });
+  }, ready);
+  await button.click();
+  await expect(page.getByTestId('toasts')).toContainText('The displayed update has expired.');
+  const calls = await page.evaluate(() => (window as unknown as Harness).__MIVARK_CALLS__);
+  expect(calls.install_update).toBe(0);
+  expect(calls.save_unsaved_session).toBe(0);
+});
+
 test('status bar update UI fits desktop and 390x844 mobile viewports without overflow across themes', async ({
   page,
 }) => {
@@ -184,7 +215,7 @@ test('status bar update UI fits desktop and 390x844 mobile viewports without ove
       theme,
     );
     await page.evaluate(() => {
-      (window as unknown as Harness).__mivark.setUpdateState({
+      (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__({
         status: 'downloading',
         version: '0.1.7',
         downloadedBytes: 6400,
@@ -198,8 +229,9 @@ test('status bar update UI fits desktop and 390x844 mobile viewports without ove
     await assertFits();
 
     await page.evaluate(() => {
-      (window as unknown as Harness).__mivark.setUpdateState({
+      (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__({
         status: 'ready',
+        candidateId: 1,
         version: '0.1.7',
         downloadedBytes: 10000,
         totalBytes: 10000,
@@ -214,7 +246,7 @@ test('status bar update UI fits desktop and 390x844 mobile viewports without ove
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => {
-    (window as unknown as Harness).__mivark.setUpdateState({
+    (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__({
       status: 'downloading',
       version: '0.1.7',
       downloadedBytes: 6400,
@@ -228,8 +260,9 @@ test('status bar update UI fits desktop and 390x844 mobile viewports without ove
   await assertFits();
 
   await page.evaluate(() => {
-    (window as unknown as Harness).__mivark.setUpdateState({
+    (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__({
       status: 'ready',
+      candidateId: 1,
       version: '0.1.7',
       downloadedBytes: 10000,
       totalBytes: 10000,
@@ -240,4 +273,56 @@ test('status bar update UI fits desktop and 390x844 mobile viewports without ove
   });
   await expect(page.getByTestId('update-install-button')).toBeVisible();
   await assertFits();
+});
+
+test('applies a custom mirror, reports GitHub fallback, and guides portable users', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {},
+    updater: {
+      initialState: { ...INITIAL_UPDATE_STATE, channel: 'installed' },
+      checkResult: {
+        ...INITIAL_UPDATE_STATE,
+        channel: 'installed',
+        source: 'github',
+        fallback: true,
+        result: 'unconfirmed',
+      },
+    },
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('mivark.prefs', JSON.stringify({ autoUpdate: false }));
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  const updates = page.getByRole('group', { name: '软件更新' });
+  const source = updates.getByRole('combobox', { name: '更新源', exact: true });
+  const check = updates.getByRole('button', { name: '立即检查更新' });
+  await expect(updates.getByRole('switch')).not.toBeChecked();
+  await source.selectOption('custom');
+  const mirror = updates.getByLabel('镜像地址');
+  await mirror.fill('http://mirror.example.com/npm/');
+  await updates.getByRole('button', { name: '应用更新源' }).click();
+  await expect(mirror).toBeFocused();
+  await expect(mirror).toHaveAttribute('aria-invalid', 'true');
+  await expect(updates.getByRole('alert')).toContainText('HTTPS');
+  await mirror.fill('https://mirror.example.com/npm/');
+  await updates.getByRole('button', { name: '应用更新源' }).click();
+  await expect(updates.getByRole('button', { name: '应用更新源' })).toBeDisabled();
+  await expect(mirror).toHaveAttribute('aria-invalid', 'false');
+  await check.click();
+  await expect(updates.getByRole('status')).toContainText('已回退至 GitHub Releases');
+  await expect(updates.getByRole('status')).toContainText('无法确认最新版本');
+
+  await page.evaluate(
+    (snapshot) => (window as unknown as Harness).__MIVARK_SET_UPDATE_STATE__(snapshot),
+    {
+      ...INITIAL_UPDATE_STATE,
+      channel: 'npmPortable',
+    } satisfies UpdateState,
+  );
+  await expect(check).toBeDisabled();
+  await expect(updates).toContainText('mivark install-app');
 });

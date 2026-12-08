@@ -1,6 +1,4 @@
 # @YOUR_SCOPE/mivark-win32-x64
 
-Mivark 预编译桌面载荷(Windows x64)。由 `@YOUR_SCOPE/mivark` CLI 在安装后直接使用:
-- payload/ 内容在发布流水线中注入(构建产物 + manifest.json 含 SHA-256);
-- 本包不包含任何 install 脚本,不需要网络下载;
-- 版本必须与根 CLI 包完全一致。
+此平台包包含 Windows x64 便携 EXE 和 Setup 安装器，版本须与 npm CLI 一致。
+运行 `mivark install-app` 打开安装向导。安装完成后，开始菜单和 CLI 均启动支持应用内更新的桌面安装版。

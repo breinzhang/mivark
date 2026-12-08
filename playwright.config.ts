@@ -42,6 +42,7 @@ export default defineConfig({
         '**/text-editor.spec.ts',
         '**/theme.spec.ts',
         '**/typora-wysiwyg.spec.ts',
+        '**/updater.spec.ts',
       ],
       use: { browserName: 'webkit' },
     },

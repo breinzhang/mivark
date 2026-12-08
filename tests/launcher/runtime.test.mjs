@@ -14,6 +14,113 @@ import {
   withCacheLock,
 } from '../../packaging/npm-cli/bin/runtime.mjs';
 
+import {
+  findMacInstall,
+  installWindows,
+  launchWindows,
+  platformError,
+  readMacApp,
+  verifiedPayload,
+} from '../../packaging/npm-cli/bin/install.mjs';
+
+test('Windows Setup and CLI launch share a lock and accept the app started by Setup', async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), 'mivark-windows-launch-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const identity = { productName: 'Mivark', appIdentifier: 'io.test.mivark', version: '0.1.11' };
+  const installed = { path: path.join(base, 'Installed', 'mivark.exe'), version: identity.version };
+  const renamed = path.join(base, 'renamed-older.exe');
+  let running = [renamed];
+  let found = null;
+  const ops = { base, find: () => found, running: () => running };
+  const payload = async (kind) => {
+    assert.equal(kind, 'setupExe');
+    return { file: 'setup.exe' };
+  };
+  await assert.rejects(installWindows(identity, payload, ops), /renamed-older\.exe/);
+  running = [];
+  let startSetup;
+  let finishSetup;
+  const setupStarted = new Promise((resolve) => {
+    startSetup = resolve;
+  });
+  const installation = installWindows(identity, payload, {
+    ...ops,
+    setup: async (file) => {
+      assert.equal(file, 'setup.exe');
+      startSetup();
+      await new Promise((resolve) => {
+        finishSetup = resolve;
+      });
+      found = installed;
+      running = [installed.path];
+      return 0;
+    },
+  });
+  await setupStarted;
+  let launched = false;
+  const launch = launchWindows(identity, payload, ['notes.md'], {
+    ...ops,
+    open: async (file, args, portable) => {
+      assert.equal(file, installed.path);
+      assert.deepEqual(args, ['notes.md']);
+      assert.equal(portable, false);
+      launched = true;
+    },
+  });
+  assert.equal(launched, false);
+  finishSetup();
+  assert.deepEqual(await installation, installed);
+  await launch;
+  assert.equal(launched, true);
+
+  found = null;
+  running = [];
+  await assert.rejects(
+    installWindows(identity, payload, {
+      ...ops,
+      setup: async () => {
+        found = installed;
+        running = [renamed];
+        return 0;
+      },
+    }),
+    /renamed-older\.exe/,
+  );
+  found = null;
+  running = [];
+  let startPortable;
+  let finishPortable;
+  const portableStarted = new Promise((resolve) => {
+    startPortable = resolve;
+  });
+  const portable = launchWindows(
+    identity,
+    async (kind) => {
+      assert.equal(kind, 'portableExe');
+      return { file: renamed };
+    },
+    [],
+    {
+      ...ops,
+      open: async (file, args, isPortable) => {
+        assert.equal(file, renamed);
+        assert.deepEqual(args, []);
+        assert.equal(isPortable, true);
+        startPortable();
+        await new Promise((resolve) => {
+          finishPortable = resolve;
+        });
+        running = [file];
+      },
+    },
+  );
+  await portableStarted;
+  const installing = assert.rejects(installWindows(identity, payload, ops), /renamed-older\.exe/);
+  finishPortable();
+  await portable;
+  await installing;
+});
+
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'mivark-launcher-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -141,4 +248,112 @@ test('failed promotion restores the previous cache', async (t) => {
   await assert.rejects(prepareMacCache({ ...f, renameCache }), /promotion failed/);
   assert.equal(await readFile(path.join(app, 'binary'), 'utf8'), 'previous');
   assert.equal((await readdir(f.cacheBase)).length, 1);
+});
+
+test('platform notices distinguish Rosetta from an Intel Mac', () => {
+  const resolver = (_, args) => {
+    assert.deepEqual(args, ['-in', 'sysctl.proc_translated']);
+    return { stdout: '1\n', status: 0 };
+  };
+  assert.match(platformError('darwin', 'x64', resolver), /Rosetta.*arm64 Node/);
+  assert.match(
+    platformError('darwin', 'x64', () => ({ stdout: '' })),
+    /Intel Mac.*v0.1.10/,
+  );
+  assert.match(platformError('linux', 'arm64'), /不支持的平台 linux-arm64/);
+});
+
+test('the current-user app is preferred and identity, architecture and signature are checked', () => {
+  const identity = {
+    appIdentifier: 'io.github.breinzhang.mivark.preview',
+    productName: 'Mivark Preview',
+  };
+  const candidate = path.join('/Users/example', 'Applications', 'Mivark Preview.app');
+  const run = (command, args) => {
+    if (command.endsWith('/plutil')) {
+      return {
+        status: 0,
+        stdout: {
+          CFBundleIdentifier: identity.appIdentifier,
+          CFBundleExecutable: 'mivark',
+          CFBundleShortVersionString: '0.3.0',
+        }[args[1]],
+      };
+    }
+    if (command.endsWith('/lipo')) return { status: 0, stdout: 'arm64\n' };
+    return { status: 0 };
+  };
+  assert.deepEqual(readMacApp(candidate, identity, run), { path: candidate, version: '0.3.0' });
+  assert.equal(
+    readMacApp(candidate, { ...identity, appIdentifier: 'other.identifier' }, run),
+    null,
+  );
+  assert.equal(
+    readMacApp(candidate, identity, (exe, args) =>
+      exe.endsWith('/lipo') ? { status: 0, stdout: 'x86_64\n' } : run(exe, args),
+    ),
+    null,
+  );
+  assert.equal(
+    readMacApp(candidate, identity, (exe, args) =>
+      exe.endsWith('/codesign') ? { status: 1 } : run(exe, args),
+    ),
+    null,
+  );
+  assert.equal(
+    findMacInstall(identity, '/Users/example', (app) => ({ path: app })).path,
+    candidate,
+  );
+  assert.equal(
+    findMacInstall(identity, '/Users/example', (app) => (app === candidate ? null : { path: app }))
+      .path,
+    path.join('/Applications', 'Mivark Preview.app'),
+  );
+});
+
+test('Windows launch and Setup verify only the selected payload, using the exact package identity', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mivark-dual-payload-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const identity = {
+    appIdentifier: 'io.github.breinzhang.mivark',
+    productName: 'Mivark',
+    publisher: 'github',
+    version: '0.2.0',
+  };
+  const executable = path.join(root, 'Mivark.exe');
+  await writeFile(executable, 'portable bytes');
+  const manifest = {
+    ...identity,
+    schema: 2,
+    platform: 'win32',
+    arch: 'x64',
+    artifacts: {
+      portableExe: { file: 'Mivark.exe', sha256: await sha256File(executable) },
+      setupExe: { file: '../invalid.exe', sha256: '0'.repeat(64) },
+    },
+  };
+  assert.equal(
+    (await verifiedPayload(root, manifest, identity, 'win32', 'x64', 'portableExe')).file,
+    executable,
+  );
+  await assert.rejects(
+    verifiedPayload(root, manifest, identity, 'win32', 'x64', 'setupExe'),
+    /载荷/,
+  );
+  await assert.rejects(
+    verifiedPayload(
+      root,
+      manifest,
+      { ...identity, publisher: 'other' },
+      'win32',
+      'x64',
+      'portableExe',
+    ),
+    /身份/,
+  );
+  await writeFile(executable, 'changed');
+  await assert.rejects(
+    verifiedPayload(root, manifest, identity, 'win32', 'x64', 'portableExe'),
+    /完整性/,
+  );
 });
