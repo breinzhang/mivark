@@ -47,7 +47,10 @@ test.beforeEach(async ({ page }) => {
 
 test('shell boots to empty state', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByTestId('empty-state')).toContainText('Mivark');
+  const welcome = page.getByTestId('empty-state');
+  await expect(welcome).toContainText('Mivark');
+  await expect(welcome).not.toContainText('Markdown 编辑 · JSON、PDF 与图片查看');
+  await expect(welcome.getByRole('button', { name: /新建 JSON/ })).toHaveCount(0);
 });
 
 test('markdown opens, three modes switch, reader renders', async ({ page }) => {
@@ -474,8 +477,9 @@ test('JSON can be edited, replaced, previewed before saving, and saved with inva
 });
 
 test('a new JSON tab explicitly saves incomplete text as JSON and reopens it', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: '新建 JSON', exact: false }).click();
+  await page.goto('/?chrome=windows');
+  await page.getByRole('menuitem', { name: '文件', exact: true }).click();
+  await page.getByRole('menubar').getByText('新建 JSON', { exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'JSON 原文' });
   await expect(editor).toContainText('{}');
   const unfinished = '{"中文":';

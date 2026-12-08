@@ -6,7 +6,7 @@ import { useAppStore } from '../documents/store';
 import { describeFileError } from '../shared/errors';
 import { isFileError } from '../shared/types';
 
-type Action = 'new' | 'new-json' | 'open' | 'open-folder';
+type Action = 'new' | 'open' | 'open-folder';
 
 function WelcomeIcon({ kind }: { kind: Action | 'recent' }): React.ReactElement {
   return (
@@ -21,7 +21,7 @@ function WelcomeIcon({ kind }: { kind: Action | 'recent' }): React.ReactElement 
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {kind === 'new' || kind === 'new-json' ? (
+      {kind === 'new' ? (
         <>
           <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z" />
           <path d="M14 3v6h6M9 15h6M12 12v6" />
@@ -109,7 +109,6 @@ export function Welcome(): React.ReactElement {
           </div>
           <h1>Mivark</h1>
           <p className="welcome-tagline">{t('welcomeTagline')}</p>
-          <p className="welcome-description">{t('welcomeDescription')}</p>
         </header>
         <div className="welcome-columns">
           <section className="welcome-start" aria-labelledby="welcome-start-title">
@@ -129,7 +128,6 @@ export function Welcome(): React.ReactElement {
                   shortcut: `${modifier} O`,
                 },
                 { key: 'open-folder', label: t('openFolder'), detail: t('openFolderDetail') },
-                { key: 'new-json', label: t('newJson'), detail: t('newJsonDetail') },
               ] as const
             ).map(({ key, label, detail, ...rest }) => (
               <button

@@ -6,6 +6,7 @@ import type { DocRecord } from '../documents/model';
 import { JSON_VISUAL_LIMITS, type JsonErrorLocation } from '../shared/types';
 import { documentSearchScope } from '../features/search/searchRouting';
 import { useDocumentSelection } from '../documents/useDocumentSelection';
+import { useDocumentContextMenu } from './useDocumentContextMenu';
 
 // Heavyweight editors load lazily per mode (02-ARCHITECTURE.md §9).
 const RawViewer = lazy(() => import('../features/json/RawViewer'));
@@ -27,6 +28,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
   const scope = documentSearchScope(doc);
   const viewRef = useRef<HTMLDivElement>(null);
   useDocumentSelection(viewRef, doc.id, doc.generation, scope);
+  const { contextMenu, onContextMenu, onKeyDown } = useDocumentContextMenu(scope !== undefined);
   const setJsonMode = useAppStore((s) => s.setJsonMode);
   const zoomBy = useAppStore((s) => s.zoomBy);
   const rawJump = useRef<{ text: string; location: JsonErrorLocation } | null>(null);
@@ -142,10 +144,14 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       data-document-id={doc.id}
       data-document-generation={doc.generation}
       data-search-scope={scope}
+      tabIndex={-1}
       onFocusCapture={rememberPane}
       onPointerDownCapture={rememberPane}
+      onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
     >
       <Suspense fallback={<Loading />}>{content}</Suspense>
+      {contextMenu}
     </div>
   );
 }

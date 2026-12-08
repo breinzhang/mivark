@@ -23,6 +23,11 @@ async function openMarkdown(page: Page, first: string, second = '') {
 }
 
 test('reading panes keep their own search highlights', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: navigator.userAgent.replace(/Windows/gi, 'Other'),
+    });
+  });
   await openMarkdown(page, '**Apple** and pineapple.', 'Pear and pear.');
   await page.evaluate(async () => {
     const harness = (window as unknown as Harness).__mivark;
@@ -56,21 +61,79 @@ test('reading panes keep their own search highlights', async ({ page }) => {
   await expect.poll(() => highlights('mivark-find')).toEqual(['apple']);
 });
 
-test('reading paints all hits when native custom highlights are unavailable', async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(CSS, 'highlights', { value: undefined }));
-  await openMarkdown(page, '**red** apple and red apple.');
-  await page.getByTestId('mode-read').click();
-  await page.getByRole('button', { name: '搜索文档' }).click();
-  const find = page.getByRole('textbox', { name: '查找', exact: true });
-  const layer = page.locator('.reader-search-layer');
-  await find.fill('apple');
-  await expect(layer.locator('.rich-search-match')).toHaveCount(2);
-  await find.press('Enter');
-  await expect(layer.locator('.rich-search-active')).toBeVisible();
-  await expect(layer.locator('.rich-search-match')).toHaveCount(1);
-  await expect(find).toBeFocused();
-  await find.press('Escape');
-  await expect(layer.locator('span')).toHaveCount(0);
+for (const testCase of ['without custom highlights', 'on Windows'] as const) {
+  test(`reader paints all matches ${testCase}`, async ({ page }) => {
+    await page.addInitScript((windows) => {
+      if (windows) {
+        Object.defineProperty(navigator, 'userAgent', { value: `${navigator.userAgent} Windows` });
+      } else {
+        Object.defineProperty(CSS, 'highlights', { value: undefined });
+      }
+    }, testCase === 'on Windows');
+    await openMarkdown(page, '**red** apple and red apple.');
+    for (const mode of ['read', 'split']) {
+      await page.getByTestId(`mode-${mode}`).click();
+      await page.locator('.reader-scroll').focus();
+      await page.keyboard.press('Control+f');
+      const reader = page.locator('.reader-pane');
+      const find = reader.getByRole('textbox', { name: '查找', exact: true });
+      const layer = reader.locator('.reader-search-layer');
+      await find.fill('apple');
+      await expect(layer.locator('.rich-search-match')).toHaveCount(2);
+      await find.press('Enter');
+      await expect(layer.locator('.rich-search-active')).toBeVisible();
+      await expect(layer.locator('.rich-search-active')).not.toHaveCSS(
+        'background-color',
+        'rgba(0, 0, 0, 0)',
+      );
+      await expect(layer.locator('.rich-search-match')).toHaveCount(1);
+      await expect(find).toBeFocused();
+      await find.press('Escape');
+      await expect(layer.locator('span')).toHaveCount(0);
+    }
+  });
+}
+
+test('reader context menu selects the document and opens search on the reading side', async ({
+  page,
+}) => {
+  await openMarkdown(page, 'An **apple** and a pear.');
+  await page.getByTestId('mode-split').click();
+  const reader = page.locator('.reader-scroll');
+  const menu = page.getByRole('menu', { name: '文档菜单' });
+  await reader.locator('p').click({ button: 'right' });
+  await expect(menu.getByRole('menuitem', { name: '粘贴' })).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: '复制' })).toBeDisabled();
+  const selectAll = menu.getByRole('menuitem', { name: '全选' });
+  await expect(selectAll).toBeFocused();
+  await selectAll.press('Enter');
+  await expect(reader).toBeFocused();
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString().trim()))
+    .toBe('An apple and a pear.');
+  await reader.press('Shift+F10');
+  await expect(menu.getByRole('menuitem', { name: '复制' })).toBeEnabled();
+  await menu.getByRole('menuitem', { name: '搜索文档' }).click();
+  await expect(
+    page.locator('.reader-pane').getByRole('textbox', { name: '查找', exact: true }),
+  ).toBeFocused();
+});
+
+test('editor context menu pastes into the editor that opened it', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, 'readText', {
+      value: () => Promise.resolve(' replacement'),
+    });
+  });
+  await openMarkdown(page, 'First');
+  await page.getByTestId('mode-source').click();
+  const editor = page.locator('.cm-content');
+  await editor.press('End');
+  await editor.press('Shift+F10');
+  const menu = page.getByRole('menu', { name: '文档菜单' });
+  await menu.getByRole('menuitem', { name: '粘贴' }).click();
+  await expect(editor).toHaveText('First replacement');
+  await expect(editor).toBeFocused();
 });
 
 test('WYSIWYG restores code search highlights across tabs and clears them on exit', async ({

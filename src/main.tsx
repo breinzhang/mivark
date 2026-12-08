@@ -6,8 +6,6 @@ import '@milkdown/crepe/theme/classic.css';
 import './styles/app.css';
 import './styles/themes.css';
 
-document.addEventListener('contextmenu', (event) => event.preventDefault());
-
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <App />

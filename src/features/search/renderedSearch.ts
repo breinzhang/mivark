@@ -58,16 +58,20 @@ function fallbackPainter(host: HTMLElement, scroller: HTMLElement, root: HTMLEle
     frame = requestAnimationFrame(() => {
       frame = 0;
       const bounds = layer.getBoundingClientRect();
-      const viewport = scroller.getBoundingClientRect();
+      const { left: scrollLeft, top: scrollTop } = scroller.getBoundingClientRect();
+      const leftEdge = scrollLeft + scroller.clientLeft;
+      const topEdge = scrollTop + scroller.clientTop;
+      const rightEdge = leftEdge + scroller.clientWidth;
+      const bottomEdge = topEdge + scroller.clientHeight;
       const fragment = document.createDocumentFragment();
       for (const range of matches) {
         const scrollBox = range.startContainer.parentElement?.closest('pre, .table-scroll');
-        const clip = scrollBox?.getBoundingClientRect() ?? viewport;
+        const clip = scrollBox?.getBoundingClientRect();
         for (const rect of range.getClientRects()) {
-          const left = Math.max(rect.left, clip.left, viewport.left);
-          const right = Math.min(rect.right, clip.right, viewport.left + scroller.clientWidth);
-          const top = Math.max(rect.top, clip.top, viewport.top);
-          const bottom = Math.min(rect.bottom, clip.bottom, viewport.top + scroller.clientHeight);
+          const left = Math.max(rect.left, clip?.left ?? leftEdge, leftEdge);
+          const right = Math.min(rect.right, clip?.right ?? rightEdge, rightEdge);
+          const top = Math.max(rect.top, clip?.top ?? topEdge, topEdge);
+          const bottom = Math.min(rect.bottom, clip?.bottom ?? bottomEdge, bottomEdge);
           if (right <= left || bottom <= top) continue;
           const mark = document.createElement('span');
           mark.className = range === active ? 'rich-search-active' : 'rich-search-match';
@@ -149,7 +153,11 @@ function makeRange(nodes: Array<{ node: Text; offset: number }>, match: SearchMa
 
 export function installRenderedSearch(host: HTMLElement, scroller: HTMLElement, root: HTMLElement) {
   const registry = globalThis.CSS?.highlights;
-  const native = registry && typeof Highlight === 'function' ? nativePainter(registry) : null;
+  // Windows WebViews can expose the registry without painting Markdown reader matches.
+  const native =
+    registry && typeof Highlight === 'function' && !/Windows/i.test(navigator.userAgent)
+      ? nativePainter(registry)
+      : null;
   const fallback = native ? null : fallbackPainter(host, scroller, root);
   let chunks: ReturnType<typeof indexText> | null = null;
   const search = installIndexedSearch(host, {

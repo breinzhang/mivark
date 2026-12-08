@@ -95,8 +95,9 @@ test('localizes JSON authoring and jumps beyond the saved Raw scroll position', 
 }) => {
   await installMockIpc(page, { files: {} });
   await page.addInitScript(() => localStorage.setItem('mivark.locale', 'en'));
-  await page.goto('/');
-  await page.getByRole('button', { name: /New JSON/ }).click();
+  await page.goto('/?chrome=windows');
+  await page.getByRole('menuitem', { name: 'File', exact: true }).click();
+  await page.getByRole('menubar').getByText('New JSON', { exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Untitled.json' })).toBeVisible();
 
   const editor = page.getByRole('textbox', { name: 'Raw JSON' });
