@@ -464,7 +464,7 @@ test('cancels an in-flight text stream when search closes and the worker when sw
 
   const beforeClosing = await numbers();
   await page.getByRole('tab', { name: 'long.pdf' }).click();
-  await openSearch('Common');
+  await expect(find).toHaveValue('Separate');
   await expect.poll(async () => (await numbers()).started).toBe(3);
   await page.getByRole('button', { name: '关闭 long.pdf' }).click();
   await expect(page.getByRole('tab', { name: 'long.pdf' })).toHaveCount(0);
