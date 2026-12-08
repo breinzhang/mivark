@@ -51,8 +51,8 @@ pub fn current(config: &tauri::Config) -> InstallChannel {
     }
     #[cfg(windows)]
     {
-        use tauri::utils::{BundleType, platform::bundle_type};
-        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        use tauri::utils::{config::BundleType, platform::bundle_type};
+        use winreg::enums::HKEY_CURRENT_USER;
         let product = config.product_name.as_deref().unwrap_or("Mivark");
         let publisher = config.bundle.publisher.as_deref().unwrap_or_else(|| {
             config
@@ -65,9 +65,6 @@ pub fn current(config: &tauri::Config) -> InstallChannel {
         if matches!(marker, Some(BundleType::Nsis)) {
             if registered(HKEY_CURRENT_USER, &executable, product, publisher) {
                 return InstallChannel::Installed;
-            }
-            if registered(HKEY_LOCAL_MACHINE, &executable, product, publisher) {
-                return InstallChannel::WindowsOtherInstall;
             }
             return InstallChannel::WindowsOtherInstall;
         }
