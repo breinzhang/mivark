@@ -8,6 +8,7 @@ import type {
   DirListing,
   Eol,
   FileIdentity,
+  NewDocumentKind,
   OpenBatch,
   OpenResult,
   OverwritePolicy,
@@ -22,7 +23,7 @@ import type {
 import type { Locale } from './i18n/messages';
 
 export type WorkspaceAction =
-  | { kind: 'create'; parent: string; entry: TextFileKind | 'directory' }
+  | { kind: 'create'; parent: string; entry: NewDocumentKind | 'directory' }
   | { kind: 'rename'; path: string; name: string }
   | { kind: 'transfer'; path: string; parent: string; cut: boolean }
   | { kind: 'trash'; path: string };
@@ -35,7 +36,7 @@ export interface QuickOpenIndex {
 
 interface QuickOpenIpcBackend {
   begin_quick_open(args: { root: string }): Promise<string>;
-  scan_quick_open(args: { id: string }): Promise<QuickOpenIndex | null>;
+  scan_quick_open(args: { id: string; showHiddenFiles: boolean }): Promise<QuickOpenIndex | null>;
   cancel_quick_open(args: { id: string }): Promise<void>;
 }
 

@@ -6,6 +6,7 @@ import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
 import { useAppStore } from '../../src/documents/store';
 import {
   INITIAL_UPDATE_STATE,
+  type FileKind,
   type JsonWorkerRequest,
   type JsonWorkerResponse,
 } from '../../src/shared/types';
@@ -75,9 +76,7 @@ vi.stubGlobal('Worker', FakeWorker as unknown as typeof Worker);
 const mdText = '# Hello\n\nA paragraph with **bold**.\n';
 const jsonText = JSON.stringify({ items: [1, 2, 3], nested: { deep: true } }, null, 2);
 
-function backendWith(
-  files: Record<string, { kind: 'markdown' | 'json' | 'image'; text: string }>,
-): IpcBackend {
+function backendWith(files: Record<string, { kind: FileKind; text: string }>): IpcBackend {
   return {
     read_pdf: () => Promise.resolve(new ArrayBuffer(0)),
     reveal_path: () => Promise.resolve(),
@@ -281,7 +280,7 @@ describe('App shell integration', () => {
 
   it('save with ⌘S/Ctrl+S exactly once per keypress', async () => {
     const user = userEvent.setup();
-    const files: Record<string, { kind: 'markdown' | 'json' | 'image'; text: string }> = {
+    const files: Record<string, { kind: FileKind; text: string }> = {
       '/tmp/readme.md': { kind: 'markdown', text: mdText },
     };
     const backend = backendWith(files);

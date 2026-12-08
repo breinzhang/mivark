@@ -39,6 +39,7 @@ export default defineConfig({
         '**/quick-open.spec.ts',
         '**/relative-image-import.spec.ts',
         '**/smoke.spec.ts',
+        '**/text-editor.spec.ts',
         '**/theme.spec.ts',
         '**/typora-wysiwyg.spec.ts',
       ],

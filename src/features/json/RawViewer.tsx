@@ -4,10 +4,18 @@ import { isFileError } from '../../shared/types';
 import { describeFileError } from '../../shared/errors';
 import { useTranslation } from '../../shared/i18n/react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { EditorState, StateEffect, type Extension } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, type Extension } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { EditorView, drawSelection, keymap } from '@codemirror/view';
-import { foldGutter, foldCode, unfoldCode, foldAll, unfoldAll } from '@codemirror/language';
+import {
+  bracketMatching,
+  foldGutter,
+  foldCode,
+  unfoldCode,
+  foldAll,
+  unfoldAll,
+  indentOnInput,
+} from '@codemirror/language';
 import { searchKeymap } from '@codemirror/search';
 import {
   closeCodeMirrorSearch,
@@ -27,6 +35,8 @@ import {
   saveEditorState,
 } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
+import { textFileTypeForPath } from '../../shared/textFileTypes';
+import { loadTextLanguage } from '../text/loadTextLanguage';
 import type { JsonDiagnostic, JsonErrorLocation, PageResult } from '../../shared/types';
 import {
   installRawDiagnostics,
@@ -59,15 +69,22 @@ const textExtensions: Extension = [
   mivarkCodeMirror,
 ];
 
-/** Edit raw text directly, including incomplete or invalid JSON. */
+const languageCompartment = new Compartment();
+
+/** Edit plain text, syntax-highlighted source, or raw JSON. */
 export default function RawViewer({
   docId,
   takeJump,
 }: {
   docId: string;
-  takeJump: (text: string) => JsonErrorLocation | undefined;
+  takeJump?: (text: string) => JsonErrorLocation | undefined;
 }): React.ReactElement {
   const t = useTranslation();
+  const language = useAppStore((s) => {
+    const doc = s.docs.find((entry) => entry.id === docId);
+    return doc?.kind === 'text' ? textFileTypeForPath(doc.file?.path ?? '')?.language : undefined;
+  });
+  const editorRef = useRef<EditorView | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const jumpRef = useRef<(() => void) | null>(null);
   const openingJump = useRef<JsonErrorLocation | undefined>(undefined);
@@ -87,7 +104,8 @@ export default function RawViewer({
     const app = useAppStore.getState;
     const getDoc = () => app().docs.find((entry) => entry.id === docId);
     const doc = getDoc();
-    if (!host || doc?.kind !== 'json' || doc.paged) return;
+    if (!host || !doc || (doc.kind !== 'json' && doc.kind !== 'text') || doc.paged) return;
+    const isJson = doc.kind === 'json';
 
     const isCurrent = () => getDoc()?.generation === doc.generation;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,20 +120,21 @@ export default function RawViewer({
 
     const extensions = [
       textExtensions,
-      json(),
+      isJson
+        ? [json(), rawDiagnosticsExtension(statusId)]
+        : [languageCompartment.of([]), bracketMatching(), indentOnInput()],
       history(),
       keymap.of([
         // Ctrl-K starts the folding chord, so omit CodeMirror's macOS delete-to-end binding.
         ...defaultKeymap.filter((binding) => binding.mac !== 'Ctrl-k'),
         ...historyKeymap,
       ]),
-      localizedCodeMirror('jsonRaw'),
-      rawDiagnosticsExtension(statusId),
+      localizedCodeMirror(isJson ? 'jsonRaw' : 'textEditor'),
       EditorView.updateListener.of(({ view, docChanged }) => {
         if (!docChanged) return;
         clearTimeout(timer);
         timer = setTimeout(() => sync(view), 150);
-        diagnostics.schedule();
+        diagnostics?.schedule();
       }),
     ];
     const cached = loadEditorState(docId);
@@ -125,18 +144,19 @@ export default function RawViewer({
       ? previous.update({ effects: StateEffect.reconfigure.of(extensions) }).state
       : EditorState.create({ doc: doc.canonicalText, extensions });
     // Preserve the requested caret across React's development-only effect remount.
-    openingJump.current ??= takeJump(doc.canonicalText);
+    openingJump.current ??= takeJump?.(doc.canonicalText);
     const initialScroll = reuse && !openingJump.current ? cached?.scrollSnapshot : undefined;
     const view = new EditorView({
       state: restoreCodeMirrorSearch(state),
       parent: host,
       scrollTo: initialScroll,
     });
+    editorRef.current = view;
     captureScroll.current = captureEditorScroll(view, initialScroll);
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
-    const diagnostics = installRawDiagnostics(view, setDiagnostic);
+    const diagnostics = isJson ? installRawDiagnostics(view, setDiagnostic) : undefined;
     if (openingJump.current) jumpToJsonError(view, openingJump.current);
-    jumpRef.current = () => jumpToCurrentJsonError(view);
+    if (isJson) jumpRef.current = () => jumpToCurrentJsonError(view);
 
     const offText = useAppStore.subscribe((current, previous) => {
       const next = current.docs.find((entry) => entry.id === docId);
@@ -161,22 +181,46 @@ export default function RawViewer({
     });
     return () => {
       clearTimeout(timer);
-      diagnostics.dispose();
+      diagnostics?.dispose();
       jumpRef.current = null;
       offFlush();
       offSearch();
       offText();
       if (isCurrent()) {
         sync(view);
-        if (getDoc()?.jsonMode !== 'raw') closeCodeMirrorSearch(view);
+        if (isJson && getDoc()?.jsonMode !== 'raw') closeCodeMirrorSearch(view);
         saveEditorState(docId, { editorState: view.state, scrollSnapshot: scrollSnapshot.current });
       }
       captureScroll.current = null;
+      editorRef.current = null;
       scrollSnapshot.current = undefined;
       stopGutterAlignment?.();
       view.destroy();
     };
   }, [docId, statusId, takeJump]);
+
+  useEffect(() => {
+    const view = editorRef.current;
+    if (!view || languageCompartment.get(view.state) === undefined) return;
+    // A rename or Save As can change syntax while the same editor remains mounted.
+    view.dispatch({ effects: languageCompartment.reconfigure([]) });
+    if (!language) return;
+    let cancelled = false;
+    void loadTextLanguage(language)
+      .then((support) => {
+        if (support && !cancelled) {
+          view.dispatch({ effects: languageCompartment.reconfigure(support) });
+        }
+      })
+      .catch(() => {
+        // Keep the buffer editable if a language chunk is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docId, language, takeJump]);
+
+  if (!takeJump) return <div className="raw-viewer" data-testid="text-editor" ref={hostRef} />;
 
   const location = diagnostic?.location;
   const position =
@@ -201,9 +245,9 @@ export default function RawViewer({
 /**
  * Paged raw preview for oversized files (01-PRODUCT-SPEC §6): streams pages
  * from Rust, clearly labelled as partial content. Read-only, bounded memory.
- * Used for >32 MiB JSON and >5 MiB Markdown (R11).
+ * Used for oversized Markdown, JSON and other text files.
  */
-export function PagedJsonViewer(props: {
+export function PagedTextViewer(props: {
   path: string;
   fileToken: string;
   banner?: string;

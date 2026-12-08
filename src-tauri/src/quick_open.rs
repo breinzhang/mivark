@@ -12,7 +12,7 @@ use tauri::{State, WebviewWindow};
 use crate::asset_file::{open_child, open_dir};
 use crate::commands::AppState;
 use crate::error::{FileError, FileErrorCode, io_error};
-use crate::files::kind_for_extension;
+use crate::files::kind_for_path;
 use crate::paths::PathRegistry;
 
 #[derive(Default)]
@@ -117,6 +117,7 @@ struct Walker<'a> {
     root: &'a Path,
     limits: Limits,
     cancelled: &'a AtomicBool,
+    show_hidden_files: bool,
     seen: usize,
     path_bytes: usize,
     result: QuickOpenIndex,
@@ -146,7 +147,8 @@ impl Walker<'_> {
                 self.result.skipped += 1;
                 continue;
             };
-            if name.starts_with('.') {
+            let hidden = name.starts_with('.');
+            if hidden && !self.show_hidden_files {
                 continue;
             }
             let Ok(kind) = item.file_type() else {
@@ -159,6 +161,9 @@ impl Walker<'_> {
                 format!("{parent}/{name}")
             };
             if kind.is_dir() {
+                if hidden {
+                    continue;
+                }
                 if depth == self.limits.depth {
                     self.result.truncated = true;
                     continue;
@@ -170,7 +175,7 @@ impl Walker<'_> {
                 } else {
                     self.result.skipped += 1;
                 }
-            } else if kind.is_file() && kind_for_extension(Path::new(name)).is_some() {
+            } else if kind.is_file() && kind_for_path(Path::new(name)).is_some() {
                 let path = self.root.join(&relative_path);
                 let Some(path) = path.to_str() else {
                     self.result.skipped += 1;
@@ -198,6 +203,7 @@ fn scan_root(
     root: &Path,
     cancelled: &AtomicBool,
     limits: Limits,
+    show_hidden_files: bool,
 ) -> Result<Option<QuickOpenIndex>, FileError> {
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
@@ -209,6 +215,7 @@ fn scan_root(
         root,
         limits,
         cancelled,
+        show_hidden_files,
         seen: 0,
         path_bytes: 0,
         result: QuickOpenIndex::default(),
@@ -230,6 +237,7 @@ pub fn begin_quick_open(
 #[tauri::command]
 pub async fn scan_quick_open(
     id: String,
+    show_hidden_files: bool,
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Option<QuickOpenIndex>, FileError> {
@@ -237,7 +245,7 @@ pub async fn scan_quick_open(
         return Ok(None);
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
-        scan_root(&scan.root, &scan.cancelled, LIMITS)
+        scan_root(&scan.root, &scan.cancelled, LIMITS, show_hidden_files)
     })
     .await;
     if state.quick_open.take(window.label(), Some(&id)).is_none() {
@@ -278,7 +286,7 @@ mod tests {
     }
 
     fn scan(root: &Path, limits: Limits) -> QuickOpenIndex {
-        scan_root(root, &AtomicBool::new(false), limits)
+        scan_root(root, &AtomicBool::new(false), limits, false)
             .unwrap()
             .unwrap()
     }
@@ -298,7 +306,11 @@ mod tests {
         fs::write(nested.join("same.md"), "").unwrap();
         fs::write(nested.join("使用说明.json"), "").unwrap();
         fs::write(nested.join(".internal.md"), "").unwrap();
-        fs::write(nested.join("skip.txt"), "").unwrap();
+        fs::write(nested.join("skip.bin"), "").unwrap();
+        fs::write(nested.join("server.log"), "").unwrap();
+        fs::write(root.join(".env.local"), "").unwrap();
+        fs::create_dir(root.join(".hidden")).unwrap();
+        fs::write(root.join(".hidden/settings.toml"), "").unwrap();
         registry.authorize(&root).unwrap();
         for path in [
             &other,
@@ -321,7 +333,30 @@ mod tests {
             .map(|file| file.relative_path.as_str())
             .collect();
         paths.sort_unstable();
-        assert_eq!(paths, ["nested/same.md", "nested/使用说明.json", "same.md"]);
+        assert_eq!(
+            paths,
+            [
+                "nested/same.md",
+                "nested/server.log",
+                "nested/使用说明.json",
+                "same.md"
+            ]
+        );
+        let with_hidden = scan_root(&root, &AtomicBool::new(false), LIMITS, true)
+            .unwrap()
+            .unwrap();
+        assert!(
+            with_hidden
+                .files
+                .iter()
+                .any(|file| file.relative_path == ".env.local")
+        );
+        assert!(
+            !with_hidden
+                .files
+                .iter()
+                .any(|file| file.relative_path.starts_with(".hidden/"))
+        );
         for file in result.files {
             assert_eq!(
                 Path::new(&file.path),
@@ -385,7 +420,7 @@ mod tests {
         scans.cancel("main", Some(&first_id));
         assert!(first.cancelled.load(Ordering::Relaxed));
         assert!(
-            scan_root(&first.root, &first.cancelled, LIMITS)
+            scan_root(&first.root, &first.cancelled, LIMITS, false)
                 .unwrap()
                 .is_none()
         );
@@ -408,11 +443,11 @@ mod tests {
         fs::remove_dir(&root).unwrap();
         let cancelled = AtomicBool::new(false);
         assert!(matches!(
-            scan_root(&root, &cancelled, LIMITS),
+            scan_root(&root, &cancelled, LIMITS, false),
             Err(error) if error.code == FileErrorCode::NotFound
         ));
         fs::write(&root, "").unwrap();
-        assert!(scan_root(&root, &cancelled, LIMITS).is_err());
+        assert!(scan_root(&root, &cancelled, LIMITS, false).is_err());
     }
 
     #[cfg(unix)]
@@ -450,6 +485,6 @@ mod tests {
         fs::create_dir(other.join("old-project")).unwrap();
         symlink(&other, &parent).unwrap();
         let nested = authorized_root(&registry, nested.to_str().unwrap()).unwrap();
-        assert!(scan_root(&nested, &AtomicBool::new(false), LIMITS).is_err());
+        assert!(scan_root(&nested, &AtomicBool::new(false), LIMITS, false).is_err());
     }
 }

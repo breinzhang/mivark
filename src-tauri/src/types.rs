@@ -7,8 +7,15 @@ use serde::{Deserialize, Serialize};
 pub enum FileKind {
     Markdown,
     Json,
+    Text,
     Image,
     Pdf,
+}
+
+impl FileKind {
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Markdown | Self::Json | Self::Text)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

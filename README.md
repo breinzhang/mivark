@@ -5,7 +5,7 @@
 <h1 align="center">Mivark</h1>
 
 <p align="center">
-  A local-first desktop Markdown and JSON editor with PDF and image viewing for macOS and Windows.
+  A local-first desktop editor for macOS and Windows with rich Markdown, JSON forms, syntax-highlighted code and configuration, and PDF and image viewing.
 </p>
 
 <p align="center">
@@ -22,36 +22,39 @@
 
 ## Features
 
-- **Markdown Editing (Three Modes)**
+- **Markdown Editing and Publishing**
   - Markdown opens in **Reader**. Switch to **Rich (WYSIWYG)**, **Source**, or **Split** to edit the same document.
   - Built-in **round-trip fidelity guard**: when a document contains syntax that rich editing cannot safely preserve, the round-trip guard blocks rich editing so your original bytes are preserved.
   - Supports GitHub Flavored Markdown (GFM), Mermaid diagrams, and slash commands.
   - In Rich, Source, or Split, use **Insert relative image** to copy a selected image up to 50 MiB into the saved Markdown file’s `assets/` folder. The editor adds a relative reference and gives duplicate filenames a suffix. Undo removes the link and leaves the copy available. Keep Markdown and `assets/` together when moving them.
   - Use **Markdown Outline** in the toolbar to jump to headings in Reader, Source, or both panes of Split. Relative links such as `./guide.md#setup` can open another Markdown file at a heading. Paged previews above 5 MiB have no outline.
   - Use **Print / Export PDF** in the Markdown toolbar to preview the current text, including unsaved edits. The print icon in the lower right opens the system print dialog. On macOS, **Save as PDF** opens a save dialog using the selected print settings. Local images use the same folder access rules as Reader. Print is unavailable in the paged preview for files above 5 MiB.
-  - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
-  - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable Markdown and JSON files without a disk conflict. Writes check the disk version and replace files atomically.
-  - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.
-  - Replacement checks the destination again just before the atomic rename. An independent process can still write between the check and rename.
-  - Clean tabs reload automatically after **external changes**. Markdown and JSON tabs keep unsaved edits and undo history while you review the versions. The two panes scroll together and highlight differences. **Use Unsaved Content** saves over the reviewed disk version if it is still current. **Use External Changes** reloads the disk version. After a normal window close, Hot Exit reopens unsaved tabs and checks their disk versions.
-  - File watches follow open tabs across renames and Save As. Open tabs share their parent directory watches across windows. The last tab using a directory releases its watch.
 - **JSON Editor**
   - JSON opens in **Raw** with syntax highlighting, find, and replace. Switch to **Form** to edit field names, types, and values inline or add and remove fields and array items. In **Raw**, **Restore Formatting** recovers the original layout after formatting.
   - Choose **New JSON** from the File menu, start page, or a folder’s context menu in the explorer.
   - For JSON up to 8 MiB, **Raw** marks the first syntax error and **Form** can jump to the same location in **Raw**. You can still edit and explicitly save incomplete JSON.
   - Form mode parses up to 8 MiB in a Web Worker and pages large branches. Files larger than 32 MiB open in a paged preview.
+- **Code, Configuration, and Logs**
+  - Edit UTF-8 text, logs, CSV/TSV, and common configuration formats including YAML, TOML, INI, properties, XML, and JSON with comments. Open dotfiles such as `.env.local`, `.gitignore`, `.editorconfig`, and `.zshrc`, or extensionless files such as `Dockerfile` and `README`.
+  - Syntax highlighting covers JavaScript, TypeScript, Python, Go, Rust, Java, C, C++, C#, Swift, Kotlin, Ruby, PHP, SQL, shell scripts, and more. The editor includes line numbers, undo, and find and replace. Files larger than 8 MiB open in a paged, read-only preview.
 - **Image Viewer**
   - View **PNG, JPEG, WebP, GIF, BMP, and SVG** files with zoom and fit-to-window controls.
 - **PDF Viewer (Read-Only)**
   - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
   - Use the toolbar or **⌘/Ctrl+F** to find embedded text across pages. The outline or thumbnails follow the selected match. Select text on a page and use **⌘/Ctrl+C** to copy it. Image-only scans require a text layer from an OCR tool for these features.
-- **Desktop Workflow**
+- **Local Files and Workspaces**
+  - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
+  - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable files without a disk conflict. Writes check the disk version and replace files atomically.
+  - **Save As** creates a file without replacing an existing name. To replace a destination, confirm its current version. If that version changes, Mivark asks again. Close any other tab in the same window that has the destination open before saving to it.
+  - Replacement checks the destination again just before the atomic rename. An independent process can still write between the check and rename.
+  - Clean tabs reload automatically after **external changes**. Editable tabs keep unsaved edits and undo history while you review the versions. The two panes scroll together and highlight differences. **Use Unsaved Content** saves over the reviewed disk version if it is still current. **Use External Changes** reloads the disk version.
+  - File watches follow open tabs across renames and Save As. Open tabs share their parent directory watches across windows. The last tab using a directory releases its watch.
   - Choose Simplified Chinese, English, or Japanese under **Settings → Language**. Your choice is saved and applied across open windows.
-  - Press **⌘/Ctrl+P** to find a file by name or relative path in the current project. Use the arrow keys and Enter to open it. With no project open, the same shortcut searches open tabs and recent files. Esc closes the panel. Project scanning skips dotfiles and symbolic links and indicates when its limits are reached.
+  - Press **⌘/Ctrl+P** to find a file by name or relative path in the current project. Use the arrow keys and Enter to open it. With no project open, the same shortcut searches open tabs and recent files. Esc closes the panel. Quick Open follows the hidden-file setting for dotfiles and skips hidden directories and symbolic links. It shows a notice if the scan reaches its limits.
   - Multi-tab workspace, folder explorer, and **Projects** on the start page for frequently used folders. The app bundles Geist and Geist Mono for offline use.
   - Expanded folders reload when you return to the Mivark window. If the selected item disappears, the tree selects its nearest visible parent and keeps open documents in their tabs. Unreadable folders show an error with **Retry**.
   - Drop files and folders together, or pass several paths to the CLI. Mivark handles folder choices first, then opens the files in input order in the receiving window. Choosing a new window opens the folder there. Cancelling a folder or encountering an invalid item lets the rest of the batch continue.
-  - **Hot Exit** preserves unsaved Markdown and JSON tabs when you close a window normally or quit. The tabs reopen with their unsaved edits the next time the app opens. The source files keep their saved contents.
+  - **Hot Exit** restores unsaved text edits and checks the disk versions the next time the app opens after a normal window close or quit.
 
 ## Security & Privacy
 

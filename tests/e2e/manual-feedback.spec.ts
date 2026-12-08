@@ -432,7 +432,7 @@ test('settings persist font size and delayed autosave uses the save path', async
     .getByRole('radio', { name: 'Menlo' })
     .click();
   await page.getByLabel('字体大小', { exact: true }).fill('20');
-  await page.getByLabel('自动保存已命名 Markdown 和 JSON').check();
+  await page.getByLabel('自动保存可编辑的文件').check();
   await page.getByLabel('自动保存延时', { exact: true }).fill('500');
   await page.getByRole('button', { name: '完成' }).click();
   await page.getByTestId('mode-source').click();
@@ -452,7 +452,7 @@ test('settings persist font size and delayed autosave uses the save path', async
   await expect(page.getByLabel('字体大小', { exact: true })).toHaveValue('21');
 });
 
-test('settings auto-save writes named Markdown and JSON only while enabled', async ({ page }) => {
+test('settings auto-save writes named files only while enabled', async ({ page }) => {
   const markdownPath = '/proj/a.md';
   const jsonPath = '/proj/data.json';
   const originalJson = '{"value": 1}';
@@ -472,7 +472,7 @@ test('settings auto-save writes named Markdown and JSON only while enabled', asy
     page.evaluate((file) => (window as unknown as Harness).__mivark.openPaths([file]), path);
 
   await runAction('settings');
-  const autoSave = page.getByLabel('自动保存已命名 Markdown 和 JSON');
+  const autoSave = page.getByLabel('自动保存可编辑的文件');
   const done = page.getByRole('button', { name: '完成' });
   await expect(autoSave).not.toBeChecked();
   await autoSave.check();

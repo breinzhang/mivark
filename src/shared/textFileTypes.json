@@ -1,0 +1,321 @@
+[
+  {
+    "extensions": [
+      "txt",
+      "text",
+      "log",
+      "err",
+      "csv",
+      "tsv",
+      "asc",
+      "adoc",
+      "asciidoc",
+      "rst",
+      "stdout",
+      "stderr",
+      "bat",
+      "cmd"
+    ],
+    "names": [
+      "readme",
+      "license",
+      "licence",
+      "copying",
+      "notice",
+      "authors",
+      "changelog",
+      ".gitignore",
+      ".gitattributes",
+      ".dockerignore",
+      ".npmignore",
+      ".prettierignore",
+      ".eslintignore",
+      ".ignore",
+      ".mailmap",
+      "go.mod",
+      "go.work",
+      "go.sum",
+      "makefile",
+      "gnumakefile",
+      "justfile",
+      ".vimrc",
+      ".tmux.conf",
+      ".browserslistrc"
+    ]
+  },
+  {
+    "language": "Properties files",
+    "extensions": [
+      "ini",
+      "cfg",
+      "conf",
+      "cnf",
+      "config",
+      "properties",
+      "env",
+      "service",
+      "socket",
+      "timer",
+      "desktop"
+    ],
+    "names": [
+      ".editorconfig",
+      ".gitconfig",
+      ".npmrc",
+      ".yarnrc",
+      ".pypirc",
+      ".curlrc",
+      ".wgetrc",
+      ".inputrc",
+      ".env",
+      "config",
+      ".gitmodules",
+      ".flake8",
+      ".coveragerc",
+      ".pylintrc"
+    ],
+    "prefixes": [".env."]
+  },
+  {
+    "language": "YAML",
+    "extensions": ["yaml", "yml"],
+    "names": [
+      ".prettierrc",
+      ".eslintrc",
+      ".babelrc",
+      ".stylelintrc",
+      ".mocharc",
+      ".yamllint",
+      ".clang-format",
+      ".clang-tidy",
+      ".clangd",
+      "pubspec.lock"
+    ]
+  },
+  {
+    "language": "TOML",
+    "extensions": ["toml"],
+    "names": ["cargo.lock", "uv.lock", "poetry.lock", "pdm.lock", "pipfile", ".taplo.toml"]
+  },
+  {
+    "language": "XML",
+    "extensions": [
+      "xml",
+      "xsl",
+      "xsd",
+      "plist",
+      "rss",
+      "atom",
+      "csproj",
+      "fsproj",
+      "vbproj",
+      "props",
+      "targets"
+    ],
+    "names": ["app.config", "web.config", "nuget.config"]
+  },
+  {
+    "language": "JavaScript",
+    "extensions": ["js", "mjs", "cjs"]
+  },
+  {
+    "language": "JSX",
+    "extensions": ["jsx"]
+  },
+  {
+    "language": "TypeScript",
+    "extensions": ["ts", "mts", "cts"]
+  },
+  {
+    "language": "TSX",
+    "extensions": ["tsx"]
+  },
+  {
+    "language": "JSON",
+    "extensions": ["jsonl", "ndjson"],
+    "names": [".swcrc", ".watchmanconfig", ".jsbeautifyrc"]
+  },
+  {
+    "language": "JSON with comments",
+    "extensions": ["jsonc", "json5", "code-workspace", "sublime-settings"]
+  },
+  {
+    "language": "HTML",
+    "extensions": ["html", "htm", "xhtml", "svelte", "astro", "hbs"]
+  },
+  {
+    "language": "Vue",
+    "extensions": ["vue"]
+  },
+  {
+    "language": "CSS",
+    "extensions": ["css"]
+  },
+  {
+    "language": "SCSS",
+    "extensions": ["scss"]
+  },
+  {
+    "language": "Sass",
+    "extensions": ["sass"]
+  },
+  {
+    "language": "LESS",
+    "extensions": ["less"]
+  },
+  {
+    "language": "Python",
+    "extensions": ["py", "pyw", "pyi", "bzl"],
+    "names": ["build", "build.bazel", "workspace.bazel", "module.bazel"]
+  },
+  {
+    "language": "Shell",
+    "extensions": ["sh", "bash", "zsh", "ksh"],
+    "names": [
+      ".bashrc",
+      ".bash_profile",
+      ".bash_aliases",
+      ".profile",
+      ".zshrc",
+      ".zprofile",
+      ".zshenv",
+      ".zlogin",
+      ".envrc",
+      "pkgbuild"
+    ]
+  },
+  {
+    "language": "PowerShell",
+    "extensions": ["ps1", "psd1", "psm1"]
+  },
+  {
+    "language": "C",
+    "extensions": ["c", "h", "ino"]
+  },
+  {
+    "language": "C++",
+    "extensions": ["cc", "cpp", "cxx", "hpp", "hh", "hxx", "c++", "h++"]
+  },
+  {
+    "language": "Objective-C",
+    "extensions": ["m"]
+  },
+  {
+    "language": "Objective-C++",
+    "extensions": ["mm"]
+  },
+  {
+    "language": "C#",
+    "extensions": ["cs"]
+  },
+  {
+    "language": "F#",
+    "extensions": ["fs", "fsi", "fsx"]
+  },
+  {
+    "language": "Go",
+    "extensions": ["go"]
+  },
+  {
+    "language": "Rust",
+    "extensions": ["rs"]
+  },
+  {
+    "language": "Java",
+    "extensions": ["java"]
+  },
+  {
+    "language": "Kotlin",
+    "extensions": ["kt", "kts"]
+  },
+  {
+    "language": "Scala",
+    "extensions": ["scala", "sc", "sbt"]
+  },
+  {
+    "language": "Groovy",
+    "extensions": ["groovy", "gradle"],
+    "names": ["jenkinsfile"]
+  },
+  {
+    "language": "Swift",
+    "extensions": ["swift"]
+  },
+  {
+    "language": "Dart",
+    "extensions": ["dart"]
+  },
+  {
+    "language": "Ruby",
+    "extensions": ["rb", "rake", "gemspec"],
+    "names": ["gemfile", "rakefile", "vagrantfile", "podfile", "fastfile"]
+  },
+  {
+    "language": "PHP",
+    "extensions": ["php", "phtml"]
+  },
+  {
+    "language": "Perl",
+    "extensions": ["pl", "pm", "t"]
+  },
+  {
+    "language": "Lua",
+    "extensions": ["lua"]
+  },
+  {
+    "language": "R",
+    "extensions": ["r"],
+    "names": [".rprofile"]
+  },
+  {
+    "language": "Julia",
+    "extensions": ["jl"]
+  },
+  {
+    "language": "SQL",
+    "extensions": ["sql"]
+  },
+  {
+    "language": "CMake",
+    "extensions": ["cmake"],
+    "names": ["cmakelists.txt"]
+  },
+  {
+    "language": "Dockerfile",
+    "names": ["dockerfile", "containerfile"],
+    "prefixes": ["dockerfile.", "containerfile."],
+    "suffixes": [".dockerfile", ".containerfile"]
+  },
+  {
+    "language": "diff",
+    "extensions": ["diff", "patch"]
+  },
+  {
+    "language": "ProtoBuf",
+    "extensions": ["proto"]
+  },
+  {
+    "language": "LaTeX",
+    "extensions": ["tex", "ltx"]
+  },
+  {
+    "language": "Clojure",
+    "extensions": ["clj", "cljc"]
+  },
+  {
+    "language": "Haskell",
+    "extensions": ["hs"]
+  },
+  {
+    "language": "OCaml",
+    "extensions": ["ml", "mli"]
+  },
+  {
+    "language": "Erlang",
+    "extensions": ["erl", "hrl"]
+  },
+  {
+    "language": "Fortran",
+    "extensions": ["f", "f90", "f95", "f03", "f08"]
+  }
+]

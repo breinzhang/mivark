@@ -11,8 +11,8 @@ import { useDocumentContextMenu } from './useDocumentContextMenu';
 // Heavyweight editors load lazily per mode (02-ARCHITECTURE.md §9).
 const RawViewer = lazy(() => import('../features/json/RawViewer'));
 const VisualViewer = lazy(() => import('../features/json/VisualViewer'));
-const PagedJsonViewer = lazy(() =>
-  import('../features/json/RawViewer').then((m) => ({ default: m.PagedJsonViewer })),
+const PagedTextViewer = lazy(() =>
+  import('../features/json/RawViewer').then((m) => ({ default: m.PagedTextViewer })),
 );
 const ImageViewer = lazy(() => import('../features/image/ImageViewer'));
 const PdfViewer = lazy(() => import('../features/pdf/PdfViewer'));
@@ -45,7 +45,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
         // Streamed read-only preview via the same pager the big-JSON viewer
         // uses, plus an external-open escape hatch (R11).
         content = (
-          <PagedJsonViewer
+          <PagedTextViewer
             path={doc.file?.path ?? ''}
             fileToken={doc.file?.fileToken ?? ''}
             banner={t('pagedMarkdown')}
@@ -54,6 +54,17 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
       } else {
         content = <MarkdownView doc={doc} />;
       }
+      break;
+    case 'text':
+      content = doc.paged ? (
+        <PagedTextViewer
+          path={doc.file?.path ?? ''}
+          fileToken={doc.file?.fileToken ?? ''}
+          banner={t('pagedText')}
+        />
+      ) : (
+        <RawViewer docId={doc.id} />
+      );
       break;
     case 'json': {
       const maxBytes = JSON_VISUAL_LIMITS.parseMaxBytes;
@@ -64,7 +75,7 @@ export function DocumentView(props: { doc: DocRecord }): React.ReactElement {
           (text.length * 3 > maxBytes && new TextEncoder().encode(text).length > maxBytes));
       if (doc.paged) {
         content = (
-          <PagedJsonViewer path={doc.file?.path ?? ''} fileToken={doc.file?.fileToken ?? ''} />
+          <PagedTextViewer path={doc.file?.path ?? ''} fileToken={doc.file?.fileToken ?? ''} />
         );
       } else if (overVisualLimit) {
         content = (

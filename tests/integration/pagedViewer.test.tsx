@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PagedJsonViewer } from '../../src/features/json/RawViewer';
+import { PagedTextViewer } from '../../src/features/json/RawViewer';
 import { setIpcBackend, type IpcBackend } from '../../src/shared/ipc';
 import type { PageResult } from '../../src/shared/types';
 
@@ -16,9 +16,9 @@ it('ignores the previous file page when its request resolves after switching fil
       : Promise.resolve({ text: 'NEW CONTENT', nextByteOffset: 11, eof: true }),
   );
   setIpcBackend({ read_file_page: read } as unknown as IpcBackend);
-  const { container, rerender } = render(<PagedJsonViewer path="/old.json" fileToken="old" />);
+  const { container, rerender } = render(<PagedTextViewer path="/old.json" fileToken="old" />);
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  rerender(<PagedJsonViewer path="/new.json" fileToken="new" />);
+  rerender(<PagedTextViewer path="/new.json" fileToken="new" />);
   await waitFor(() =>
     expect(container.querySelector('.cm-content')).toHaveTextContent('NEW CONTENT'),
   );
@@ -31,7 +31,7 @@ it('shows initial page failure instead of presenting a silent empty document', a
   setIpcBackend({
     read_file_page: () => Promise.reject(new Error('page unavailable')),
   } as unknown as IpcBackend);
-  render(<PagedJsonViewer path="/bad.json" fileToken="bad" />);
+  render(<PagedTextViewer path="/bad.json" fileToken="bad" />);
   expect(await screen.findByText('page unavailable')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '加载更多' })).toBeDisabled();
 });
