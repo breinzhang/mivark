@@ -4,8 +4,13 @@ import type { MessageParams } from './i18n/messages';
 // Keep in sync with src-tauri/src/types.rs / error.rs; both sides serialize
 // with camelCase / SCREAMING_SNAKE_CASE respectively.
 
-export type TextFileKind = 'markdown' | 'json';
+export type NewDocumentKind = 'markdown' | 'json';
+export type TextFileKind = NewDocumentKind | 'text';
 export type FileKind = TextFileKind | 'image' | 'pdf';
+export function isTextFileKind(kind: unknown): kind is TextFileKind {
+  return kind === 'markdown' || kind === 'json' || kind === 'text';
+}
+
 export type MarkdownMode = 'wysiwyg' | 'read' | 'source' | 'split';
 export type JsonMode = 'raw' | 'visual';
 export type Eol = 'lf' | 'crlf';

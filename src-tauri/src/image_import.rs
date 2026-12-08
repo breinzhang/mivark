@@ -19,7 +19,7 @@ pub fn import(
 ) -> Result<String, FileError> {
     let document = paths.ensure_authorized(document_path)?;
     if assets.bound_document(document_id).as_deref() != Some(document.as_path())
-        || files::kind_for_extension(&document) != Some(FileKind::Markdown)
+        || files::kind_for_path(&document) != Some(FileKind::Markdown)
     {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,

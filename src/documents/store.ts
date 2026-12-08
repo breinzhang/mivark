@@ -9,6 +9,7 @@ import {
   type JsonMode,
   type GuardReason,
   type MarkdownMode,
+  type NewDocumentKind,
   type OpenBatch,
   type OpenResult,
   type OverwritePolicy,
@@ -311,7 +312,7 @@ export interface AppStore {
   /** Test/E2E-only: open an in-memory markdown document. */
   openTextDoc(name: string, text: string): string;
   openNewMarkdown(pane?: PaneIndex): void;
-  openNewDocument(kind: TextFileKind, pane?: PaneIndex): void;
+  openNewDocument(kind: NewDocumentKind, pane?: PaneIndex): void;
   activate(id: string | null, pane?: PaneIndex): void;
   splitTab(id: string, direction: SplitDirection): void;
   focusPane(pane: PaneIndex): void;
@@ -1366,7 +1367,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     try {
       if (!target) {
         const suggested =
-          doc.file?.displayName ?? (doc.kind === 'json' ? 'untitled.json' : 'untitled.md');
+          doc.file?.displayName ??
+          { markdown: 'untitled.md', json: 'untitled.json', text: 'untitled.txt' }[doc.kind];
         const picked = await invoke('pick_save_destination', {
           defaultName: suggested,
           kind: doc.kind,

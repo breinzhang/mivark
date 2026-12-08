@@ -1,6 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
@@ -11,6 +12,7 @@ use crate::types::{Eol, FileIdentity, FileKind};
 /// Inline text thresholds from 01-PRODUCT-SPEC.md §6. Larger files are opened
 /// paged (text omitted; the UI drives `read_file_page`).
 pub const MARKDOWN_INLINE_MAX: u64 = 5 * 1024 * 1024;
+pub const TEXT_INLINE_MAX: u64 = 8 * 1024 * 1024;
 pub const JSON_INLINE_MAX: u64 = 32 * 1024 * 1024;
 pub const IMAGE_INLINE_MAX: u64 = 50 * 1024 * 1024;
 pub const PDF_PREVIEW_MAX: u64 = 128 * 1024 * 1024;
@@ -22,19 +24,45 @@ pub const JSON_EXTS: &[&str] = &["json"];
 pub const PDF_EXTS: &[&str] = &["pdf"];
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"];
 
-pub fn kind_for_extension(path: &Path) -> Option<FileKind> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if MARKDOWN_EXTS.contains(&ext.as_str()) {
-        Some(FileKind::Markdown)
-    } else if JSON_EXTS.contains(&ext.as_str()) {
-        Some(FileKind::Json)
-    } else if IMAGE_EXTS.contains(&ext.as_str()) {
-        Some(FileKind::Image)
-    } else if PDF_EXTS.contains(&ext.as_str()) {
-        Some(FileKind::Pdf)
-    } else {
-        None
+#[derive(serde::Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+struct TextFileType {
+    extensions: Vec<String>,
+    names: Vec<String>,
+    prefixes: Vec<String>,
+    suffixes: Vec<String>,
+}
+
+static TEXT_TYPES: LazyLock<Vec<TextFileType>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../src/shared/textFileTypes.json"))
+        .expect("invalid built-in text file types")
+});
+
+pub fn kind_for_path(path: &Path) -> Option<FileKind> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some(ext) if MARKDOWN_EXTS.contains(&ext) => return Some(FileKind::Markdown),
+        Some(ext) if JSON_EXTS.contains(&ext) => return Some(FileKind::Json),
+        Some(ext) if IMAGE_EXTS.contains(&ext) => return Some(FileKind::Image),
+        Some(ext) if PDF_EXTS.contains(&ext) => return Some(FileKind::Pdf),
+        _ => {}
     }
+    TEXT_TYPES
+        .iter()
+        .any(|entry| {
+            entry.names.contains(&name)
+                || ext
+                    .as_ref()
+                    .is_some_and(|ext| entry.extensions.contains(ext))
+                || entry.prefixes.iter().any(|prefix| name.starts_with(prefix))
+                || entry.suffixes.iter().any(|suffix| name.ends_with(suffix))
+        })
+        .then_some(FileKind::Text)
 }
 
 /// Content-sniff image families by magic bytes. The extension is only a hint;
@@ -148,7 +176,7 @@ const CONTENT_HASH_LIMIT: u64 = 8 * 1024 * 1024;
 fn content_hash_limit(path: &Path) -> u64 {
     // Conflict review must bind every editable JSON snapshot to its bytes.
     // JSON has a higher inline limit than the default for other file types.
-    if kind_for_extension(path) == Some(FileKind::Json) {
+    if kind_for_path(path) == Some(FileKind::Json) {
         JSON_INLINE_MAX
     } else {
         CONTENT_HASH_LIMIT
@@ -580,20 +608,29 @@ mod tests {
     }
 
     #[test]
-    fn kind_detection_by_extension() {
-        assert_eq!(
-            kind_for_extension(Path::new("a/b.MD")),
-            Some(FileKind::Markdown)
-        );
-        assert_eq!(
-            kind_for_extension(Path::new("x.json")),
-            Some(FileKind::Json)
-        );
-        assert_eq!(
-            kind_for_extension(Path::new("x.PNG")),
-            Some(FileKind::Image)
-        );
-        assert_eq!(kind_for_extension(Path::new("x.exe")), None);
+    fn kind_detection_by_file_name_and_extension() {
+        assert_eq!(kind_for_path(Path::new("a/b.MD")), Some(FileKind::Markdown));
+        assert_eq!(kind_for_path(Path::new("x.json")), Some(FileKind::Json));
+        assert_eq!(kind_for_path(Path::new("x.PNG")), Some(FileKind::Image));
+        assert_eq!(kind_for_path(Path::new("x.exe")), None);
+        for name in [
+            ".env.production.local",
+            ".editorconfig",
+            "config.yaml",
+            "build.log",
+            "Dockerfile.release",
+            "README",
+            "CMakeLists.TXT",
+            "Program.cs",
+            "hello.PY",
+        ] {
+            assert_eq!(
+                kind_for_path(Path::new(name)),
+                Some(FileKind::Text),
+                "{name}"
+            );
+        }
+        assert_eq!(kind_for_path(Path::new(".unknown")), None);
     }
 
     #[test]

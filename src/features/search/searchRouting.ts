@@ -13,6 +13,7 @@ const pending = new WeakMap<Element, { scope: string; replace: boolean }>();
 export function documentSearchScope(doc: DocRecord): string | undefined {
   if (doc.kind === 'markdown') return doc.mode;
   if (doc.kind === 'json') return doc.jsonMode;
+  if (doc.kind === 'text') return 'text';
   if (doc.kind === 'pdf') return 'pdf';
 }
 

@@ -1,10 +1,11 @@
-import type {
-  Eol,
-  JsonMode,
-  MarkdownMode,
-  RecentEntry,
-  UnsavedSessionSnapshot,
-  UnsavedTabSnapshot,
+import {
+  isTextFileKind,
+  type Eol,
+  type JsonMode,
+  type MarkdownMode,
+  type RecentEntry,
+  type UnsavedSessionSnapshot,
+  type UnsavedTabSnapshot,
 } from '../shared/types';
 
 export interface RememberedTab {
@@ -135,7 +136,7 @@ export function parseUnsavedSession(value: unknown): UnsavedSessionSnapshot | nu
   for (const item of candidate.tabs) {
     if (!item || typeof item !== 'object') continue;
     const raw = item as Partial<UnsavedTabSnapshot>;
-    if (raw.kind !== 'markdown' && raw.kind !== 'json') continue;
+    if (!isTextFileKind(raw.kind)) continue;
     if (typeof raw.text !== 'string') continue;
     let path: string | null = null;
     if (raw.path !== null && raw.path !== undefined) {

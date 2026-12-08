@@ -51,12 +51,13 @@ it('R01 resumes auto-save after cancelling a modal without another edit', async 
   expect(save).toHaveBeenCalledExactlyOnceWith(doc.id, { automatic: true });
 });
 
-it('only schedules dirty, named, non-paged Markdown and JSON', async () => {
+it('only schedules dirty, named, non-paged text documents', async () => {
   const doc = namedDraft();
   const save = scheduleAutoSave([
     doc,
     { ...doc, id: 'clean', savedRevision: doc.revision },
     { ...doc, id: 'json', kind: 'json', file: { ...doc.file!, path: '/dir/a.json', kind: 'json' } },
+    { ...doc, id: 'text', kind: 'text', file: { ...doc.file!, path: '/dir/.env', kind: 'text' } },
     { ...doc, id: 'untitled', file: null },
     { ...doc, id: 'virtual', file: { ...doc.file!, path: 'virtual:preview.md' } },
     { ...doc, id: 'paged', paged: true },
@@ -66,6 +67,7 @@ it('only schedules dirty, named, non-paged Markdown and JSON', async () => {
   expect(save.mock.calls).toEqual([
     [doc.id, { automatic: true }],
     ['json', { automatic: true }],
+    ['text', { automatic: true }],
   ]);
 });
 

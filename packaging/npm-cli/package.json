@@ -1,7 +1,7 @@
 {
   "name": "@YOUR_SCOPE/mivark",
   "version": "0.1.0",
-  "description": "Mivark desktop launcher — starts the precompiled Mivark.app / Mivark.exe",
+  "description": "Launch Mivark, a local-first Markdown, JSON, code, and configuration editor with PDF and image viewing.",
   "bin": {
     "mivark": "bin/mivark.mjs"
   },

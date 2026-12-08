@@ -1,5 +1,7 @@
 import type { Translator } from '../shared/i18n/messages';
 import { assessRichEditEligibility, describeGuardReasons } from '../features/markdown/guard';
+import { fileNameAndExtension, textFileTypeForPath } from '../shared/textFileTypes';
+import { isTextFileKind } from '../shared/types';
 import type {
   Eol,
   FileError,
@@ -25,7 +27,7 @@ export type DiskChange =
   | { kind: 'missing' }
   | { kind: 'unavailable'; error?: FileError | string };
 
-/** Markdown editor views and the JSON raw editor share one buffer per document. */
+/** Editor views share one buffer per text document. */
 export interface DocRecord {
   id: string;
   kind: FileKind;
@@ -88,7 +90,7 @@ export const PDF_MIN_ZOOM = 0.25;
 export const PDF_MAX_ZOOM = 4;
 
 export function isTextDocument(doc: DocRecord): doc is DocRecord & { kind: TextFileKind } {
-  return doc.kind === 'markdown' || doc.kind === 'json';
+  return isTextFileKind(doc.kind);
 }
 
 export function isDirty(doc: DocRecord): boolean {
@@ -115,13 +117,12 @@ export function normalizeToLf(text: string): string {
 }
 
 export function fileKindForPath(path: string): FileKind | null {
-  const name = path.split(/[\\/]/).pop() ?? '';
-  const dot = name.lastIndexOf('.');
-  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const { extension: ext } = fileNameAndExtension(path);
   if (['md', 'markdown', 'mdown'].includes(ext)) return 'markdown';
   if (ext === 'json') return 'json';
   if (ext === 'pdf') return 'pdf';
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (textFileTypeForPath(path)) return 'text';
   return null;
 }
 
@@ -181,12 +182,13 @@ export function docFromOpenResult(
   };
   switch (open.kind) {
     case 'json':
+    case 'text':
     case 'markdown':
       record.canonicalText = normalizeToLf(open.text ?? '');
       record.eol = open.eol ?? 'lf';
       record.hasBom = open.hasBom ?? false;
       record.mixedEol = open.mixedEol ?? false;
-      if (open.kind === 'json') break;
+      if (open.kind !== 'markdown') break;
       record.mode = 'read';
       if (!record.paged) {
         const guard = assessRichEditEligibility(record.canonicalText);

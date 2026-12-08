@@ -111,6 +111,7 @@ fn read_text_file(path: &Path, kind: FileKind) -> Result<OpenResult, FileError> 
     let inline_limit = match kind {
         FileKind::Markdown => files::MARKDOWN_INLINE_MAX,
         FileKind::Json => files::JSON_INLINE_MAX,
+        FileKind::Text => files::TEXT_INLINE_MAX,
         FileKind::Image | FileKind::Pdf => unreachable!("binary files use a dedicated viewer"),
     };
     if size > inline_limit {
@@ -127,6 +128,13 @@ fn read_text_file(path: &Path, kind: FileKind) -> Result<OpenResult, FileError> 
     }
     let bytes = std::fs::read(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;
     let decoded = files::decode_text(&bytes)?;
+    if kind == FileKind::Text && decoded.text.contains('\0') {
+        return Err(FileError::new(
+            FileErrorCode::UnsupportedType,
+            crate::locale::detail("unsupportedKindPath", path.display()),
+            false,
+        ));
+    }
     // For editable files, bind the token to the same bytes we just decoded.
     let identity = files::file_identity(path, kind, files::token_for_written(path, &bytes)?)?;
     Ok(OpenResult {
@@ -216,7 +224,7 @@ pub async fn read_pdf(
         let state = app.state::<AppState>();
         let canonical = state.paths.ensure_authorized(Path::new(&path))?;
         ensure_regular_file(&canonical)?;
-        if files::kind_for_extension(&canonical) != Some(FileKind::Pdf) {
+        if files::kind_for_path(&canonical) != Some(FileKind::Pdf) {
             return Err(FileError::new(
                 FileErrorCode::UnsupportedType,
                 crate::locale::text("notPdf"),
@@ -288,23 +296,15 @@ pub async fn pick_open_files(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, FileError> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<Vec<PathBuf>>>();
-    let supported = [
-        files::MARKDOWN_EXTS,
-        files::JSON_EXTS,
-        files::PDF_EXTS,
-        files::IMAGE_EXTS,
-    ]
-    .concat();
-    app.dialog()
-        .file()
-        .add_filter(crate::locale::text("supportedFiles"), &supported)
-        .pick_files(move |files| {
-            let _ = tx.send(files.map(|list| {
-                list.into_iter()
-                    .filter_map(|f| f.into_path().ok())
-                    .collect::<Vec<PathBuf>>()
-            }));
-        });
+    // A suffix filter would prevent selecting extensionless files and dotfiles.
+    // open_document validates the selected file before reading it.
+    app.dialog().file().pick_files(move |files| {
+        let _ = tx.send(files.map(|list| {
+            list.into_iter()
+                .filter_map(|f| f.into_path().ok())
+                .collect::<Vec<PathBuf>>()
+        }));
+    });
     let picked = rx
         .await
         .map_err(|_| {
@@ -330,19 +330,17 @@ pub async fn pick_save_destination(
     default_name: String,
     kind: FileKind,
 ) -> Result<Option<String>, FileError> {
-    let (label, extensions) = match kind {
-        FileKind::Markdown => ("Markdown", files::MARKDOWN_EXTS),
-        FileKind::Json => ("JSON", files::JSON_EXTS),
+    let dialog = app.dialog().file().set_file_name(&default_name);
+    let dialog = match kind {
+        FileKind::Markdown => dialog.add_filter("Markdown", files::MARKDOWN_EXTS),
+        FileKind::Json => dialog.add_filter("JSON", files::JSON_EXTS),
+        FileKind::Text => dialog,
         _ => return Err(unsupported_text_save()),
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
-    app.dialog()
-        .file()
-        .add_filter(label, extensions)
-        .set_file_name(&default_name)
-        .save_file(move |file| {
-            let _ = tx.send(file);
-        });
+    dialog.save_file(move |file| {
+        let _ = tx.send(file);
+    });
     let picked = rx.await.map_err(|_| {
         FileError::new(
             FileErrorCode::Unknown,
@@ -378,7 +376,7 @@ pub fn open_document(
     }
     ensure_regular_file(&canonical)?;
 
-    let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
+    let kind = files::kind_for_path(&canonical).ok_or_else(|| {
         FileError::new(
             FileErrorCode::UnsupportedType,
             crate::locale::detail("unsupportedKindPath", canonical.display()),
@@ -391,7 +389,7 @@ pub fn open_document(
         FileKind::Pdf => open_pdf(&canonical)?,
         _ => read_text_file(&canonical, kind)?,
     };
-    if matches!(kind, FileKind::Markdown | FileKind::Json) {
+    if kind.is_text() {
         state.paths.remember_file(&canonical);
     }
 
@@ -466,9 +464,7 @@ fn unsupported_text_save() -> FileError {
 }
 
 fn validate_text_save(path: &Path, kind: FileKind) -> Result<(), FileError> {
-    if matches!(kind, FileKind::Markdown | FileKind::Json)
-        && files::kind_for_extension(path) == Some(kind)
-    {
+    if kind.is_text() && files::kind_for_path(path) == Some(kind) {
         Ok(())
     } else {
         Err(unsupported_text_save())
@@ -642,7 +638,7 @@ pub async fn save_text_document_as(
 #[tauri::command]
 pub fn stat_document(path: String, state: State<'_, AppState>) -> Result<FileIdentity, FileError> {
     let canonical = state.paths.ensure_authorized(Path::new(&path))?;
-    let kind = files::kind_for_extension(&canonical).ok_or_else(|| {
+    let kind = files::kind_for_path(&canonical).ok_or_else(|| {
         FileError::new(
             FileErrorCode::UnsupportedType,
             crate::locale::text("unsupportedKind"),
@@ -669,7 +665,7 @@ pub fn sync_document_watches(
         .map(PathBuf::from)
         .filter_map(|path| {
             let canonical = state.paths.ensure_authorized(&path).ok()?;
-            (canonical == path && files::kind_for_extension(&path).is_some()).then_some(canonical)
+            (canonical == path && files::kind_for_path(&path).is_some()).then_some(canonical)
         })
         .collect();
     watcher
@@ -864,7 +860,7 @@ pub fn prepare_open_path(registry: &PathRegistry, raw: &Path) -> OpenItem {
         if metadata.is_dir() {
             registry.remember_directory(&canonical);
             Ok(OpenItem::Folder { path })
-        } else if metadata.is_file() && files::kind_for_extension(&canonical).is_some() {
+        } else if metadata.is_file() && files::kind_for_path(&canonical).is_some() {
             registry.remember_file(&canonical);
             Ok(OpenItem::File { path })
         } else {
@@ -1478,7 +1474,7 @@ fn directory_entry(
     let file_kind = if is_dir {
         None
     } else if file_type.is_file() {
-        Some(files::kind_for_extension(path)?)
+        Some(files::kind_for_path(path)?)
     } else {
         return None;
     };
@@ -1772,7 +1768,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("mivark-open-{:x}", rand::random::<u64>()));
         let first = root.join("first.md");
         let missing = root.join("missing.md");
-        let unsupported = root.join("bad.txt");
+        let unsupported = root.join("bad.bin");
         let folder = root.join("project");
         let child = folder.join("child.md");
         let unselected = root.join("unselected.md");
@@ -1908,7 +1904,7 @@ mod tests {
             let path = directory.join(format!("sample.{extension}"));
             std::fs::write(&path, bytes).unwrap();
             let canonical = paths.authorize(&path).unwrap();
-            assert_eq!(files::kind_for_extension(&canonical), Some(FileKind::Image));
+            assert_eq!(files::kind_for_path(&canonical), Some(FileKind::Image));
             assert_eq!(read_image_file(&canonical).unwrap().kind, FileKind::Image);
             assets.bind_root("doc-image", &canonical).unwrap();
             let asset = assets
@@ -1933,14 +1929,52 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::create_dir_all(dir.join("alpha/nested")).unwrap();
         std::fs::write(dir.join("alpha/nested/a.md"), b"# nested").unwrap();
-        std::fs::write(dir.join("sub/unsupported.txt"), b"x").unwrap();
+        std::fs::write(dir.join("sub/unsupported.bin"), b"x").unwrap();
         std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::write(dir.join("b.md"), b"# b").unwrap();
         std::fs::write(dir.join("a.json"), b"{}").unwrap();
         std::fs::write(dir.join(".hidden.md"), b"# Hidden").unwrap();
+        std::fs::write(dir.join(".editorconfig"), b"root = true").unwrap();
         std::fs::create_dir_all(dir.join(".hidden-dir")).unwrap();
         std::fs::write(dir.join("z.txt"), b"x").unwrap();
         dir
+    }
+
+    #[test]
+    fn text_open_and_save_as_preserve_encoding_for_dotfiles() {
+        let dir = setup("text-roundtrip");
+        let source = dir.join(".env.local");
+        let input = b"\xef\xbb\xbfHOST=localhost\r\n";
+        std::fs::write(&source, input).unwrap();
+        let opened = read_text_file(&source, files::kind_for_path(&source).unwrap()).unwrap();
+        assert_eq!(opened.kind, FileKind::Text);
+        assert_eq!(opened.has_bom, Some(true));
+        assert_eq!(opened.eol, Some(Eol::Crlf));
+        assert_eq!(opened.text.as_deref(), Some("HOST=localhost\r\n"));
+
+        let paths = PathRegistry::new();
+        let target = paths.authorize(&dir.join(".env.test")).unwrap();
+        let edited =
+            files::encode_text("HOST=test\n", opened.eol.unwrap(), opened.has_bom.unwrap());
+        assert!(matches!(
+            save_as_bytes(&paths, &target, opened.kind, OverwritePolicy::FailIfExists, &edited),
+            Ok(SaveAsResult::Saved { identity }) if identity.kind == FileKind::Text
+        ));
+        assert_eq!(std::fs::read(target).unwrap(), b"\xef\xbb\xbfHOST=test\r\n");
+        assert_eq!(std::fs::read(source).unwrap(), input);
+
+        let log = dir.join("server.log");
+        std::fs::write(&log, b"binary\0data").unwrap();
+        assert!(matches!(
+            read_text_file(&log, FileKind::Text),
+            Err(error) if error.code == FileErrorCode::UnsupportedType
+        ));
+        std::fs::File::create(&log)
+            .unwrap()
+            .set_len(files::TEXT_INLINE_MAX + 1)
+            .unwrap();
+        assert!(read_text_file(&log, FileKind::Text).unwrap().paged);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1948,7 +1982,10 @@ mod tests {
         let dir = setup("sort");
         let listing = list_dir_entries(&dir, Some(&dir.join(".hidden.md")), false).unwrap();
         let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["alpha", "empty", "sub", "a.json", "b.md"]);
+        assert_eq!(
+            names,
+            vec!["alpha", "empty", "sub", "a.json", "b.md", "z.txt"]
+        );
         assert!(listing.entries[..3].iter().all(|entry| entry.is_dir));
         assert_eq!(
             listing.entries[3].file_kind,
@@ -1958,6 +1995,7 @@ mod tests {
             listing.entries[4].file_kind,
             Some(crate::types::FileKind::Markdown)
         );
+        assert_eq!(listing.entries[5].file_kind, Some(FileKind::Text));
         assert!(!listing.truncated);
         let with_hidden = list_dir_entries(&dir, None, true).unwrap();
         let names: Vec<&str> = with_hidden
@@ -1972,9 +2010,11 @@ mod tests {
                 "alpha",
                 "empty",
                 "sub",
+                ".editorconfig",
                 ".hidden.md",
                 "a.json",
-                "b.md"
+                "b.md",
+                "z.txt"
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);

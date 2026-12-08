@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { isDirty, isTextDocument } from '../documents/model';
 import { isMac } from '../shared/fileActions';
+import { textFileTypeForPath } from '../shared/textFileTypes';
 import { ThemePicker } from './ThemePicker';
 import { UpdateStatus } from './UpdateStatus';
 
@@ -32,7 +33,11 @@ export function StatusBar(): React.ReactElement {
   const sidebarLabel = hasExplorer && explorerVisible ? t('hideSidebar') : t('showSidebar');
   const details = doc
     ? [
-        doc.kind === 'image' ? t('image') : KIND_LABEL[doc.kind],
+        doc.kind === 'text'
+          ? (textFileTypeForPath(doc.file?.path ?? '')?.language ?? t('plainText'))
+          : doc.kind === 'image'
+            ? t('image')
+            : KIND_LABEL[doc.kind],
         isTextDocument(doc) && !doc.paged ? 'UTF-8' : null,
         isTextDocument(doc) && !doc.paged ? doc.eol.toUpperCase() : null,
         isTextDocument(doc) && !doc.paged ? (isDirty(doc) ? t('unsavedStatus') : t('saved')) : null,

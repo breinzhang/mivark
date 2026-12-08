@@ -1,9 +1,9 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { WorkspaceAction } from '../../../src/shared/ipc';
-import type { UpdateState } from '../../../src/shared/types';
+import type { FileKind, TextFileKind, UpdateState } from '../../../src/shared/types';
 
 export interface MockFile {
-  kind: 'markdown' | 'json' | 'image' | 'pdf';
+  kind: FileKind;
   text: string; // Document content, including ASCII PDF fixtures.
 }
 
@@ -73,6 +73,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       if (ext === 'json') return 'json';
       if (ext === 'pdf') return 'pdf';
       if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return 'image';
+      if (files[p]?.kind === 'text') return 'text';
       return null;
     };
     const listDir = (dir: string, showHiddenFiles = true) => {
@@ -137,7 +138,13 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         scans.set(id, root);
         return id;
       },
-      scan_quick_open: async ({ id }: { id: string }) => {
+      scan_quick_open: async ({
+        id,
+        showHiddenFiles,
+      }: {
+        id: string;
+        showHiddenFiles: boolean;
+      }) => {
         const root = scans.get(id);
         if (!root) return null;
         scans.delete(id);
@@ -145,9 +152,11 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         return {
           files: Object.keys(files).flatMap((path) => {
             const relativePath = path.slice(prefix.length);
+            const parts = relativePath.split('/');
             return path.startsWith(prefix) &&
               kindOf(path) &&
-              !relativePath.split('/').some((part) => part.startsWith('.'))
+              (showHiddenFiles || !parts.at(-1)?.startsWith('.')) &&
+              !parts.slice(0, -1).some((part) => part.startsWith('.'))
               ? [{ path, relativePath }]
               : [];
           }),
@@ -340,16 +349,13 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       open_document: ({ path }: { path: string }) => {
         const f = files[path];
         if (!f) return Promise.reject(err('NOT_FOUND', path));
+        const isText = f.kind !== 'image' && f.kind !== 'pdf';
         return Promise.resolve({
           identity: ident(path),
           kind: f.kind,
-          eol: ['markdown', 'json'].includes(f.kind)
-            ? f.text.includes('\r\n')
-              ? 'crlf'
-              : 'lf'
-            : null,
-          hasBom: f.kind === 'markdown' ? false : null,
-          mixedEol: f.kind === 'markdown' ? false : null,
+          eol: isText ? (f.text.includes('\r\n') ? 'crlf' : 'lf') : null,
+          hasBom: isText ? false : null,
+          mixedEol: isText ? false : null,
           text: f.text,
           paged: false,
         });
@@ -382,7 +388,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         overwritePolicy,
       }: {
         path: string;
-        kind: 'markdown' | 'json';
+        kind: TextFileKind;
         text: string;
         overwritePolicy: { kind: 'failIfExists' } | { kind: 'overwrite'; expectedToken: string };
       }) => {

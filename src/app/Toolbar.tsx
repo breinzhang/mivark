@@ -323,7 +323,7 @@ export function Toolbar({
     );
   }
 
-  if (doc.paged || doc.kind === 'json') {
+  if (doc.paged || doc.kind === 'text') {
     return (
       <div className="mode-switch">
         <SearchButton />

@@ -19,9 +19,13 @@ type ScanProblem = { kind: 'cancelled' } | { kind: 'failed'; error: unknown };
 const displayError = (error: unknown) =>
   isFileError(error) ? describeFileError(error) : String(error);
 
-function useProjectIndex(root: string | null) {
-  const [index, setIndex] = useState<QuickOpenIndex | null>(null);
-  const [problem, setProblem] = useState<ScanProblem | null>(null);
+function useProjectIndex(root: string | null, showHiddenFiles: boolean) {
+  const [result, setResult] = useState<{
+    root: string;
+    showHiddenFiles: boolean;
+    index?: QuickOpenIndex;
+    problem?: ScanProblem;
+  } | null>(null);
   useEffect(() => {
     if (!root) return;
     let disposed = false;
@@ -37,13 +41,16 @@ function useProjectIndex(root: string | null) {
           return;
         }
         pendingId = id;
-        const index = await invoke('scan_quick_open', { id });
+        const index = await invoke('scan_quick_open', { id, showHiddenFiles });
         if (!disposed) {
-          if (index) setIndex(index);
-          else setProblem({ kind: 'cancelled' });
+          setResult(
+            index
+              ? { root, showHiddenFiles, index }
+              : { root, showHiddenFiles, problem: { kind: 'cancelled' } },
+          );
         }
       } catch (error) {
-        if (!disposed) setProblem({ kind: 'failed', error });
+        if (!disposed) setResult({ root, showHiddenFiles, problem: { kind: 'failed', error } });
       } finally {
         pendingId = undefined;
       }
@@ -53,15 +60,16 @@ function useProjectIndex(root: string | null) {
       disposed = true;
       if (pendingId !== undefined) cancel(pendingId);
     };
-  }, [root]);
-  return { index, problem };
+  }, [root, showHiddenFiles]);
+  return result?.root === root && result.showHiddenFiles === showHiddenFiles ? result : null;
 }
 
 export function QuickOpen({ modal }: { modal: ModalState }): React.ReactElement {
   const root = useAppStore((s) => s.workspaceDir);
   const docs = useAppStore((s) => s.docs);
   const recents = useAppStore((s) => (s.prefs.recentFilesEnabled ? s.recentFiles : null));
-  const { index, problem } = useProjectIndex(root);
+  const showHiddenFiles = useAppStore((s) => s.prefs.showHiddenFiles);
+  const { index, problem } = useProjectIndex(root, showHiddenFiles) ?? {};
   const t = useTranslation();
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
