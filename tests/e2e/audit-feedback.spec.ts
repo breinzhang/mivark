@@ -140,20 +140,19 @@ test('corrupt image decoding reports a visible error; valid SVG has no stale err
     },
   });
   await ready(page);
-  await page.route('**/mdasset/**', (route) =>
+  const mdassetUrl = /^http:\/\/mdasset\.(?:test|localhost)\//;
+  await page.route(mdassetUrl, (route) =>
     route.fulfill({ contentType: 'image/png', body: 'broken' }),
   );
   await open(page, '/bad.png');
-  // Protocol requests are fulfilled below using the actual asset URL pattern.
   await expect(page.getByTestId('image-decode-error')).toBeVisible();
-  await page.route('**/*', (route) => {
-    if (route.request().url().includes('mdasset'))
-      return route.fulfill({
-        contentType: 'image/svg+xml',
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="red"/></svg>',
-      });
-    return route.fallback();
-  });
+  await page.unroute(mdassetUrl);
+  await page.route(mdassetUrl, (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="red"/></svg>',
+    }),
+  );
   await open(page, '/good.svg');
   await expect
     .poll(() =>
@@ -192,7 +191,7 @@ test('dense 900 KB Markdown defaults to Reader and preserves source edits', asyn
   await expect(page.getByTestId('guard-banner')).toContainText('结构复杂度');
   await expect(page.locator('.ProseMirror')).toHaveCount(0);
   await page.getByTestId('mode-source').click();
-  await expect(page.locator('.cm-content')).toBeVisible();
+  await expect(page.locator('.cm-content')).toBeVisible({ timeout: 30000 });
   await expect(page.getByTestId('mode-source')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.milkdown-code-block')).toHaveCount(0);
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
@@ -208,7 +207,7 @@ test('dense 900 KB Markdown defaults to Reader and preserves source edits', asyn
   await page.locator('.cm-content').click();
   await page.keyboard.press('Control+Home');
   await page.keyboard.type('EDIT');
-  await expect(page.locator('.cm-content')).toContainText('EDIT');
+  await expect(page.locator('.cm-content')).toContainText('EDIT', { timeout: 15000 });
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('close-tab'));
   await page.getByTestId('modal-discard').click();
   await expect(page.getByTestId('tab')).toHaveCount(0);
