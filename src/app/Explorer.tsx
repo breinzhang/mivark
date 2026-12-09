@@ -215,7 +215,6 @@ interface TreeState {
 const Tree = createContext<TreeState | null>(null);
 const useTree = () => useContext(Tree)!;
 
-const isVisibleEntry = (entry: DirEntry) => entry.isDir || entry.fileKind !== null;
 const hasNativeFocusGroup =
   typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
 
@@ -806,7 +805,7 @@ function TreeRow({
   }, [selected, editing]);
   const openEntry = (pin: boolean) => {
     if (entry.isDir) tree.expand(entry.path, !open);
-    else if (entry.fileKind) void openFile(entry.path, pin);
+    else void openFile(entry.path, pin);
   };
   return (
     <div role="none">
@@ -919,13 +918,11 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
   const [attempt, setAttempt] = useState(0);
   const updateListing = useEffectEvent(
     (next: DirListing | null, failure: FileError | string | null) => {
-      const visibleEntries = next ? next.entries.filter(isVisibleEntry) : [];
+      const visibleEntries = next ? next.entries : [];
       if (listing) {
         const remaining = new Set(visibleEntries.map((entry) => entry.path));
         const removed = new Set(
-          listing.entries
-            .filter((entry) => isVisibleEntry(entry) && !remaining.has(entry.path))
-            .map((entry) => entry.path),
+          listing.entries.filter((entry) => !remaining.has(entry.path)).map((entry) => entry.path),
         );
         if (removed.size) removeRows(path, removed, next !== null);
       }
@@ -982,7 +979,7 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
       : [];
   return (
     <>
-      {[...draft, ...listing.entries].filter(isVisibleEntry).map((entry) => (
+      {[...draft, ...listing.entries].map((entry) => (
         <TreeRow key={entry.path} entry={entry} parent={path} depth={depth} />
       ))}
       {listing.truncated ? (
@@ -1043,6 +1040,22 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
   useLayoutEffect(() => {
     expandedRef.current = expanded;
   }, [expanded]);
+
+  useLayoutEffect(() => {
+    const container = body.current;
+    const panel = aside.current;
+    if (!container || !panel) return;
+    const syncScrollbarWidth = () => {
+      const scrollbarWidth = Math.max(0, container.offsetWidth - container.clientWidth);
+      panel.style.setProperty('--explorer-scrollbar-width', `${scrollbarWidth}px`);
+    };
+    syncScrollbarWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncScrollbarWidth);
+    observer.observe(container);
+    if (container.firstElementChild) observer.observe(container.firstElementChild);
+    return () => observer.disconnect();
+  }, [expanded, version, width, visible]);
 
   const clearAutoExpand = () => {
     if (autoExpandTimer.current) {

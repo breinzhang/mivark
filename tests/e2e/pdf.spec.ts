@@ -27,7 +27,7 @@ async function openPdf(page: Page, withOutline = false): Promise<void> {
     files: { '/proj/example.pdf': { kind: 'pdf', text: twoPagePdf(withOutline) } },
   });
   await page.goto('/');
-  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await page.getByRole('button', { name: /打开文件(?!夹)/ }).click();
 }
 
 test('scrolls continuously through read-only PDF pages and supports thumbnails and zoom', async ({
@@ -118,7 +118,7 @@ async function openTextPdf(page: Page, text: string): Promise<void> {
     allowPdfAssets: true,
   });
   await page.goto('/');
-  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await page.getByRole('button', { name: /打开文件(?!夹)/ }).click();
   await expect(page.getByTestId('pdf-viewer')).toBeVisible();
 }
 
@@ -429,7 +429,7 @@ test('cancels an in-flight text stream when search closes and the worker when sw
     },
   });
   await page.goto('/');
-  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await page.getByRole('button', { name: /打开文件(?!夹)/ }).click();
 
   const numbers = () =>
     page.evaluate(

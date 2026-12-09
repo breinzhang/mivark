@@ -9,7 +9,7 @@ import type {
 } from '../../../src/shared/types';
 
 export interface MockFile {
-  kind: FileKind;
+  kind: FileKind | null;
   text: string; // Document content, including ASCII PDF fixtures.
 }
 
@@ -88,7 +88,9 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
     });
     // Derive directory structure from file paths (implied dirs).
     const kindOf = (p: string): string | null => {
-      const ext = p.split('.').pop()?.toLowerCase() ?? '';
+      const name = p.split('/').pop()?.toLowerCase() ?? '';
+      const dot = name.lastIndexOf('.');
+      const ext = dot > 0 ? name.slice(dot + 1) : '';
       if (['md', 'markdown', 'mdown'].includes(ext)) return 'markdown';
       if (ext === 'json') return 'json';
       if (ext === 'pdf') return 'pdf';
@@ -98,7 +100,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
     };
     const listDir = (dir: string, showHiddenFiles = true) => {
       const dirs = new Set<string>();
-      const filesIn = new Map<string, { kind: string; text: string }>();
+      const filesIn = new Map<string, MockFile>();
       const prefix = dir.endsWith('/') ? dir : `${dir}/`;
       for (const [p, f] of Object.entries(files)) {
         if (!p.startsWith(prefix)) continue;
@@ -174,7 +176,6 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
             const relativePath = path.slice(prefix.length);
             const parts = relativePath.split('/');
             return path.startsWith(prefix) &&
-              kindOf(path) &&
               (showHiddenFiles || !parts.at(-1)?.startsWith('.')) &&
               !parts.slice(0, -1).some((part) => part.startsWith('.'))
               ? [{ path, relativePath }]
@@ -370,6 +371,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       open_document: ({ path }: { path: string }) => {
         const f = files[path];
         if (!f) return Promise.reject(err('NOT_FOUND', path));
+        if (f.kind === null) return Promise.reject(err('UNSUPPORTED_TYPE', path));
         const isText = f.kind !== 'image' && f.kind !== 'pdf';
         return Promise.resolve({
           identity: ident(path),

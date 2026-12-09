@@ -27,7 +27,8 @@ test('welcome creates a real document and preserves unsaved changes on cancel', 
 
 test('welcome opens files, reopens recent files, and clears only history', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await expect(page.locator('.welcome-action-copy > span')).toHaveCount(0);
+  await page.getByRole('button', { name: /打开文件(?!夹)/ }).click();
   await expect(page.getByTestId('tab')).toHaveCount(2);
   await page.getByTestId('tab-close').first().click();
   await page.getByTestId('tab-close').click();
@@ -59,7 +60,7 @@ test('opening failure returns to an actionable welcome with visible feedback', a
       );
   });
   await page.goto('/');
-  const open = page.getByRole('button', { name: /打开文件 Markdown/ });
+  const open = page.getByRole('button', { name: /打开文件(?!夹)/ });
   await open.click();
   await expect(page.locator('.welcome-action[aria-busy="true"]')).toBeDisabled();
   await expect(page.getByTestId('toasts')).toContainText('没有权限');

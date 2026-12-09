@@ -845,7 +845,7 @@
 
   .explorer-row-slot {
     position: relative;
-    padding: 1px 6px;
+    padding: 1px 2px 1px 6px;
   }
 
   .explorer-row-slot[data-drop-edge='before']::after,
@@ -853,7 +853,7 @@
     content: '';
     position: absolute;
     left: var(--explorer-drop-indent, 14px);
-    right: 10px;
+    right: 6px;
     height: 2px;
     border-radius: 999px;
     background: var(--accent);
@@ -900,7 +900,7 @@
     align-items: center;
     gap: 6px;
     margin: 0;
-    padding: 4px 8px;
+    padding: 4px 6px 4px 8px;
     border-radius: var(--radius-xs);
     cursor: pointer;
     white-space: nowrap;
@@ -1090,7 +1090,7 @@
   .explorer-root-actions {
     position: absolute;
     top: 7px;
-    inset-inline-end: 8px;
+    inset-inline-end: calc(var(--explorer-scrollbar-width, 0px) + 10px);
     block-size: 28px;
     z-index: 2;
     display: inline-flex;
@@ -1126,7 +1126,7 @@
   .explorer:not([data-dragging]):has(> .explorer-root-actions :focus-visible)
     .explorer-root-slot
     > .explorer-row {
-    padding-inline-end: 108px;
+    padding-inline-end: 116px;
   }
 
   @media (hover: hover) {
@@ -1148,7 +1148,7 @@
     }
 
     .explorer:not([data-dragging]) .explorer-root-slot > .explorer-row {
-      padding-inline-end: 108px;
+      padding-inline-end: 116px;
     }
   }
 
@@ -1194,7 +1194,7 @@
 
   @container explorer (max-width: 204px) {
     .explorer-root-actions {
-      inset-inline-end: 6px;
+      inset-inline-end: calc(var(--explorer-scrollbar-width, 0px) + 8px);
       gap: 1px;
     }
 
@@ -1208,7 +1208,7 @@
       .explorer-root-slot
       > .explorer-row {
       gap: 4px;
-      padding-inline-end: 101px;
+      padding-inline-end: 109px;
     }
 
     .explorer:not([data-dragging], [data-root-scrolled]):has(
@@ -1226,7 +1226,7 @@
     @media (hover: none) {
       .explorer:not([data-dragging]) .explorer-root-slot > .explorer-row {
         gap: 4px;
-        padding-inline-end: 101px;
+        padding-inline-end: 109px;
       }
 
       .explorer:not([data-dragging]) .explorer-root-slot .explorer-entry-icon {
@@ -1258,12 +1258,12 @@
     .explorer:not([data-dragging]):has(> .explorer-root-actions :focus-visible)
       .explorer-root-slot
       > .explorer-row {
-      padding-inline-end: 140px;
+      padding-inline-end: 148px;
     }
 
     @media (hover: none) {
       .explorer:not([data-dragging]) .explorer-root-slot > .explorer-row {
-        padding-inline-end: 140px;
+        padding-inline-end: 148px;
       }
     }
 
@@ -1980,9 +1980,9 @@
     align-items: center;
     gap: 14px;
     width: 100%;
-    min-block-size: 66px;
+    min-block-size: 52px;
     margin-bottom: 10px;
-    padding: 12px 14px;
+    padding: 10px 14px;
     text-align: left;
     background: var(--bg-chrome);
     border: 1px solid var(--border);
@@ -2027,7 +2027,6 @@
   .welcome-action-copy {
     display: flex;
     flex-direction: column;
-    gap: 3px;
     min-width: 0;
   }
 
@@ -2035,11 +2034,6 @@
     font-weight: 600;
     font-size: 0.875rem;
     color: var(--fg);
-  }
-
-  .welcome-action-copy > span {
-    font-size: 0.75rem;
-    color: var(--fg-muted);
   }
 
   .welcome kbd {

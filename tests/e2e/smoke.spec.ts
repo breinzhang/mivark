@@ -158,7 +158,7 @@ test('large Markdown Reader preserves rendering and asset rules after Worker par
     ).__MIVARK_MOCK_IPC__;
     backend.pick_open_files = () => Promise.resolve([file]);
   }, path);
-  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await page.getByRole('button', { name: /打开文件(?!夹)/ }).click();
   const reader = page.getByLabel('Markdown 阅读区');
   await expect(reader.getByRole('heading', { name: 'From the Worker' })).toBeVisible();
   expect(workerErrors).toEqual([]);

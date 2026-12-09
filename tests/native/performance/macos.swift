@@ -6,7 +6,7 @@ private let clock = ContinuousClock()
 private let packageIDs = ["dev.example.mivark.release-smoke07", "dev.example.mivark.performance08"]
 private let pollMs = 10
 private let commandTimeout = 15.0
-private let shellButton = "打开文件 Markdown、JSON、代码、配置、日志、PDF 和图片 ⌘ O"
+private let shellButton = "打开文件 ⌘ O"
 
 struct ProbeError: Error, CustomStringConvertible {
     let description: String

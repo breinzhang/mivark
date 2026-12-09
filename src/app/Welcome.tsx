@@ -118,18 +118,16 @@ export function Welcome(): React.ReactElement {
                 {
                   key: 'new',
                   label: t('newDocument'),
-                  detail: t('newDocumentDetail'),
                   shortcut: `${modifier} N`,
                 },
                 {
                   key: 'open',
                   label: t('openFile'),
-                  detail: t('openFileDetail'),
                   shortcut: `${modifier} O`,
                 },
-                { key: 'open-folder', label: t('openFolder'), detail: t('openFolderDetail') },
+                { key: 'open-folder', label: t('openFolder') },
               ] as const
-            ).map(({ key, label, detail, ...rest }) => (
+            ).map(({ key, label, ...rest }) => (
               <button
                 key={key}
                 type="button"
@@ -143,7 +141,6 @@ export function Welcome(): React.ReactElement {
                 </span>
                 <span className="welcome-action-copy">
                   <strong>{pending === key ? t('opening') : label}</strong>
-                  <span>{detail}</span>
                 </span>
                 {'shortcut' in rest ? <kbd>{rest.shortcut}</kbd> : null}
               </button>

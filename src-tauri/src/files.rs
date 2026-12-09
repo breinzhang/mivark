@@ -18,6 +18,8 @@ pub const IMAGE_INLINE_MAX: u64 = 50 * 1024 * 1024;
 pub const PDF_PREVIEW_MAX: u64 = 128 * 1024 * 1024;
 /// Hard cap for a single `read_file_page` call (04-INTERFACES §2).
 pub const PAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Prefix sample size used to sniff whether an unknown/extensionless file is UTF-8 text.
+pub const TEXT_SNIFF_BYTES: u64 = 8 * 1024;
 
 pub const MARKDOWN_EXTS: &[&str] = &["md", "markdown", "mdown"];
 pub const JSON_EXTS: &[&str] = &["json"];
@@ -63,6 +65,45 @@ pub fn kind_for_path(path: &Path) -> Option<FileKind> {
                 || entry.suffixes.iter().any(|suffix| name.ends_with(suffix))
         })
         .then_some(FileKind::Text)
+}
+
+/// Judge whether a byte sample looks like UTF-8 text without NUL bytes.
+/// When `complete` is false, a trailing incomplete multi-byte UTF-8 sequence
+/// split at the sample boundary is accepted.
+pub fn is_utf8_text_sample(bytes: &[u8], complete: bool) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    if bytes.len() >= 2 && (bytes[..2] == [0xff, 0xfe] || bytes[..2] == [0xfe, 0xff]) {
+        return false;
+    }
+    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(bytes);
+    if body.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(body) {
+        Ok(_) => true,
+        Err(err) => !complete && err.error_len().is_none(),
+    }
+}
+
+/// Sniff a file's leading bytes to check whether an unknown/extensionless file
+/// can be opened as UTF-8 text.
+pub fn sniff_text_file(path: &Path) -> Result<bool, FileError> {
+    let head = read_head(path, TEXT_SNIFF_BYTES + 1)?;
+    let limit = TEXT_SNIFF_BYTES as usize;
+    let complete = head.len() <= limit;
+    let sample = if complete { &head } else { &head[..limit] };
+    Ok(is_utf8_text_sample(sample, complete))
+}
+
+/// Resolve a file's kind by extension/name first, falling back to UTF-8 text
+/// sniffing for extensionless or unknown-extension files.
+pub fn resolve_open_kind(path: &Path) -> Result<Option<FileKind>, FileError> {
+    if let Some(kind) = kind_for_path(path) {
+        return Ok(Some(kind));
+    }
+    Ok(sniff_text_file(path)?.then_some(FileKind::Text))
 }
 
 /// Content-sniff image families by magic bytes. The extension is only a hint;
@@ -861,5 +902,51 @@ mod tests {
         assert_eq!(utf8_page_prefix(b"\xb8\xad"), 2);
         // Lone continuation at the very end of an otherwise-good page.
         assert_eq!(utf8_page_prefix(b"ab\xb8"), 2);
+    }
+
+    #[test]
+    fn text_sniffing_accepts_extensionless_utf8_and_rejects_binary() {
+        assert!(is_utf8_text_sample(b"", true));
+        assert!(is_utf8_text_sample("hello 世界\n".as_bytes(), true));
+        assert!(is_utf8_text_sample(b"\xef\xbb\xbfhello\r\n", true));
+        // Incomplete trailing multi-byte UTF-8 char is allowed only for partial prefix samples.
+        assert!(is_utf8_text_sample(b"abc\xe4\xb8", false));
+        assert!(!is_utf8_text_sample(b"abc\xe4\xb8", true));
+        // Invalid byte in the middle, NUL, and UTF-16 BOM are rejected.
+        assert!(!is_utf8_text_sample(b"ab\xffcd", false));
+        assert!(!is_utf8_text_sample(b"hello\0world", true));
+        assert!(!is_utf8_text_sample(b"\xff\xfeh\x00", true));
+        assert!(!is_utf8_text_sample(b"\xfe\xff\x00h", true));
+
+        let dir = tmpdir("sniff_text");
+        let extensionless = dir.join("notes");
+        let empty = dir.join("empty_file");
+        let custom_ext = dir.join("config.custom");
+        let binary = dir.join("binary_tool");
+        let split_utf8 = dir.join("long_cjk");
+        std::fs::write(&extensionless, "plain UTF-8 text\n").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&custom_ext, "key=value\n").unwrap();
+        std::fs::write(&binary, b"\x7fELF\x02\x01\x01\x00\x00").unwrap();
+        // Put a 3-byte CJK character straddling the TEXT_SNIFF_BYTES boundary.
+        let mut long_bytes = vec![b'a'; TEXT_SNIFF_BYTES as usize - 1];
+        long_bytes.extend_from_slice("中end".as_bytes());
+        std::fs::write(&split_utf8, &long_bytes).unwrap();
+
+        assert_eq!(
+            resolve_open_kind(&extensionless).unwrap(),
+            Some(FileKind::Text)
+        );
+        assert_eq!(resolve_open_kind(&empty).unwrap(), Some(FileKind::Text));
+        assert_eq!(
+            resolve_open_kind(&custom_ext).unwrap(),
+            Some(FileKind::Text)
+        );
+        assert_eq!(resolve_open_kind(&binary).unwrap(), None);
+        assert_eq!(
+            resolve_open_kind(&split_utf8).unwrap(),
+            Some(FileKind::Text)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

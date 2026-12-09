@@ -1524,13 +1524,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       };
       for (const path of paths) {
         if (!canOpen()) return;
-        const kind = fileKindForPath(path);
         if (isMutatingPath(path)) continue;
         if (targetIsBeingSaved(path, !!restored)) continue;
-        if (!kind) {
-          get().pushToast(t('unsupportedPath', { path }));
-          continue;
-        }
         const existing = get().docs.find((d) => d.file?.path === path);
         if (existing) {
           activateExisting(existing);
@@ -1661,7 +1656,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           if (!restored && opts?.markdownFragment) {
             get().requestMarkdownNavigation(id, opts.markdownFragment);
           }
-          if (kind === 'image') {
+          if (open.kind === 'image') {
             try {
               await invoke('bind_document_root', { documentId: id, path });
               const asset = await invoke('register_asset', { documentId: id, reference: path });
@@ -1676,7 +1671,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               }));
             }
           }
-          if (kind === 'markdown') {
+          if (open.kind === 'markdown') {
             // Relative image references resolve against the document's own
             // directory (R09: previously only image docs bound a root). A
             // failed bind just leaves relative images unresolved.
@@ -3225,10 +3220,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const source = action.path;
       const affected = () =>
         get().docs.filter((doc) => doc.file && isPathWithin(doc.file.path, source));
-      const changesKind = (doc: DocRecord) =>
-        action.kind === 'rename' &&
-        doc.file?.path === source &&
-        fileKindForPath(action.name) !== doc.kind;
+      const changesKind = (doc: DocRecord) => {
+        if (action.kind !== 'rename' || doc.file?.path !== source) return false;
+        const nextKind = fileKindForPath(action.name);
+        return doc.kind === 'text'
+          ? nextKind !== null && nextKind !== 'text'
+          : nextKind !== doc.kind;
+      };
       if (mutatingPaths.length) throw new Error(t('fileActionBusy'));
       mutatingPaths = [source];
       if (action.kind === 'transfer') mutatingPaths.push(joinPath(action.parent, pathName(source)));
@@ -3277,12 +3275,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           storeRecent(
             history.flatMap((entry) => {
               if (!isPathWithin(entry.path, source)) return [entry];
-              if (
-                !destination ||
-                (!entry.directory &&
-                  !fileKindForPath(destination + entry.path.slice(source.length)))
-              )
-                return [];
+              if (!destination) return [];
               return [{ ...entry, path: destination + entry.path.slice(source.length) }];
             }),
           );

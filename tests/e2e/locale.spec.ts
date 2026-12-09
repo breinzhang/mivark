@@ -65,7 +65,7 @@ test('adds a localized JSON field while preserving keys created in another langu
     files: { '/docs/data.json': { kind: 'json', text: '{"新字段":1,"新規フィールド":2}' } },
   });
   await page.goto('/');
-  await page.getByRole('button', { name: /打开文件 Markdown/ }).click();
+  await page.getByRole('button', { name: /打开文件(?!夹)/ }).click();
   await page.getByTestId('json-mode-visual').click();
   await expect(page.getByRole('button', { name: '添加字段' })).toBeEnabled();
 
@@ -139,7 +139,7 @@ test('uses the selected language when reviewing both versions of a conflict', as
   await installMockIpc(page, { files: { [path]: { kind: 'markdown', text: '# Original' } } });
   await page.addInitScript(() => localStorage.setItem('mivark.locale', 'en'));
   await page.goto('/');
-  await page.getByRole('button', { name: /Open File Markdown/ }).click();
+  await page.getByRole('button', { name: /Open File/ }).click();
   await page.getByTestId('mode-source').click();
 
   await page.locator('.cm-content').click();

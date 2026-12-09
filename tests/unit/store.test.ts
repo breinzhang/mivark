@@ -2150,3 +2150,65 @@ describe('dense Markdown source fallback', () => {
     expect(useAppStore.getState().docs[0]?.canonicalText).toBe('# reduced');
   });
 });
+
+describe('extensionless and unknown-extension text files', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.setState({ docs: [], activeId: null, workspaceDir: null, modal: null, toasts: [] });
+  });
+
+  it('opens, edits, saves, and renames extensionless text files without closing the tab', async () => {
+    const source = '/workspace/notes';
+    const renamed = '/workspace/notes_renamed';
+    const files = new Map<string, MockFile>([
+      [source, { bytes: 'initial note\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    backend.open_document = ({ path }) => {
+      const f = files.get(path);
+      if (!f) {
+        return Promise.reject({ code: 'NOT_FOUND', message: path, recoverable: false });
+      }
+      return Promise.resolve({
+        identity: { ...ident(path, f.bytes), kind: 'text' },
+        kind: 'text',
+        eol: f.eol,
+        hasBom: f.hasBom,
+        mixedEol: false,
+        text: f.bytes,
+        paged: false,
+      });
+    };
+    backend.workspace_file_action = async ({ action }) => {
+      if (action.kind === 'rename' && action.path === source) {
+        const entry = files.get(source)!;
+        files.delete(source);
+        files.set(renamed, entry);
+        return renamed;
+      }
+      return null;
+    };
+    setIpcBackend(backend);
+
+    const store = useAppStore.getState;
+    await store().switchFolder('/workspace');
+    await store().openPaths([source]);
+    const doc = store().docs[0]!;
+    expect(doc.kind).toBe('text');
+    expect(doc.canonicalText).toBe('initial note\n');
+
+    store().applyEdit(doc.id, 'edited note\n');
+    await store().workspaceAction('/workspace', {
+      kind: 'rename',
+      path: source,
+      name: 'notes_renamed',
+    });
+    expect(store().docs).toHaveLength(1);
+    expect(store().docs[0]?.file?.path).toBe(renamed);
+    expect(store().docs[0]?.canonicalText).toBe('edited note\n');
+    expect(store().recentFiles.some((entry) => entry.path === renamed)).toBe(true);
+
+    expect(await store().save(doc.id)).toBe(true);
+    expect(files.get(renamed)?.bytes).toBe('edited note\n');
+  });
+});

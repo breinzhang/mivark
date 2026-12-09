@@ -1162,3 +1162,53 @@ test('tabs are full-height square-cornered without extra dividers and vertical s
     await page.locator('.cm-scroller').evaluate((el) => getComputedStyle(el).scrollbarWidth),
   ).toBe('thin');
 });
+
+test('displays all files, opens extensionless text for editing, reports unreadable files, and keeps root actions inside row bounds', async ({
+  page,
+}) => {
+  const manyFiles: Record<string, MockFile> = {
+    '/proj/notes': { kind: 'text', text: 'hello without extension\n' },
+    '/proj/archive.bin': { kind: null, text: '' },
+    '/proj/readme.md': { kind: 'markdown', text: '# Readme\n' },
+  };
+  for (let i = 1; i <= 40; i++) {
+    manyFiles[`/proj/item-${String(i).padStart(2, '0')}.md`] = {
+      kind: 'markdown',
+      text: `# Item ${i}\n`,
+    };
+  }
+  await installMockIpc(page, { files: manyFiles });
+  await page.setViewportSize({ width: 900, height: 500 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /打开文件夹/ }).click();
+
+  const explorer = page.getByTestId('explorer');
+  const rootRow = explorer.getByRole('treeitem', { name: 'proj', exact: true });
+  const notesRow = explorer.getByRole('treeitem', { name: 'notes', exact: true });
+  const binaryRow = explorer.getByRole('treeitem', { name: 'archive.bin', exact: true });
+
+  await expect(notesRow).toBeVisible();
+  await expect(binaryRow).toBeVisible();
+
+  // Root actions stay inside the root row's background box even when the sidebar scrolls.
+  await rootRow.hover();
+  const actions = page.getByTestId('explorer-root-actions');
+  await expect(actions).toHaveCSS('opacity', '1');
+  const rootBox = (await rootRow.boundingBox())!;
+  const actionsBox = (await actions.boundingBox())!;
+  expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(rootBox.x + rootBox.width);
+
+  // Clicking an extensionless text file opens it in the text editor and allows editing + saving.
+  await notesRow.click();
+  const editor = page.getByRole('textbox', { name: '文本编辑器' });
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveText('hello without extension');
+  await editor.fill('edited without extension');
+  await page.keyboard.press('ControlOrMeta+s');
+  expect((await readMockFile(page, '/proj/notes'))?.text).toBe('edited without extension');
+
+  // Clicking an unreadable binary file shows a toast and does not create a new tab.
+  await binaryRow.click();
+  await expect(page.getByTestId('toasts')).toContainText('不支持的文件类型');
+  await expect(page.getByTestId('tab')).toHaveCount(1);
+});

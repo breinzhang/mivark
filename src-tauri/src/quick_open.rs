@@ -12,7 +12,6 @@ use tauri::{State, WebviewWindow};
 use crate::asset_file::{open_child, open_dir};
 use crate::commands::AppState;
 use crate::error::{FileError, FileErrorCode, io_error};
-use crate::files::kind_for_path;
 use crate::paths::PathRegistry;
 
 #[derive(Default)]
@@ -175,7 +174,7 @@ impl Walker<'_> {
                 } else {
                     self.result.skipped += 1;
                 }
-            } else if kind.is_file() && kind_for_path(Path::new(name)).is_some() {
+            } else if kind.is_file() {
                 let path = self.root.join(&relative_path);
                 let Some(path) = path.to_str() else {
                     self.result.skipped += 1;
@@ -306,7 +305,8 @@ mod tests {
         fs::write(nested.join("same.md"), "").unwrap();
         fs::write(nested.join("使用说明.json"), "").unwrap();
         fs::write(nested.join(".internal.md"), "").unwrap();
-        fs::write(nested.join("skip.bin"), "").unwrap();
+        fs::write(nested.join("plain_notes"), "hello").unwrap();
+        fs::write(nested.join("archive.bin"), [0u8, 1, 2]).unwrap();
         fs::write(nested.join("server.log"), "").unwrap();
         fs::write(root.join(".env.local"), "").unwrap();
         fs::create_dir(root.join(".hidden")).unwrap();
@@ -336,6 +336,8 @@ mod tests {
         assert_eq!(
             paths,
             [
+                "nested/archive.bin",
+                "nested/plain_notes",
                 "nested/same.md",
                 "nested/server.log",
                 "nested/使用说明.json",
