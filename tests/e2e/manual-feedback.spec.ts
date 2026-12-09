@@ -122,6 +122,9 @@ test('restores each open document’s scroll position after switching tabs', asy
 
   await json.click();
   const jsonScroller = '.raw-viewer .cm-scroller';
+  await expect
+    .poll(() => page.locator(jsonScroller).evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThan(1200);
   const jsonPosition = await setScroll(jsonScroller, 1200);
   expect(jsonPosition).toBeGreaterThan(1000);
   await first.click();
