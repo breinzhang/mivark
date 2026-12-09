@@ -12,6 +12,7 @@ export default tseslint.config(
       // round-trip tests cover the narrowly documented performance patches.
       'vendor',
       'coverage',
+      'artifacts',
       'playwright-report',
       'test-results',
       // Local-only documentation kit (gitignored): review evidence probes and
