@@ -6,7 +6,7 @@
 | --- | --- |
 | 1 发布目标和身份 | 发布映射驱动矩阵、npm、更新清单和制品校验。新制品覆盖 macOS arm64 和 Windows x64。保留现网标识和 manufacturer，锁定 NSIS 当前用户安装，预览使用独立 App、publisher、scope、更新源和公钥。为 Intel 用户保留 v0.1.10 历史下载。Apple Silicon 原生构建和制品契约已验证。 |
 | 2 安装与交接 | npm CLI 增加 install-app 和迁移、冲突、签名、安装识别。macOS 在隔离目录用实际 tarball 实测安装、复用、运行中冲突和参数透传。CLI 与 LaunchServices 指向同一 App 和 PID。Windows 的 Setup、注册表和便携判断已实现，真实执行待 Windows x64。 |
-| 3 签名与补发 | 最终制品名绑定 Tauri 签名，离线门禁检查文件名和版本。冻结五个 tarball、GitHub 资产、Cask、说明和版本来源，再按 GitHub、npm、Cask 顺序发布。补发校验源 run、SHA、清单和资产，支持私有发行归档恢复。通过签名、改包、错源 run、草稿缺文件、npm 半途失败、缺 tag 和更高 tag 的本地测试。实际私有归档、GitHub 与 OIDC 补发待发布环境。 |
+| 3 签名与补发 | 最终制品名绑定 Tauri 签名，离线门禁检查文件名和版本。将五个 tarball、GitHub 资产、Cask、说明和版本来源冻结到 GitHub Actions 临时制品，再按 GitHub、npm、Cask 顺序发布。补发校验源 run、SHA、清单和资产，原制品缺失或过期时用更高版本发布。通过签名、改包、错源 run、制品过期、草稿缺文件、npm 半途失败、缺 tag 和更高 tag 的本地测试。GitHub 与 OIDC 的实际补发待发布环境。 |
 | 4 Rust 更新引擎 | 默认 npmmirror，支持 npm 官方源、自定义 HTTPS 镜像和固定 GitHub。统一限流、SRI、归档和签名验证，包含自动确认缓存、手动回退、取消代次及安装前保存确认。通过真实签名夹具、localhost HTTPS、配置迁移、缓存失效及取消测试。 |
 | 5 设置和多窗口状态 | Rust 配置持久化、窗口广播和过时快照丢弃已经接入设置页。Chromium 和 WebKit 验证自动开关、镜像校验、手动回退、非安装渠道、下载状态和安装确认。集成测试验证准备阶段窗口锁定、保存失败和重试。 |
 | 6 真机与上线 | 完成 Apple Silicon 单版的安装、文件参数及系统入口演练。两个连续预览版本实际应用内升级、真实多窗口重启恢复、旧版和正式渠道验收仍待。 |
@@ -27,7 +27,7 @@
 1. 使用 Windows x64 runner 构建真实 Setup 和便携 EXE，核对最终 EXE 的签名证书和便携标记。演练改名旧 EXE、向导自启、并发 CLI、离线启动、取消、自定义 NSIS 路径和 HKCU/HKLM。核对两平台预览 App 和正式 App 的系统入口隔离，并复查 Windows 生产 ProgID。
 2. 使用两个连续预览版本、受信任的 HTTPS registry、自定义镜像和独立预览 GitHub Release，完成两平台的真实安装与应用内升级。覆盖 macOS DMG 和 App Translocation、两个窗口的实际重启恢复，以及从公开 v0.1.10 CLI 的缓存或便携模式迁移。升级后重装首个能识别桌面安装的 CLI，核对仍启动新版 App。
 3. 用 `4651553` 的旧 updater 逻辑构建隔离旧 DMG 和 Setup，实际升至新签名版本。正式公开后，用真实生产 `v0.1.10` 二进制复验。Intel 实机验证旧下载和 Cask 架构约束。
-4. 确认私有发行归档和授权，准备 npm Trusted Publisher 及两包首次 2FA 上架。正式升版、推送触发发版、生产凭据和外部发布待后续指令。在线验证 GitHub 草稿与补发、npmjs/npmmirror 的实际响应及 Homebrew Tap。
+4. 准备 npm Trusted Publisher 及两包首次 2FA 上架。正式升版、推送触发发版、生产凭据和外部发布待后续指令。在线验证 GitHub 草稿、Actions 临时制品补发、npmjs/npmmirror 的实际响应及 Homebrew Tap。
 
 ## 评审修复复验
 

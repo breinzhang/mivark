@@ -1,16 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-tag="v$1"
-root=$2
-directory="$root/github"
-channel="${CHANNEL:-all}"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-
-view() {
-  gh release view "$tag" --json databaseId,isDraft,targetCommitish > "$scratch/metadata.json"
-}
 
 list_releases() {
   gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$scratch/releases.json" || return 1
@@ -18,6 +10,25 @@ list_releases() {
     type == "array" and length > 0 and all(.[]; type == "array") and
     all(.[][]; (.tag_name | type) == "string" and (.draft | type) == "boolean" and (.prerelease | type) == "boolean")
   ' "$scratch/releases.json" >/dev/null
+}
+
+if [[ "$1" == --require-new ]]; then
+  tag="v$2"
+  list_releases
+  if ! jq -e --arg tag "$tag" 'all(.[][]; .tag_name != $tag)' "$scratch/releases.json" >/dev/null; then
+    echo "GitHub Release $tag already exists. Replay its original Actions distribution or use a higher version." >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+tag="v$1"
+root=$2
+directory="$root/github"
+channel="${CHANNEL:-all}"
+
+view() {
+  gh release view "$tag" --json databaseId,isDraft,targetCommitish > "$scratch/metadata.json"
 }
 
 request() {

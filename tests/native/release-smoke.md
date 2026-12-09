@@ -58,8 +58,8 @@
 
 ## 正式渠道与补发
 
-预览通过后再递增正式版本。维护者用 2FA 首次发布两个 updater 包的冻结 tarball，并检查全部五个包的 Trusted Publisher 允许 release.yml 发布和管理 dist-tag。工作流使用 Node 24 和 npm 11.21.0。配置私有 RELEASE_ARCHIVE_REPOSITORY 及 RELEASE_ARCHIVE_TOKEN 备份原产物。
+预览通过后再递增正式版本。维护者用 2FA 首次发布两个 updater 包的冻结 tarball，并检查全部五个包的 Trusted Publisher 允许 release.yml 发布和管理 dist-tag。工作流使用 Node 24 和 npm 11.21.0。
 
-模拟 GitHub 草稿缺文件、npm 半途失败和已发布版本缺 tag。由 Release 的 Run workflow 输入 replay_run_id 和目标频道，核对原 SHA、分发清单哈希、GitHub 资产和 npm integrity。验证不同字节和更高 tag 阻止补发。Actions 制品过期后从私有归档恢复。
+模拟 GitHub 草稿缺文件、npm 半途失败和已发布版本缺 tag。由 Release 的 Run workflow 输入原始 `replay_run_id` 和目标渠道，使用该 run 未过期的 GitHub Actions 分发制品。核对原 SHA、分发清单哈希、GitHub 资产和 npm integrity。验证不同字节和更高 tag 阻止补发，并确认已有 GitHub Release 的版本在正式构建前被拒绝。原始制品缺失或过期时，补发应在发布步骤前中止。用更高版本启动新的发布 run。
 
 发布后用公开 v0.1.10 二进制在干净的 macOS arm64 和 Windows x64 测试实际升级及 Hot Exit。核对 npmjs 和 npmmirror 的五包版本、dist-tag 与 integrity。Intel 机验证最后兼容版 v0.1.10 仍可下载运行，Cask 拒绝不兼容架构，Intel 与 Rosetta 下的 npm CLI 给出各自提示。

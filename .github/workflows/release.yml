@@ -102,6 +102,13 @@ jobs:
             echo "profile=$RELEASE_PROFILE"
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
+      - name: Require a new version before building a production distribution
+        if: steps.plan.outputs.build == 'true' && steps.plan.outputs.profile == 'production'
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash scripts/release-github.sh --require-new "$VERSION"
 
   build:
     needs: plan
@@ -355,8 +362,6 @@ jobs:
       GH_REPO: ${{ github.repository }}
       REPLAY_RUN_ID: ${{ inputs.replay_run_id }}
       CHANNEL: ${{ inputs.replay_run_id != '' && inputs.channel || 'all' }}
-      ARCHIVE_REPO: ${{ vars.RELEASE_ARCHIVE_REPOSITORY }}
-      ARCHIVE_TOKEN: ${{ secrets.RELEASE_ARCHIVE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -370,7 +375,7 @@ jobs:
         with:
           name: distribution-v${{ needs.plan.outputs.version }}-${{ github.sha }}
           path: distribution
-      - name: Recover, verify and archive frozen distribution
+      - name: Verify the frozen Actions distribution
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-replay.sh

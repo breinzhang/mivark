@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -94,7 +103,7 @@ test('build, assembly and replay use the shipped production updater key contract
 });
 
 test(
-  'frozen distribution links setup, launcher and updater payloads and rejects modified bytes',
+  'frozen distribution verifies and replays only from its original Actions artifact',
   {
     skip: process.platform === 'win32',
   },
@@ -154,6 +163,88 @@ test(
       version,
       '@preview-test',
     ]);
+
+    const scripts = fileURLToPath(new URL('../../scripts/', import.meta.url));
+    symlinkSync(scripts, join(root, 'scripts'));
+    const shell = (name, source) => {
+      const file = join(root, name);
+      writeFileSync(file, '#!' + process.execPath + '\n' + source);
+      chmodSync(file, 0o755);
+    };
+    shell(
+      'git',
+      `
+const assert = require('node:assert/strict');
+const args = process.argv.slice(2);
+if (args[0] === 'merge-base') assert.deepEqual(args, ['merge-base', '--is-ancestor', '${sha}', 'origin/main']);
+else {
+  assert.deepEqual(args, ['show', '${sha}:package.json']);
+  console.log(JSON.stringify({ version: '${version}' }));
+}
+`,
+    );
+    shell(
+      'gh',
+      `
+const assert = require('node:assert/strict');
+const { cpSync } = require('node:fs');
+const args = process.argv.slice(2);
+const run = 'repos/preview/mivark/actions/runs/42';
+const artifact = 'distribution-v${version}-${sha}';
+if (args[1] === run) console.log(JSON.stringify({
+  workflow_id: 52, head_repository: { full_name: 'preview/mivark' },
+  head_branch: 'main', status: 'completed', event: 'push', head_sha: '${sha}',
+}));
+else if (args[1] === 'repos/preview/mivark/actions/workflows/release.yml') console.log('52');
+else if (args[2] === run + '/jobs?filter=all&per_page=100') console.log('56');
+else if (args[2] === run + '/artifacts?per_page=100') {
+  if (process.env.MIVARK_TEST_ARTIFACT === 'available') console.log(artifact);
+  if (process.env.MIVARK_TEST_ARTIFACT === 'mismatched') console.log(artifact + '-other');
+} else {
+  assert.deepEqual(args, ['run', 'download', '42', '--name', artifact, '--dir', 'distribution']);
+  assert.equal(process.env.MIVARK_TEST_ARTIFACT, 'available');
+  cpSync('output', 'distribution', { recursive: true });
+}
+`,
+    );
+    const downloaded = join(root, 'distribution');
+    const envFile = join(root, 'publish.env');
+    const runPublishGate = (replay, artifact) => {
+      writeFileSync(envFile, '');
+      return execFileSync('bash', ['scripts/release-replay.sh'], {
+        cwd: root,
+        env: {
+          ...env,
+          PATH: root + delimiter + process.env.PATH,
+          GH_REPO: 'preview/mivark',
+          GITHUB_ENV: envFile,
+          GITHUB_SHA: replay ? '0'.repeat(40) : sha,
+          GITHUB_RUN_ID: replay ? '123' : '42',
+          REPLAY_RUN_ID: replay ? '42' : '',
+          VERSION: replay ? '' : version,
+          MIVARK_TEST_ARTIFACT: artifact,
+        },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    };
+    cpSync(output, downloaded, { recursive: true });
+    runPublishGate(false, 'unneeded');
+    const verified = readFileSync(envFile, 'utf8');
+    assert.match(verified, new RegExp('SOURCE_SHA=' + sha));
+    assert.match(verified, /MANIFEST_HASH=[0-9a-f]{64}/);
+    rmSync(downloaded, { recursive: true });
+    runPublishGate(true, 'available');
+    assert.equal(readFileSync(envFile, 'utf8'), verified);
+    rmSync(downloaded, { recursive: true });
+    for (const artifact of ['absent', 'expired', 'mismatched']) {
+      assert.throws(
+        () => runPublishGate(true, artifact),
+        /missing or expired.*Publish a higher version/,
+      );
+      assert.equal(readFileSync(envFile, 'utf8'), '');
+    }
+
     env.MANIFEST_HASH = '0'.repeat(64);
     assert.throws(() => distribution('verify', output), /manifest hash does not match/);
     delete env.MANIFEST_HASH;
@@ -332,8 +423,8 @@ test(
         ].join('\n'),
     );
     chmodSync(gh, 0o755);
-    const invoke = (channel) =>
-      execFileSync('bash', ['scripts/release-github.sh', version, root], {
+    const github = (args, channel = 'all') =>
+      execFileSync('bash', ['scripts/release-github.sh', ...args], {
         env: {
           ...process.env,
           PATH: root + delimiter + process.env.PATH,
@@ -344,11 +435,21 @@ test(
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+    const invoke = (channel) => github([version, root], channel);
+    const requireNew = (candidate) => github(['--require-new', candidate]);
+    assert.throws(() => requireNew(version), /already exists.*Replay its original Actions/);
+    requireNew('9.8.8');
+    assert.throws(() => {
+      saveRemote({ ...draft, listFails: true });
+      requireNew('9.8.8');
+    });
+    saveRemote({ ...draft, latest: 'v9.8.6' });
     invoke('github');
     invoke('npm');
     const released = readRemote();
     assert.equal(released.draft, false);
     assert.equal(released.assets.length, 1);
+    assert.throws(() => requireNew(version), /already exists.*Replay its original Actions/);
     writeFileSync(remote, JSON.stringify({ ...released, assets: [] }));
     assert.throws(() => invoke('npm'));
     writeFileSync(
