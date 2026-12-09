@@ -4,6 +4,7 @@ import {
   getPaneStates,
   hasBlockingDialog,
   orderedPaneTabs,
+  updateLocksEditing,
   useAppStore,
 } from '../documents/store';
 import { fireOnce } from './actionDedup';
@@ -38,6 +39,7 @@ export function useShortcuts(): void {
     let foldChordAt = 0;
     const onKey = (e: KeyboardEvent) => {
       const store = useAppStore.getState();
+      if (updateLocksEditing(store.appUpdate)) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       const customWindowsChrome = getWindowChromeMode() === 'windows';

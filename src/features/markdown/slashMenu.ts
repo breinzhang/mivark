@@ -274,6 +274,7 @@ class MivarkSlashView implements SlashMenuHandle {
   private readonly offLocale: () => void;
   private filtered: SlashMenuItem[] = [];
   private hover = 0;
+  private lastPointer: { x: number; y: number } | null = null;
   private visible = false;
   private filter = '';
   private blockMenu: { doc: PMNode; pos: number } | null = null;
@@ -342,6 +343,9 @@ class MivarkSlashView implements SlashMenuHandle {
     const content = document.createElement('div');
     content.className = 'mivark-slash-menu';
     content.dataset.show = 'false';
+    content.addEventListener('pointerleave', () => {
+      this.lastPointer = null;
+    });
     this.content = content;
     // shouldShow needs provider.getContent, but the provider does not exist
     // until after the constructor — late-bind through this ref.
@@ -385,6 +389,7 @@ class MivarkSlashView implements SlashMenuHandle {
     this.provider.onHide = () => {
       this.visible = false;
       this.hover = 0;
+      this.lastPointer = null;
       this.blockMenu = null;
       delete this.content.dataset.blockMenu;
       this.content.dataset.show = 'false';
@@ -459,7 +464,11 @@ class MivarkSlashView implements SlashMenuHandle {
           e.preventDefault();
         });
         li.addEventListener('pointerup', () => this.run(index));
-        li.addEventListener('pointermove', () => {
+        li.addEventListener('pointermove', ({ clientX, clientY }) => {
+          // Scrolling can retarget a stationary pointer. Only movement should
+          // take over the keyboard selection.
+          if (this.lastPointer?.x === clientX && this.lastPointer.y === clientY) return;
+          this.lastPointer = { x: clientX, y: clientY };
           if (this.hover === index) return;
           this.hover = index;
           this.paintSelection();

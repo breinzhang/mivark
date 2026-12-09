@@ -3,8 +3,8 @@ import { describeGuardBanner } from '../documents/model';
 import { describeGuardReasons } from '../features/markdown/guard';
 import { t } from '../shared/i18n/locale';
 import { useLocale } from '../shared/i18n/react';
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import { hasBlockingDialog, useAppStore } from '../documents/store';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { hasBlockingDialog, updateLocksEditing, useAppStore } from '../documents/store';
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
 import { DocumentPanes } from './DocumentPanes';
 import Explorer from './Explorer';
@@ -27,13 +27,34 @@ export default function App(): React.ReactElement {
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
+  const [productName, setProductName] = useState('Mivark');
 
   const dialogOpen = useAppStore(hasBlockingDialog);
+  const update = useAppStore((state) => state.appUpdate);
+  const updateLocked = updateLocksEditing(update);
   const markdownPrint = useAppStore((s) => s.markdownPrint);
   const closeMarkdownPrint = useAppStore((s) => s.closeMarkdownPrint);
   const wasDialogOpen = useRef(false);
   const wasPrintOpen = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!updateLocked) return;
+    const dialogs = Array.from(
+      document.querySelectorAll<HTMLDialogElement>('dialog[open]:not([inert])'),
+    );
+    for (const dialog of dialogs) dialog.inert = true;
+    return () => {
+      for (const dialog of dialogs) dialog.inert = false;
+    };
+  }, [updateLocked]);
+
+  useLayoutEffect(() => {
+    if (update.status === 'preparing' && typeof update.installationId === 'number') {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      void useAppStore.getState().prepareUpdateWindow(update.installationId);
+    }
+  }, [update.status, update.installationId]);
 
   useLayoutEffect(() => {
     if (wasDialogOpen.current && !dialogOpen && document.activeElement === document.body) {
@@ -61,6 +82,20 @@ export default function App(): React.ReactElement {
   useDocumentPreferences();
   useShortcuts();
   useAppEvents();
+
+  useEffect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let active = true;
+    void import('@tauri-apps/api/app')
+      .then(({ getName }) => getName())
+      .then((name) => {
+        if (active && typeof name === 'string' && name) setProductName(name);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     // Expose a minimal hook for E2E harnesses (dev/test mode only).
@@ -117,17 +152,17 @@ export default function App(): React.ReactElement {
   useEffect(() => {
     const name = activeDoc?.file?.displayName ?? null;
     const dirty = activeDoc && activeDoc.revision !== activeDoc.savedRevision ? '● ' : '';
-    const title = name ? `${dirty}Mivark — ${name}` : 'Mivark';
+    const title = name ? `${dirty}${productName} — ${name}` : productName;
     document.title = title;
     if (!('__TAURI_INTERNALS__' in window)) return;
     void import('@tauri-apps/api/window')
       .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
       .catch(() => undefined);
-  }, [activeDoc]);
+  }, [activeDoc, productName]);
 
   return (
     <>
-      <div className="app-shell" ref={shell} inert={!!markdownPrint}>
+      <div className="app-shell" ref={shell} inert={!!markdownPrint || updateLocked}>
         <TitleBar />
         <div className="app-main-row">
           {explorerRoot ? <Explorer key={explorerRoot} root={explorerRoot} /> : null}
@@ -140,8 +175,13 @@ export default function App(): React.ReactElement {
         <Settings />
         <Toasts />
       </div>
-      {markdownPrint && (
+      {markdownPrint && !updateLocked && (
         <MarkdownPrintPreview snapshot={markdownPrint} dismiss={closeMarkdownPrint} />
+      )}
+      {updateLocked && (
+        <div className="update-installation-status" role="status">
+          {update.status === 'preparing' ? t('updatePreparing') : t('updateInstalling')}
+        </div>
       )}
     </>
   );

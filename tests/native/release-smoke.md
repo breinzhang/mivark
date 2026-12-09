@@ -1,25 +1,20 @@
 # Mivark 原生发布验收
 
-在 Apple Silicon、Intel Mac 和 Windows x64 的桌面会话各跑一次。安装测试使用一次性用户或可还原的虚拟机快照。关闭该测试用户下的 Mivark，选用空的测试目录、独立 npm 缓存和专用样例。使用 Node 22，从同一完整候选 SHA 构建三种架构，记录实际使用的应用标识。升级基线与候选必须使用同一个标识。
+在 Apple Silicon 和 Windows x64 的桌面会话各跑一次。安装测试使用一次性用户或可还原的虚拟机快照。关闭该测试用户下的 Mivark，选用空的测试目录、独立 npm 缓存和专用样例。使用 Node 24，从同一完整候选 SHA 构建两个架构，记录实际使用的应用标识。升级基线与候选必须使用同一个标识。
 
 ## 构建与包体
 
 1. 在每台构建机确认 `git rev-parse HEAD`、`git status --short`、`node --version`、`rustc --version`、`node scripts/release-version.mjs`，保留输出。用 `npm ci` 安装锁定依赖。
-2. 从候选 SHA 用本地构建或 Release 工作流生成预发布包。工作流的触发条件以仓库配置为准。记录候选 SHA、实际应用标识、每个包的完整文件名与 SHA-256、构建机和目标架构。下列 Tauri 命令对应三种目标。使用任务专用标识时，另加 `--config release-config.json`。
+2. 从候选 SHA 用本地构建或 Release 工作流生成预发布包。工作流的触发条件以仓库配置为准。记录候选 SHA、实际应用标识、每个包的完整文件名与 SHA-256、构建机和目标架构。下列 Tauri 命令对应两个目标。使用任务专用标识时，另加 `--config release-config.json`。
    - macOS arm64：`APPLE_SIGNING_IDENTITY=- npm run tauri build -- --ci --target aarch64-apple-darwin --bundles app,dmg`。
-   - macOS x64：`APPLE_SIGNING_IDENTITY=- npm run tauri build -- --ci --target x86_64-apple-darwin --bundles app,dmg`。
    - Windows x64：`npm run tauri build -- --ci --target x86_64-pc-windows-msvc --bundles nsis`。
-3. 按 [Release 工作流](../../.github/workflows/release.yml) 的文件名收集两个 DMG、对应的 App ZIP、Setup 和便携 EXE。DMG 与 ZIP 分别解包后，用 `diff -r` 比较 App，分别跑 `codesign --verify --deep --strict`，记录 `codesign -dv --verbose=4`、`file Mivark.app/Contents/MacOS/mivark`、`spctl -a -t execute -vv Mivark.app`。实际要求公证时，另外记录 `xcrun stapler validate Mivark.app`。Windows 用 `Get-AuthenticodeSignature` 记录 Setup 和便携 EXE 的签名，另记录两个包的文件版本。使用 Setup 安装后用 `Get-FileHash -Algorithm SHA256` 记录安装目录的 `mivark.exe` 和便携 EXE。在未签名的预发布包上运行 `node tests/native/release-smoke.mjs windows-payload INSTALLED_EXE PORTABLE_EXE`，验证两者逐字节一致或仅有 Tauri 的安装器标记差异。交叉构建时可用 `7zz x -so Mivark-<version>-win32-x64-setup.exe mivark.exe` 提取包内 EXE 进行同一比较。
-4. 从同一候选 checkout 运行以下命令。GitHub 路径遵循工作流中 `distribution/github` 的布局。命令使用预览 npm scope，将 `GITHUB_REPOSITORY` 换成实际仓库名。
+3. 按 [Release 工作流](../../.github/workflows/release.yml) 的文件名收集 arm64 DMG、对应的 App ZIP、Setup 和便携 EXE。DMG 与 ZIP 分别解包后，用 `diff -r` 比较 App，分别跑 `codesign --verify --deep --strict`，记录 `codesign -dv --verbose=4`、`file Mivark.app/Contents/MacOS/mivark`、`spctl -a -t execute -vv Mivark.app`。实际要求公证时，另外记录 `xcrun stapler validate Mivark.app`。Windows 用 `Get-AuthenticodeSignature` 记录 Setup 和便携 EXE 的签名，另记录两个包的文件版本。使用 Setup 安装后用 `Get-FileHash -Algorithm SHA256` 记录安装目录的 `mivark.exe` 和便携 EXE。在未签名的预发布包上运行 `node tests/native/release-smoke.mjs windows-payload INSTALLED_EXE PORTABLE_EXE`，验证两者逐字节一致或仅有 Tauri 的安装器标记差异。交叉构建时可用 `7zz x -so Mivark-<version>-win32-x64-setup.exe mivark.exe` 提取包内 EXE 进行同一比较。
+4. 以工作流的 preview 配置组装两个连续版本。使用专用 PREVIEW_NPM_SCOPE、PREVIEW_GITHUB_REPOSITORY、PREVIEW_NPM_REGISTRY、PREVIEW_TAURI_UPDATER_PUBKEY 和 PREVIEW_TAURI_SIGNING_PRIVATE_KEY。把两平台的最后命名制品和构建记录交给工作流组装。使用下面的命令核对两个平台、五个 npm tarball、Windows 双载荷、签名清单和单架构 Cask。
 
-   ```sh
-   NPM_SCOPE=@mivark-preview node scripts/package-npm.mjs distribution/github distribution/npm
-   GITHUB_REPOSITORY=breinzhang/mivark node scripts/release-cask.mjs distribution/github distribution/mivark.rb
+   ~~~sh
    ruby -c distribution/mivark.rb
-   node tests/native/release-smoke.mjs verify distribution "$(node scripts/release-version.mjs)" @mivark-preview
-   ```
-
-   `distribution/github/SHA256SUMS.txt` 由工作流生成，本地可在该目录用 `shasum -a 256 -- Mivark-*` 生成。校验命令核对三平台 Release 校验和、四个 npm tarball 的 integrity 及版本、npm payload 字节、两种 Cask 架构的 URL 和 SHA-256。Homebrew 运行验收可在一次性测试机把 Cask 的两个 URL 改成各自本地候选 ZIP 的 `file://` URI，保留版本和 SHA-256。将 Cask 放入测试专用 tap 的 `Casks/mivark.rb`，执行 `brew install --cask TEST_OWNER/TEST_TAP/mivark` 和 `brew uninstall --cask TEST_OWNER/TEST_TAP/mivark`。记录用到的架构和安装后 App 的 Mach-O 类型。
+   node tests/native/release-smoke.mjs verify distribution VERSION PREVIEW_NPM_SCOPE
+   ~~~
 
 ## 干净安装、升级和卸载
 
@@ -32,13 +27,13 @@
    ```sh
    npm install --offline --ignore-scripts --no-audit --no-fund \
      --prefix "$run/npm" --cache "$run/npm-cache" \
-     distribution/npm/mivark-preview-mivark-0.1.5.tgz \
-     distribution/npm/mivark-preview-mivark-darwin-arm64-0.1.5.tgz
+     distribution/npm/mivark-preview-mivark-VERSION.tgz \
+     distribution/npm/mivark-preview-mivark-darwin-arm64-VERSION.tgz
    "$run/npm/node_modules/.bin/mivark" --version
    "$run/npm/node_modules/.bin/mivark" "$run/fixtures/文書 日本語/入口.md"
    ```
 
-   Windows 使用 `mivark.cmd`，Intel 与 Windows 安装各自的 `darwin-x64` 或 `win32-x64` tarball。记录冷启动、缓存重开、第二次传入 Unicode 文件和传入文件夹时的窗口行为。退出后用同一个 `--prefix` 卸载两个包。macOS 的 launcher 解包位置在测试用户的 `~/Library/Application Support/Mivark/npm`。
+   Windows 使用 `mivark.cmd`，Windows 安装 `win32-x64` tarball。记录缓存或便携冷启动和重开。退出旧实例后执行 mivark install-app，检查系统入口和 CLI 打开同一路径。再传入 Unicode 文件、目录及 -- install-app 文件参数。退出后用同一个 `--prefix` 卸载两个包。macOS 的 launcher 解包位置在测试用户的 `~/Library/Application Support/Mivark Preview/npm`。
 
 ## 桌面场景
 
@@ -53,3 +48,18 @@
 | 离线本地资源 | 断网后冷启候选，打开 `離線.md`、`controls.md`、`図.png`、`図.svg`、`資料.pdf` 和 `図形.pdf`。确认 Markdown 内的 ASCII、Unicode 和百分号编码相对图片、单独图片视图、PDF 正文和矢量图均可见。SVG 仍显示图形和文字。Markdown 远程图应保持阻止状态。 |
 
 记录每项为通过、失败或受阻，保留命令、进程和系统版本、哈希、截图及未完成项。见[任务 07 的实际结果](release-smoke-results.md)。按候选 SHA 划分包体与证据，例如 `artifacts/native-release/<sha>/distribution/` 和 `artifacts/native-release/<sha>/evidence/`。
+
+## 应用内更新与迁移
+
+- 从基线 tarball 验证缓存与便携指引，保持旧实例运行时尝试 install-app，确认要求退出。Windows 另测改名的公开 v0.1.10 便携 EXE、向导完成时选择启动应用，以及向导未退出时并发运行普通 CLI。测试正式与预览并存并核对 Windows 生产 ProgID，另测 macOS 同名路径冲突、DMG 和 App Translocation、Windows Setup 取消、自定义目录和系统级安装。确认 HKCU 安装使用同一已登记 EXE。
+- 依次用默认测试 registry、带路径前缀的自定义 HTTPS 镜像和固定 GitHub 升级。记录实际来源、配置重启保留、SRI 与签名验证。测试镜像滞后或校验出错时回退、手动选较新候选及首选下载失败后尝试另一候选。
+- 在两个窗口的编辑仍处于 debounce 时点击安装，确认编辑暂停，重启后两份 Hot Exit 内容都恢复。另测保存进行中又输入新内容后点击安装，以及副窗口保存失败后取消安装和重试。升级后重装首个能识别桌面安装的 CLI，确认仍打开新版 App。公开的 v0.1.10 CLI 用于迁移前的缓存或便携基线。
+- 用 v0.1.10 的 4651553 旧代码，仅替换隔离身份、公钥和端点构建旧 DMG、Setup。从预览 GitHub 清单更新，另测旧 npm 用户升级 CLI 后执行一次 install-app。
+
+## 正式渠道与补发
+
+预览通过后再递增正式版本。维护者用 2FA 首次发布两个 updater 包的冻结 tarball，并检查全部五个包的 Trusted Publisher 允许 release.yml 发布和管理 dist-tag。工作流使用 Node 24 和 npm 11.21.0。
+
+模拟 GitHub 草稿缺文件、npm 半途失败和已发布版本缺 tag。由 Release 的 Run workflow 输入原始 `replay_run_id` 和目标渠道，使用该 run 未过期的 GitHub Actions 分发制品。核对原 SHA、分发清单哈希、GitHub 资产和 npm integrity。验证不同字节和更高 tag 阻止补发，并确认已有 GitHub Release 的版本在正式构建前被拒绝。原始制品缺失或过期时，补发应在发布步骤前中止。用更高版本启动新的发布 run。
+
+发布后用公开 v0.1.10 二进制在干净的 macOS arm64 和 Windows x64 测试实际升级及 Hot Exit。核对 npmjs 和 npmmirror 的五包版本、dist-tag 与 integrity。Intel 机验证最后兼容版 v0.1.10 仍可下载运行，Cask 拒绝不兼容架构，Intel 与 Rosetta 下的 npm CLI 给出各自提示。

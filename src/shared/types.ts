@@ -220,9 +220,57 @@ export const JSON_VISUAL_LIMITS = {
   previewLength: 320,
 } as const;
 
-export type UpdateStatus = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing';
+export type UpdateStatus =
+  'idle' | 'checking' | 'downloading' | 'verifying' | 'ready' | 'preparing' | 'installing';
+
+export const UPDATE_SOURCES = ['npmMirror', 'npm', 'custom', 'github'] as const;
+export type UpdateSource = (typeof UPDATE_SOURCES)[number];
+export type InstallChannel =
+  | 'installed'
+  | 'npmCache'
+  | 'npmPortable'
+  | 'windowsPortable'
+  | 'readOnlyApp'
+  | 'windowsOtherInstall';
+
+export interface UpdateConfig {
+  schema: 1;
+  source: UpdateSource;
+  customRegistry: string | null;
+  autoCheck: boolean;
+}
+
+export interface UpdateConfigSnapshot extends UpdateConfig {
+  revision: number;
+}
+
+export function isUpdateConfig(value: unknown): value is UpdateConfigSnapshot {
+  if (typeof value !== 'object' || !value) return false;
+  const config = value as Record<string, unknown>;
+  return (
+    config.schema === 1 &&
+    typeof config.revision === 'number' &&
+    Number.isSafeInteger(config.revision) &&
+    config.revision > 0 &&
+    UPDATE_SOURCES.includes(config.source as UpdateSource) &&
+    (config.customRegistry === null || typeof config.customRegistry === 'string') &&
+    typeof config.autoCheck === 'boolean'
+  );
+}
+
+export interface UpdateInstallRequest {
+  candidateId: number;
+  version: string;
+}
 
 export interface UpdateState {
+  revision?: number;
+  channel?: InstallChannel;
+  source?: UpdateSource | null;
+  fallback?: boolean;
+  result?: 'latest' | 'unconfirmed' | 'failed' | 'notConfigured' | null;
+  installationId?: number | null;
+  candidateId?: number | null;
   status: UpdateStatus;
   version: string | null;
   downloadedBytes: number;
@@ -246,7 +294,9 @@ const UPDATE_STATUSES = new Set<UpdateStatus>([
   'idle',
   'checking',
   'downloading',
+  'verifying',
   'ready',
+  'preparing',
   'installing',
 ]);
 

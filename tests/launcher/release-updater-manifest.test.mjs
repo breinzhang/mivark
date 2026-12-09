@@ -34,7 +34,6 @@ test('generates static Tauri v2 latest.json when all platform artifacts and sign
 
   const files = [
     [`Mivark-${version}-darwin-arm64.app.tar.gz`, 'arm64-sig'],
-    [`Mivark-${version}-darwin-x64.app.tar.gz`, 'x64-sig'],
     [`Mivark-${version}-win32-x64-setup.exe`, 'win-sig'],
   ];
   for (const [artifact, signature] of files) {
@@ -55,10 +54,7 @@ test('generates static Tauri v2 latest.json when all platform artifacts and sign
     signature: 'arm64-sig',
     url: `https://github.com/breinzhang/mivark/releases/download/v${version}/Mivark-${version}-darwin-arm64.app.tar.gz`,
   });
-  assert.deepEqual(manifest.platforms['darwin-x86_64'], {
-    signature: 'x64-sig',
-    url: `https://github.com/breinzhang/mivark/releases/download/v${version}/Mivark-${version}-darwin-x64.app.tar.gz`,
-  });
+  assert.deepEqual(Object.keys(manifest.platforms), ['darwin-aarch64', 'windows-x86_64']);
   assert.deepEqual(manifest.platforms['windows-x86_64'], {
     signature: 'win-sig',
     url: `https://github.com/breinzhang/mivark/releases/download/v${version}/Mivark-${version}-win32-x64-setup.exe`,

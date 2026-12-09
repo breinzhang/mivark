@@ -17,6 +17,9 @@ import type {
   SaveAsResult,
   TextFileKind,
   UnsavedSessionSnapshot,
+  UpdateConfig,
+  UpdateConfigSnapshot,
+  UpdateInstallRequest,
   UpdateState,
 } from './types';
 
@@ -56,7 +59,13 @@ interface MarkdownImageIpcBackend {
 }
 
 interface AutomaticUpdateIpcBackend {
-  cancel_automatic_update(): Promise<UpdateState>;
+  initialize_update_config(args: { legacyAutoCheck: boolean }): Promise<UpdateConfigSnapshot>;
+  get_update_config(): Promise<UpdateConfigSnapshot | null>;
+  set_update_config(args: {
+    config: UpdateConfig;
+    expectedRevision: number;
+  }): Promise<UpdateConfigSnapshot>;
+  confirm_update_window(args: { installationId: number; error?: string }): Promise<void>;
 }
 
 export interface IpcBackend extends Partial<
@@ -131,7 +140,7 @@ export interface IpcBackend extends Partial<
   workspace_file_action(args: { root: string; action: WorkspaceAction }): Promise<string | null>;
   get_update_state(): Promise<UpdateState>;
   check_for_update(args?: { manual?: boolean }): Promise<UpdateState>;
-  install_update(): Promise<void>;
+  install_update(args: UpdateInstallRequest): Promise<void>;
 }
 
 type Commands = IpcBackend &

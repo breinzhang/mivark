@@ -71,21 +71,27 @@ Download the prebuilt installer for your platform from [GitHub Releases](../../r
 | Platform | Package |
 | --- | --- |
 | macOS (Apple Silicon — M1/M2/M3/M4) | `Mivark-<version>-darwin-arm64.dmg` |
-| macOS (Intel) | `Mivark-<version>-darwin-x64.dmg` |
 | Windows (x64) | `Mivark-<version>-win32-x64-setup.exe` (installer) or `Mivark-<version>-win32-x64.exe` (portable) |
 
 Every release includes `SHA256SUMS.txt` for verifying download integrity.
+For Intel Macs, download the final compatible build from [Mivark v0.1.10](https://github.com/breinzhang/mivark/releases/tag/v0.1.10).
 
-### 2. npm CLI Launcher (macOS & Windows, Offline-Ready)
+### 2. Install with npm
 
-If published to npm under a maintainer scope, you can install the precompiled desktop launcher globally (requires **Node.js 20+**; no Rust compilation and no runtime downloads from GitHub):
+Use **Node.js 20+** on macOS Apple Silicon or Windows x64. On Apple Silicon, use a native arm64 Node.js installation.
 
 ```sh
 npm install -g @breinzhang/mivark
-mivark --version
+mivark install-app
 mivark /path/to/README.md
 mivark /path/to/project
 ```
+
+Existing npm users can install `@breinzhang/mivark@latest` once and run `mivark install-app`. The command reuses an existing installation. For a new installation it places the app in `~/Applications` on macOS or opens Windows Setup. The CLI and the system app entry open the same installed copy. Windows Setup may download WebView2 if it is missing.
+
+The public v0.1.10 CLI still launches its own cache or portable executable. Reinstalling a CLI release that supports `install-app` continues to launch the installed desktop app, even after that app has updated.
+
+Installed copies check npmmirror by default and fall back to GitHub Releases. Under **Settings → Software updates**, you can check manually, change the source, or enter an HTTPS npm mirror URL. Updates are verified before installation.
 
 ### 3. Homebrew Cask (macOS)
 

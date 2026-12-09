@@ -5,6 +5,7 @@ import { invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
 import {
   INITIAL_UPDATE_STATE,
   isFileError,
+  isUpdateConfig,
   isUpdateState,
   type JsonMode,
   type GuardReason,
@@ -17,6 +18,8 @@ import {
   type TextFileKind,
   type UnsavedSessionSnapshot,
   type UnsavedTabSnapshot,
+  type UpdateConfigSnapshot,
+  type UpdateInstallRequest,
   type UpdateState,
 } from '../shared/types';
 import { describeFileError } from '../shared/errors';
@@ -192,15 +195,20 @@ function nextId(): string {
 // Serialize disk changes per document so saves and reloads use the latest identity.
 const saveQueues = new Map<string, Promise<unknown>>();
 let updateRevision = 0;
-let updatePreferenceTask = Promise.resolve();
+let preparedInstallationId: number | null = null;
+
+export function updateLocksEditing(state: UpdateState): boolean {
+  return state.status === 'preparing' || state.status === 'installing';
+}
 
 function serializeDiskChange<T>(docId: string, task: () => Promise<T>): Promise<T> {
   const prev = saveQueues.get(docId) ?? Promise.resolve();
   const next = prev.catch(() => undefined).then(task);
   saveQueues.set(docId, next);
-  void next.finally(() => {
+  const clear = () => {
     if (saveQueues.get(docId) === next) saveQueues.delete(docId);
-  });
+  };
+  void next.then(clear, clear);
   return next;
 }
 
@@ -285,10 +293,17 @@ export interface AppStore {
   explorerVisible: boolean;
   settingsOpen: boolean;
   appUpdate: UpdateState;
+  updateConfig: UpdateConfigSnapshot | null;
+  updateConfigError: string | null;
   setAppUpdate(update: UpdateState): void;
+  setUpdateConfigSnapshot(config: UpdateConfigSnapshot): void;
+  initializeUpdateConfig(main: boolean): Promise<void>;
+  retryUpdateConfig(): Promise<void>;
+  saveUpdateConfig(config: UpdateConfigSnapshot): Promise<void>;
+  prepareUpdateWindow(installationId: number): Promise<void>;
   syncUpdateState(): Promise<void>;
   checkForUpdate(manual?: boolean): Promise<void>;
-  installUpdate(): Promise<void>;
+  installUpdate(candidate: UpdateInstallRequest): Promise<void>;
 
   // actions
   openPaths(
@@ -678,6 +693,9 @@ function applyUnsavedOverlay(
 }
 
 export const useAppStore = create<AppStore>((set, get, api) => {
+  let initializeAsMain = false;
+  let initializingUpdateConfig: Promise<void> | null = null;
+  let preparingUpdateWindow = Promise.resolve();
   let workspaceEpoch = 0;
   let restoringWorkspace = false;
   let mutatingPaths: string[] = [];
@@ -952,7 +970,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     }
   };
 
-  const persistUnsavedSession = async () => {
+  const persistUnsavedSession = async (strict = false) => {
     while (true) {
       flushAllEditors();
       const state = get();
@@ -960,7 +978,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       try {
         await invoke('save_unsaved_session', { snapshot });
       } catch (error) {
-        if (snapshot.tabs.length > 0) throw error;
+        if (strict || snapshot.tabs.length > 0) throw error;
       }
       for (const tab of snapshot.tabs) if (tab.tabId) sessionTabs.add(tab.tabId);
       flushAllEditors();
@@ -994,6 +1012,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       return true;
     } catch {
       return false;
+    }
+  };
+
+  const cleanSavedSessionTab = async (id: string) => {
+    const current = get().docs.find((doc) => doc.id === id);
+    if (current && !isDirty(current) && !(await forgetSessionTab(id))) {
+      get().pushToast(t('sessionSavedCleanupFailed'));
     }
   };
 
@@ -1232,6 +1257,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       reviewed?: OpenResult;
     } = {},
   ): Promise<boolean> => {
+    if (updateLocksEditing(get().appUpdate)) return false;
     const doc = acquireWritableSnapshot(id);
     if (automatic) {
       const { prefs, modal } = get();
@@ -1286,7 +1312,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           externalChanged: null,
         }),
       }));
-      if (!(await forgetSessionTab(id))) get().pushToast(t('sessionSavedCleanupFailed'));
+      await cleanSavedSessionTab(id);
       return true;
     } catch (e) {
       if (isFileError(e)) {
@@ -1308,6 +1334,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     target: string,
     overwritePolicy: OverwritePolicy,
   ) => {
+    if (updateLocksEditing(get().appUpdate)) return null;
     if (get().docs.some((other) => other.id !== doc.id && other.file?.path === target)) {
       get().pushToast(t('saveAsTargetAlreadyOpen'));
       return null;
@@ -1343,7 +1370,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         }),
       }));
       if (!bound) get().pushToast(t('imageRootFailed'));
-      if (!(await forgetSessionTab(doc.id))) get().pushToast(t('sessionSavedCleanupFailed'));
+      await cleanSavedSessionTab(doc.id);
       return result;
     } finally {
       savingAs.delete(target);
@@ -1351,6 +1378,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   };
 
   const performSaveAs = async (id: string, destination?: string): Promise<boolean> => {
+    if (updateLocksEditing(get().appUpdate)) return false;
     // Flush BEFORE anything else so the write snapshot includes the last
     // keystrokes (R04).
     let doc = acquireWritableSnapshot(id);
@@ -1474,11 +1502,16 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
     closeMarkdownPrint: () => set({ markdownPrint: null }),
     appUpdate: INITIAL_UPDATE_STATE,
+    updateConfig: null,
+    updateConfigError: null,
 
     openPaths: async (paths, opts) => {
       const epoch = workspaceEpoch;
       const canOpen = () =>
-        !closingWindow && epoch === workspaceEpoch && opts?.canOpen?.() !== false;
+        !closingWindow &&
+        !updateLocksEditing(get().appUpdate) &&
+        epoch === workspaceEpoch &&
+        opts?.canOpen?.() !== false;
       const restored = opts?.restoredTab;
       const preview = restored?.preview ?? opts?.preview ?? false;
       const activateExisting = (doc: DocRecord) => {
@@ -1754,28 +1787,76 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     setAppUpdate: (appUpdate) => {
-      if (isUpdateState(appUpdate)) {
+      const previous = get().appUpdate;
+      if (
+        isUpdateState(appUpdate) &&
+        (appUpdate.revision === undefined || appUpdate.revision > (previous.revision ?? -1))
+      ) {
         updateRevision++;
         set({ appUpdate });
       }
+    },
+
+    setUpdateConfigSnapshot: (updateConfig) => {
+      if (
+        isUpdateConfig(updateConfig) &&
+        updateConfig.revision > (get().updateConfig?.revision ?? -1)
+      ) {
+        set({ updateConfig, updateConfigError: null });
+      }
+    },
+
+    initializeUpdateConfig: (main) => {
+      initializeAsMain = main;
+      if (initializingUpdateConfig) return initializingUpdateConfig;
+      set({ updateConfigError: null });
+      initializingUpdateConfig = (async () => {
+        try {
+          const next = main
+            ? await invoke('initialize_update_config', { legacyAutoCheck: get().prefs.autoUpdate })
+            : await invoke('get_update_config');
+          if (isUpdateConfig(next)) get().setUpdateConfigSnapshot(next);
+          else if (main || next !== null) throw new Error('Invalid update configuration snapshot.');
+        } catch (error) {
+          if (!get().updateConfig) set({ updateConfigError: String(error) });
+        }
+        await get().syncUpdateState();
+        if (main && get().updateConfig) await get().checkForUpdate(false);
+      })().finally(() => {
+        initializingUpdateConfig = null;
+      });
+      return initializingUpdateConfig;
+    },
+
+    retryUpdateConfig: () => get().initializeUpdateConfig(initializeAsMain),
+
+    saveUpdateConfig: async ({ revision, ...config }) => {
+      if (!get().updateConfig) throw new Error(t('updateConfigWaiting'));
+      const next = await invoke('set_update_config', {
+        config,
+        expectedRevision: revision,
+      });
+      get().setUpdateConfigSnapshot(next);
+      await get().syncUpdateState();
     },
 
     syncUpdateState: async () => {
       const rev = updateRevision;
       try {
         const next = await invoke('get_update_state');
-        if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+        if (next?.revision !== undefined || rev === updateRevision) get().setAppUpdate(next);
       } catch {
         /* ignore when updater state is unavailable */
       }
     },
 
     checkForUpdate: async (manual = false) => {
-      if (!manual && !get().prefs.autoUpdate) return;
+      const config = get().updateConfig;
+      if (!config || (!manual && !config.autoCheck)) return;
       const rev = updateRevision;
       try {
         const next = await invoke('check_for_update', manual ? { manual: true } : undefined);
-        if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
+        if (next?.revision !== undefined || rev === updateRevision) get().setAppUpdate(next);
       } catch (error) {
         if (manual) {
           const message = isFileError(error)
@@ -1783,39 +1864,45 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             : error instanceof Error
               ? error.message
               : String(error);
-          get().pushToast(t('updateInstallFailed', { error: message }));
+          get().pushToast(t('updateCheckFailed', { error: message }));
         }
       }
     },
 
-    installUpdate: async () => {
-      const previous = get().appUpdate;
-      if (previous.status !== 'ready') return;
-      set({
-        appUpdate: {
-          ...previous,
-          status: 'installing',
-          error: null,
-        },
-      });
+    installUpdate: async (candidate) => {
       try {
-        await persistUnsavedSession();
-        await invoke('install_update');
+        await invoke('install_update', candidate);
       } catch (error) {
-        const message = isFileError(error)
-          ? describeFileError(error)
-          : error instanceof Error
-            ? error.message
-            : String(error);
-        set({
-          appUpdate: {
-            ...previous,
-            status: 'ready',
-            error: message,
-          },
-        });
-        get().pushToast(t('updateInstallFailed', { error: message }));
+        await get().syncUpdateState();
+        get().pushToast(
+          t('updateInstallFailed', {
+            error: isFileError(error) ? describeFileError(error) : String(error),
+          }),
+        );
       }
+    },
+
+    prepareUpdateWindow: async (installationId) => {
+      if (preparedInstallationId === installationId) return;
+      preparedInstallationId = installationId;
+      const isCurrent = () => {
+        const { status, installationId: active } = get().appUpdate;
+        return status === 'preparing' && active === installationId;
+      };
+      preparingUpdateWindow = preparingUpdateWindow.then(async () => {
+        await Promise.allSettled(saveQueues.values());
+        if (!isCurrent()) return;
+        let error: string | undefined;
+        try {
+          await persistUnsavedSession(true);
+        } catch (failure) {
+          error = isFileError(failure) ? describeFileError(failure) : String(failure);
+        }
+        if (isCurrent()) {
+          await invoke('confirm_update_window', { installationId, error }).catch(console.error);
+        }
+      });
+      await preparingUpdateWindow;
     },
 
     restoreUnsavedSession: async (canRestore) => {
@@ -2574,7 +2661,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }),
 
     save: (id, options) => {
-      const { docs, prefs, modal } = get();
+      const { docs, prefs, modal, appUpdate } = get();
+      if (updateLocksEditing(appUpdate)) return Promise.resolve(false);
       const doc = docs.find((entry) => entry.id === id);
       const path = doc?.file?.path;
       if (path && isMutatingPath(path)) return Promise.resolve(false);
@@ -2589,6 +2677,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     saveAs: (id, destination) => {
+      if (updateLocksEditing(get().appUpdate)) return Promise.resolve(false);
       const path = get().docs.find((doc) => doc.id === id)?.file?.path;
       if (path && isMutatingPath(path)) return Promise.resolve(false);
       return serializeDiskChange(id, () => performSaveAs(id, destination));
@@ -2597,8 +2686,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     reviewDiskChange,
 
     resolveDiskChange: async (action, reviewed) => {
-      const { modal } = get();
-      if (modal?.kind !== 'conflict' || resolvingDiskChange) return;
+      const { modal, appUpdate } = get();
+      if (modal?.kind !== 'conflict' || resolvingDiskChange || updateLocksEditing(appUpdate))
+        return;
       const id = modal.docId;
       const showMessage = (message: MessageKey) => {
         if (get().modal === modal) set({ modal: { ...modal, message } });
@@ -2791,8 +2881,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
 
     resolveModal: async (action) => {
-      const { modal } = get();
-      if (!modal) return;
+      const { modal, appUpdate } = get();
+      if (!modal || updateLocksEditing(appUpdate)) return;
       const { kind, docId } = modal;
       if (kind === 'conflict') {
         if (action === 'cancel' && !resolvingDiskChange) set({ modal: modal.returnTo ?? null });
@@ -2945,7 +3035,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     runMenuAction: async (action) => {
       const store = get();
-      if (closingWindow || hasBlockingDialog(store)) return;
+      if (closingWindow || updateLocksEditing(store.appUpdate) || hasBlockingDialog(store)) return;
       const activeId = store.activeId;
       switch (action) {
         case 'settings':
@@ -3087,8 +3177,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
     updatePrefs: (patch) => {
-      const previous = get().prefs;
-      const prefs = { ...previous, ...patch };
+      const prefs = { ...get().prefs, ...patch };
       prefs.fontSize = Math.max(
         10,
         Math.min(40, Number.isFinite(prefs.fontSize) ? prefs.fontSize : 16),
@@ -3103,23 +3192,6 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         /* best-effort */
       }
       set({ prefs });
-      if (previous.autoUpdate !== prefs.autoUpdate) {
-        if (!prefs.autoUpdate) updateRevision++;
-        // Keep a quick off/on sequence ordered even while the native IPC replies.
-        updatePreferenceTask = updatePreferenceTask.then(async () => {
-          if (prefs.autoUpdate) {
-            await get().checkForUpdate();
-            return;
-          }
-          const rev = updateRevision;
-          try {
-            const next = await invoke('cancel_automatic_update');
-            if (rev === updateRevision && isUpdateState(next)) set({ appUpdate: next });
-          } catch {
-            /* updater is unavailable in browser preview */
-          }
-        });
-      }
     },
 
     syncPrefsFromStorage: () =>

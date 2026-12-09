@@ -63,10 +63,11 @@ it('scopes native listeners to this window except for app-wide update events', a
   });
   Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
   renderHook(() => useAppEvents());
-  await waitFor(() => expect(registrations).toHaveLength(5));
+  await waitFor(() => expect(registrations).toHaveLength(6));
   for (const registration of registrations) {
     expect(registration.target).toEqual(
-      registration.event === 'mivark://update-state'
+      registration.event === 'mivark://update-state' ||
+        registration.event === 'mivark://update-config'
         ? { kind: 'Any' }
         : { kind: 'WebviewWindow', label: 'main-1' },
     );
@@ -385,7 +386,7 @@ it('blocks native menu actions while dialogs are open and still handles a system
     callbacks.get('mivark://menu')!({ payload: { action, project } });
   const requestClose = () => callbacks.get('mivark://close-requested')!({ payload: null });
   try {
-    await waitFor(() => expect(callbacks.size).toBe(5));
+    await waitFor(() => expect(callbacks.size).toBe(6));
     for (const dialog of [
       { modal: { kind: 'confirm-close', docId: 'doc' } } as const,
       { modal: { kind: 'quick-open', docId: '' } } as const,
@@ -442,14 +443,25 @@ it('blocks native menu actions while dialogs are open and still handles a system
 
 it('checks for updates on main window, syncs state on secondary windows, and applies update events', async () => {
   const initial = useAppStore.getState();
+  const config = {
+    schema: 1,
+    source: 'npmMirror',
+    autoCheck: true,
+    customRegistry: null,
+    revision: 1,
+  };
   const callbacks: Array<(event: { payload: unknown }) => void> = [];
   let updateCallback: ((event: { payload: unknown }) => void) | undefined;
+  let configCallback: ((event: { payload: unknown }) => void) | undefined;
   const invoke = vi.fn((command: string, args?: { event?: string; handler?: number }) => {
     if (command === 'plugin:event|listen') {
       if (args?.event === 'mivark://update-state') updateCallback = callbacks[args.handler!];
+      if (args?.event === 'mivark://update-config') configCallback = callbacks[args.handler!];
       return Promise.resolve(args?.handler);
     }
     if (command === 'take_pending_folder') return Promise.resolve(null);
+    if (command === 'initialize_update_config') return Promise.resolve(config);
+    if (command === 'get_update_config') return Promise.resolve(null);
     if (command === 'check_for_update' || command === 'get_update_state') {
       return Promise.resolve(INITIAL_UPDATE_STATE);
     }
@@ -463,7 +475,7 @@ it('checks for updates on main window, syncs state on secondary windows, and app
     metadata: { currentWindow: { label: 'main' } },
   });
   Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
-  useAppStore.setState({ appUpdate: INITIAL_UPDATE_STATE });
+  useAppStore.setState({ appUpdate: INITIAL_UPDATE_STATE, updateConfig: null });
 
   const mainView = renderHook(() => useAppEvents());
   try {
@@ -483,6 +495,8 @@ it('checks for updates on main window, syncs state on secondary windows, and app
     expect(useAppStore.getState().appUpdate).toEqual(readyState);
     mainView.unmount();
 
+    invoke.mockClear();
+    useAppStore.setState({ updateConfig: null });
     Reflect.set(window, '__TAURI_INTERNALS__', {
       invoke,
       transformCallback: (callback: (event: { payload: unknown }) => void) =>
@@ -491,8 +505,15 @@ it('checks for updates on main window, syncs state on secondary windows, and app
     });
     const secondaryView = renderHook(() => useAppEvents());
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('get_update_state', undefined));
+    expect(invoke).toHaveBeenCalledWith('get_update_config', undefined);
+    expect(useAppStore.getState().updateConfig).toBeNull();
+    await useAppStore.getState().checkForUpdate(true);
+    expect(invoke).not.toHaveBeenCalledWith('check_for_update', expect.anything());
+    act(() => configCallback!({ payload: { ...config, autoCheck: false } }));
+    expect(useAppStore.getState().updateConfig?.autoCheck).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith('initialize_update_config', expect.anything());
     secondaryView.unmount();
   } finally {
-    useAppStore.setState({ appUpdate: initial.appUpdate });
+    useAppStore.setState(initial);
   }
 });

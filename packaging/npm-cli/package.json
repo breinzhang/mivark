@@ -11,7 +11,6 @@
   },
   "optionalDependencies": {
     "@YOUR_SCOPE/mivark-darwin-arm64": "0.1.0",
-    "@YOUR_SCOPE/mivark-darwin-x64": "0.1.0",
     "@YOUR_SCOPE/mivark-win32-x64": "0.1.0"
   },
   "files": [

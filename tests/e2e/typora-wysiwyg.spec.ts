@@ -746,10 +746,35 @@ test('slash menu keyboard navigation and escape', async ({ page }) => {
   await page.keyboard.press('ArrowUp');
   await expect(first).toHaveClass(/hover/);
   const options = menu.locator('li');
-  await options.nth(3).hover();
+  const fourth = options.nth(3);
+  const box = (await fourth.boundingBox())!;
+  const pointer = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+  await page.mouse.move(pointer.x, pointer.y);
+  await expect(fourth).toHaveClass(/hover/);
   const count = await options.count();
   for (let i = 0; i <= count; i++) await page.keyboard.press('ArrowDown');
   await expect(options.last()).toHaveClass(/hover/);
+
+  // WebKit can retarget a stationary pointer when keyboard navigation scrolls the list.
+  const underPointer = await page.evaluate(({ x, y }) => {
+    const row = document.elementFromPoint(x, y)?.closest('.mivark-slash-menu li');
+    if (!row) throw new Error('Expected a slash menu row under the stationary pointer');
+    row.dispatchEvent(
+      new PointerEvent('pointermove', {
+        clientX: x,
+        clientY: y,
+        pointerType: 'mouse',
+        bubbles: true,
+      }),
+    );
+    return Number(row.getAttribute('data-index'));
+  }, pointer);
+  expect(underPointer).not.toBe(3);
+  expect(underPointer).not.toBe(count - 1);
+  await expect(options.last()).toHaveClass(/hover/);
+
+  await page.mouse.move(pointer.x + 1, pointer.y);
+  await expect(options.nth(underPointer)).toHaveClass(/hover/);
   for (let i = 0; i <= count; i++) await page.keyboard.press('ArrowUp');
   await expect(first).toHaveClass(/hover/);
   await page.keyboard.press('Escape');

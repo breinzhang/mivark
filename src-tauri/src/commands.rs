@@ -1403,13 +1403,15 @@ pub fn build_app_window<R: tauri::Runtime>(
     label: &str,
     position: Option<(f64, f64)>,
 ) -> tauri::Result<tauri::WebviewWindow<R>> {
+    let manager = app.state::<crate::updater::UpdaterManager>();
+    let _window_creation = manager.start_window()?;
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()));
     if let Some((x, y)) = position {
         builder = builder.position(x, y);
     }
     builder = builder
-        .title("Mivark")
+        .title(app.config().product_name.as_deref().unwrap_or("Mivark"))
         .inner_size(1180.0, 780.0)
         .min_inner_size(640.0, 420.0)
         .enable_clipboard_access();

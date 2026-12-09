@@ -5,6 +5,7 @@ mod error;
 mod files;
 mod fonts;
 mod image_import;
+mod install_channel;
 mod locale;
 mod menu;
 mod paths;
@@ -12,6 +13,8 @@ mod printing;
 mod quick_open;
 mod session;
 mod types;
+mod update_config;
+mod update_download;
 mod updater;
 mod watch;
 mod workspace;
@@ -163,6 +166,19 @@ pub fn run() {
                 );
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window
+                    .state::<updater::UpdaterManager>()
+                    .window_closing(window.label())
+                {
+                    api.prevent_close();
+                    window
+                        .state::<AppState>()
+                        .close_confirmed
+                        .lock()
+                        .expect("close confirmed poisoned")
+                        .remove(window.label());
+                    return;
+                }
                 let state: State<AppState> = window.state();
                 let label = window.label().to_string();
                 let confirmed = state
@@ -220,12 +236,16 @@ pub fn run() {
             quick_open::cancel_quick_open,
             workspace::workspace_file_action,
             updater::get_update_state,
+            updater::initialize_update_config,
+            updater::get_update_config,
+            updater::set_update_config,
             updater::check_for_update,
-            updater::cancel_automatic_update,
+            updater::confirm_update_window,
             updater::install_update,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            app.state::<updater::UpdaterManager>().setup(&handle);
             commands::build_app_window(&handle, "main", None)?;
             #[cfg(target_os = "macos")]
             commands::install_macos_titlebar_monitor(&handle);
@@ -271,13 +291,23 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    app.state::<updater::UpdaterManager>()
+                        .window_destroyed(&label);
                     let state: State<AppState> = app.state();
                     state.remove_pending_for_window(&label);
                     if let Some(watcher) = state.watcher() {
                         watcher.remove_window(&label);
                     }
                 }
-                RunEvent::ExitRequested { api, .. } => {
+                RunEvent::ExitRequested { api, code, .. } => {
+                    let updater = app.state::<updater::UpdaterManager>();
+                    if updater.installing() && code == Some(tauri::RESTART_EXIT_CODE) {
+                        return;
+                    }
+                    if updater.window_closing("application") {
+                        api.prevent_exit();
+                        return;
+                    }
                     // App-level quit (Cmd+Q): let each window persist Hot Exit
                     // via `mivark://close-requested` and close with
                     // `confirm_close`. The final exit can then go through.
