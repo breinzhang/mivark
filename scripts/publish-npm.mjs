@@ -60,7 +60,8 @@ function readIntegrity(name, expected) {
 }
 
 async function verifyPublication(name, integrity) {
-  const deadline = Date.now() + 180_000;
+  // npm can accept a publish before its package metadata is available.
+  const deadline = Date.now() + 10 * 60_000;
   let interval = 1_000;
   for (;;) {
     const current = readIntegrity(name, integrity);
