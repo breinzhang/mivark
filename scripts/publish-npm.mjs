@@ -3,10 +3,13 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const directory = resolve(process.argv[2]);
 const { packed, version } = JSON.parse(readFileSync(resolve(directory, 'packages.json'), 'utf8'));
 const registry = 'https://registry.npmjs.org/';
+const exact = (name) => name + '@' + version;
+const latestTag = (name) => viewString(name, 'dist-tags.latest');
 const config = mkdtempSync(join(tmpdir(), 'mivark-publish-'));
 const options = [
   '--registry',
@@ -48,9 +51,34 @@ function assertTagCanAdvance(name, version, latest) {
   }
 }
 
+function readIntegrity(name, expected) {
+  const spec = exact(name);
+  const current = viewString(spec, 'dist.integrity');
+  if (current !== undefined && current !== expected)
+    throw new Error(spec + ' already has different contents.');
+  return current;
+}
+
+async function verifyPublication(name, integrity) {
+  const deadline = Date.now() + 180_000;
+  let interval = 1_000;
+  for (;;) {
+    const current = readIntegrity(name, integrity);
+    const latest = latestTag(name);
+    assertTagCanAdvance(name, version, latest);
+    if (current === integrity && latest === version) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(
+        'Registry did not return the frozen integrity and latest tag for ' + exact(name),
+      );
+    }
+    await delay(Math.min(interval, remaining));
+    interval = Math.min(interval * 2, 15_000);
+  }
+}
+
 try {
-  const exact = (name) => name + '@' + version;
-  const latestTag = (name) => viewString(name, 'dist-tags.latest');
   if (process.env.NODE_AUTH_TOKEN) {
     writeFileSync(
       join(config, 'user.npmrc'),
@@ -67,17 +95,13 @@ try {
       throw new Error('Frozen npm content mismatch for ' + filename);
     }
     assertTagCanAdvance(name, version, latestTag(name));
-    const current = viewString(exact(name), 'dist.integrity');
-    if (current !== undefined && current !== integrity)
-      throw new Error(exact(name) + ' already has different contents.');
+    readIntegrity(name, integrity);
   }
 
   for (const { name, filename, integrity } of packed) {
     const latest = latestTag(name);
     assertTagCanAdvance(name, version, latest);
-    const remote = viewString(exact(name), 'dist.integrity');
-    if (remote !== undefined && remote !== integrity)
-      throw new Error(exact(name) + ' already has different contents.');
+    const remote = readIntegrity(name, integrity);
     let result;
     if (!remote) {
       result = npm(
@@ -96,11 +120,7 @@ try {
       result = npm(['dist-tag', 'add', exact(name), 'latest'], 'inherit');
     }
     if (result && result.status !== 0) throw new Error('Publishing ' + exact(name) + ' failed.');
-    if (viewString(exact(name), 'dist.integrity') !== integrity || latestTag(name) !== version) {
-      throw new Error(
-        'Registry did not return the frozen integrity and latest tag for ' + exact(name),
-      );
-    }
+    await verifyPublication(name, integrity);
     console.log(exact(name) + ' verified on the npm registry.');
   }
 } finally {

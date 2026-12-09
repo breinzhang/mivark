@@ -296,6 +296,12 @@ test(
           "const name = (value) => value.split('@').slice(0, 2).join('@');",
           "if (action === 'view') {",
           '  const key = name(args[0]);',
+          "  if (args[1] === 'dist.integrity' && state.packages[key]?.pending) {",
+          '    state.packages[key].pending = false;',
+          "    append('pending ' + key);",
+          "    console.log(JSON.stringify({ error: { code: 'E404' } }));",
+          '    process.exit(1);',
+          '  }',
           "  if (args[1] === 'dist.integrity' && !state.packages[key]?.integrity) { console.log(JSON.stringify({ error: { code: 'E404' } })); process.exit(1); }",
           "  const value = args[1] === 'dist.integrity' ? state.packages[key]?.integrity : state.packages[key]?.latest;",
           '  if (value) console.log(JSON.stringify(value));',
@@ -308,13 +314,20 @@ test(
           '  const key = state.names[index];',
           '  if (state.fail === key) process.exit(1);',
           "  const integrity = 'sha512-' + crypto.createHash('sha512').update(fs.readFileSync(args[0])).digest('base64');",
-          '  state.packages[key] = { integrity, latest: state.version };',
+          '  state.packages[key] = { integrity, latest: state.version, pending: key === state.delay };',
           "  append('publish ' + key);",
           '} else process.exit(14);',
         ].join('\n'),
     );
     chmodSync(npm, 0o755);
-    const state = { actions: [], packages: {}, names: packages, version, fail: packages[1] };
+    const state = {
+      actions: [],
+      packages: {},
+      names: packages,
+      version,
+      fail: packages[1],
+      delay: packages[1],
+    };
     const save = (state) => writeFileSync(remote, JSON.stringify(state));
     const read = () => JSON.parse(readFileSync(remote, 'utf8'));
     const run = () =>
@@ -340,6 +353,7 @@ test(
       'publish ' + packages[0],
       'tag ' + packages[0],
       'publish ' + packages[1],
+      'pending ' + packages[1],
     ]);
     complete.packages[packages[1]].latest = '9.9.0';
     save(complete);
