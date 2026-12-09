@@ -387,7 +387,7 @@ jobs:
         if: env.CHANNEL == 'all' || env.CHANNEL == 'npm'
         run: |
           cd "$RUNNER_TEMP"
-          npm install --global npm@11.21.0 --registry=https://registry.npmjs.org/ --userconfig=/dev/null --globalconfig=/dev/null
+          npm install --global npm@11.21.0 --registry=https://registry.npmjs.org/ --userconfig="$RUNNER_TEMP/mivark-user.npmrc" --globalconfig=/dev/null
           test "$(npm --version)" = 11.21.0
       - name: Publish npm updater, installer and CLI packages
         if: env.CHANNEL == 'all' || env.CHANNEL == 'npm'
