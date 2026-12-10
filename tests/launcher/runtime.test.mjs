@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import process from 'node:process';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
@@ -22,6 +23,38 @@ import {
   readMacApp,
   verifiedPayload,
 } from '../../packaging/npm-cli/bin/install.mjs';
+
+test(
+  'Windows install reaches Setup without a registered desktop app',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const base = await mkdtemp(path.join(tmpdir(), 'mivark-windows-install-'));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const identity = {
+      productName: 'Mivark Launcher Test ' + randomUUID(),
+      publisher: 'Mivark Launcher Test',
+      appIdentifier: 'io.test.mivark',
+      version: '0.1.11',
+    };
+    await assert.rejects(
+      installWindows(
+        identity,
+        async (kind) => {
+          assert.equal(kind, 'setupExe');
+          return { file: 'setup.exe' };
+        },
+        {
+          base,
+          setup: async (file) => {
+            assert.equal(file, 'setup.exe');
+            return 1;
+          },
+        },
+      ),
+      /Setup 已取消或未完成安装/,
+    );
+  },
+);
 
 test('Windows Setup and CLI launch share a lock and accept the app started by Setup', async (t) => {
   const base = await mkdtemp(path.join(tmpdir(), 'mivark-windows-launch-'));

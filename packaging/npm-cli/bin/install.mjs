@@ -188,7 +188,12 @@ if (!$install) {
   $install = ReadInstall ([Microsoft.Win32.Registry]::LocalMachine)
   if ($install) { $install.system = $true }
 }
-ConvertTo-Json -InputObject $install -Compress
+if ($null -eq $install) {
+  # Windows PowerShell 5.1 emits no JSON for a null input.
+  'null'
+} else {
+  ConvertTo-Json -InputObject $install -Compress
+}
 `,
   );
 }
