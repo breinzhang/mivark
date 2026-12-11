@@ -119,24 +119,39 @@ function transformEmptyLineNode(node: MdastLikeNode): void {
     return;
   }
 
-  if (node.type === 'tableCell' && node.children.length === 1 && isBrHtml(node.children[0]!)) {
-    node.children = [];
-    return;
-  }
-
   for (const child of node.children) {
     transformEmptyLineNode(child);
   }
 }
 
-/**
- * Render Milkdown's standalone `<br />` empty-paragraph placeholder as blank
- * vertical space in Reader without affecting inline `<br />` or code blocks.
- */
 export function remarkEmptyLinePlaceholder() {
   return (tree: unknown): void => {
     transformEmptyLineNode(tree as MdastLikeNode);
+    transformTableBreaks(tree, 'break');
   };
+}
+
+function visitTableBreaks(tree: MdastLikeNode, type: 'break' | 'mivarkTableBreak', inCell = false) {
+  const cell = inCell || tree.type === 'tableCell';
+  if (!tree.children) return;
+  if (
+    tree.type === 'tableCell' &&
+    tree.children.length === 1 &&
+    isBrHtml(tree.children[0]!) &&
+    tree.children[0]!.value?.toLowerCase() !== '<br>'
+  ) {
+    tree.children = [];
+    return;
+  }
+  tree.children = tree.children.map((child) => {
+    if (cell && isBrHtml(child)) return { type };
+    visitTableBreaks(child, type, cell);
+    return child;
+  });
+}
+
+export function transformTableBreaks(tree: unknown, type: 'break' | 'mivarkTableBreak') {
+  visitTableBreaks(tree as MdastLikeNode, type);
 }
 
 export const readerRemarkPlugins: PluggableList = [

@@ -19,6 +19,7 @@ use crate::watch::WatchService;
 pub struct AppState {
     pub paths: PathRegistry,
     pub quick_open: crate::quick_open::QuickOpenScans,
+    pub folder_search: crate::quick_open::QuickOpenScans,
     pub workspace_files: Mutex<()>,
     pub assets: AssetRegistry,
     pub watch: std::sync::OnceLock<Arc<WatchService>>,
@@ -36,6 +37,7 @@ impl AppState {
         Self {
             paths: PathRegistry::new(),
             quick_open: crate::quick_open::QuickOpenScans::default(),
+            folder_search: crate::quick_open::QuickOpenScans::default(),
             workspace_files: Mutex::new(()),
             assets: AssetRegistry::new(),
             watch: std::sync::OnceLock::new(),
@@ -88,6 +90,7 @@ impl AppState {
     pub fn remove_pending_for_window(&self, label: &str) {
         self.take_pending_for_window(label);
         self.quick_open.cancel(label, None);
+        self.folder_search.cancel(label, None);
         self.pending_folders
             .lock()
             .expect("pending folders poisoned")
@@ -703,38 +706,49 @@ pub fn sync_document_watches(
         .collect()
 }
 
-/// Resolve a relative link target (`./next.md`, `../up.md`, `%20` encodings,
-/// `#frag`/`?query` suffixes) against the current document's directory using
-/// REAL path semantics (RR08). The frontend cannot replicate this: Windows
-/// canonical paths use backslashes and possibly extended-length prefixes,
-/// which naive `/`-splitting destroys. Returns the canonical target (missing
-/// leaf allowed), or None when nothing resolvable remains. The result is NOT
-/// authorized here — authorization happens on the explicit open click.
 #[tauri::command]
 pub fn resolve_relative_target(
     document_path: String,
     reference: String,
 ) -> Result<Option<String>, FileError> {
-    let clean = reference
-        .split('#')
-        .next()
-        .and_then(|s| s.split('?').next())
-        .unwrap_or("");
+    let prefix = r"\\?\";
+    let start = if reference.starts_with(prefix) {
+        prefix.len()
+    } else {
+        0
+    };
+    let end = reference[start..]
+        .find(['#', '?'])
+        .map_or(reference.len(), |index| start + index);
+    let clean = &reference[..end];
     if clean.is_empty() {
         return Ok(None);
     }
-    let decoded = percent_decode(clean);
-    let rel = Path::new(&decoded);
-    let joined = if rel.is_absolute() {
-        rel.to_path_buf()
-    } else {
-        let base = Path::new(&document_path);
-        let Some(parent) = base.parent() else {
+    let joined = if clean
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        let Some(path) = tauri::Url::parse(clean)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+        else {
             return Ok(None);
         };
-        parent.join(rel)
+        path
+    } else {
+        let decoded = percent_decode(clean);
+        let target = Path::new(&decoded);
+        if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            let base = Path::new(&document_path);
+            let Some(parent) = base.parent().filter(|parent| parent.is_absolute()) else {
+                return Ok(None);
+            };
+            parent.join(target)
+        }
     };
-    let canonical = crate::paths::canonicalize_lenient(&joined)?;
+    let canonical = canonicalize_lenient(&joined)?;
     Ok(Some(canonical.to_string_lossy().into_owned()))
 }
 
@@ -753,13 +767,32 @@ pub async fn pick_markdown_image(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<String>, FileError> {
+    pick_markdown_file_with_dialog(app, &state, true).await
+}
+
+#[tauri::command]
+pub async fn pick_markdown_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, FileError> {
+    pick_markdown_file_with_dialog(app, &state, false).await
+}
+
+async fn pick_markdown_file_with_dialog(
+    app: AppHandle,
+    state: &AppState,
+    image_only: bool,
+) -> Result<Option<String>, FileError> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
-    app.dialog()
-        .file()
-        .add_filter(crate::locale::text("image"), files::IMAGE_EXTS)
-        .pick_file(move |file| {
-            let _ = tx.send(file);
-        });
+    let dialog = app.dialog().file();
+    let dialog = if image_only {
+        dialog.add_filter(crate::locale::text("image"), files::IMAGE_EXTS)
+    } else {
+        dialog
+    };
+    dialog.pick_file(move |file| {
+        let _ = tx.send(file);
+    });
     let Some(picked) = rx.await.map_err(|_| {
         FileError::new(
             FileErrorCode::Unknown,
@@ -1859,6 +1892,32 @@ mod tests {
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz"), "%zz");
         assert_eq!(percent_decode("a+b.md"), "a+b.md");
+    }
+
+    #[test]
+    fn resolves_absolute_file_links_without_a_saved_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().canonicalize().unwrap().join("a #中文.md");
+        std::fs::write(&target, b"# linked").unwrap();
+        let expected = target
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let file_url = tauri::Url::from_file_path(&target).unwrap();
+
+        assert_eq!(
+            resolve_relative_target(String::new(), format!("{file_url}#heading")).unwrap(),
+            Some(expected.clone()),
+        );
+        let reference = target
+            .to_string_lossy()
+            .replace(' ', "%20")
+            .replace('#', "%23");
+        assert_eq!(
+            resolve_relative_target(String::new(), reference).unwrap(),
+            Some(expected),
+        );
     }
 
     #[test]

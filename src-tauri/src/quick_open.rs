@@ -20,15 +20,15 @@ pub struct QuickOpenScans {
     windows: Mutex<HashMap<String, Arc<Scan>>>,
 }
 
-struct Scan {
+pub(crate) struct Scan {
     id: String,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     started: AtomicBool,
-    cancelled: AtomicBool,
+    pub(crate) cancelled: AtomicBool,
 }
 
 impl QuickOpenScans {
-    fn begin(&self, window: &str, root: PathBuf) -> String {
+    pub(crate) fn begin(&self, window: &str, root: PathBuf) -> String {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let scan = Arc::new(Scan {
             id: id.clone(),
@@ -47,7 +47,7 @@ impl QuickOpenScans {
         id
     }
 
-    fn start(&self, window: &str, id: &str) -> Option<Arc<Scan>> {
+    pub(crate) fn start(&self, window: &str, id: &str) -> Option<Arc<Scan>> {
         self.windows
             .lock()
             .expect("quick open scans poisoned")
@@ -56,7 +56,7 @@ impl QuickOpenScans {
             .cloned()
     }
 
-    fn take(&self, window: &str, id: Option<&str>) -> Option<Arc<Scan>> {
+    pub(crate) fn take(&self, window: &str, id: Option<&str>) -> Option<Arc<Scan>> {
         let mut windows = self.windows.lock().expect("quick open scans poisoned");
         if windows
             .get(window)
@@ -90,6 +90,7 @@ pub struct QuickOpenIndex {
     skipped: usize,
 }
 
+#[derive(Clone, Copy)]
 struct Limits {
     depth: usize,
     entries: usize,
@@ -112,14 +113,18 @@ fn authorized_root(paths: &PathRegistry, root: &str) -> Result<PathBuf, FileErro
     Ok(path.to_path_buf())
 }
 
+#[derive(Default)]
+pub(crate) struct WalkStatus {
+    pub truncated: bool,
+    pub skipped: usize,
+}
+
 struct Walker<'a> {
-    root: &'a Path,
     limits: Limits,
     cancelled: &'a AtomicBool,
     show_hidden_files: bool,
     seen: usize,
-    path_bytes: usize,
-    result: QuickOpenIndex,
+    status: WalkStatus,
 }
 
 impl Walker<'_> {
@@ -129,21 +134,22 @@ impl Walker<'_> {
         mut items: ReadDir,
         parent: &str,
         depth: usize,
+        file: &mut impl FnMut(&str) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         while !self.cancelled.load(Ordering::Relaxed) {
             let Some(item) = items.next() else { break };
             self.seen += 1;
             if self.seen > self.limits.entries {
-                self.result.truncated = true;
+                self.status.truncated = true;
                 return Break(());
             }
             let Ok(item) = item else {
-                self.result.skipped += 1;
+                self.status.skipped += 1;
                 continue;
             };
             let name = item.file_name();
             let Some(name) = name.to_str() else {
-                self.result.skipped += 1;
+                self.status.skipped += 1;
                 continue;
             };
             let hidden = name.starts_with('.');
@@ -151,7 +157,7 @@ impl Walker<'_> {
                 continue;
             }
             let Ok(kind) = item.file_type() else {
-                self.result.skipped += 1;
+                self.status.skipped += 1;
                 continue;
             };
             let relative_path = if parent.is_empty() {
@@ -164,38 +170,57 @@ impl Walker<'_> {
                     continue;
                 }
                 if depth == self.limits.depth {
-                    self.result.truncated = true;
+                    self.status.truncated = true;
                     continue;
                 }
                 if let Ok((child, entries)) = open_child(dir, OsStr::new(name))
                     .and_then(|child| child.entries().map(|entries| (child, entries)))
                 {
-                    self.walk(&child, entries, &relative_path, depth + 1)?;
+                    self.walk(&child, entries, &relative_path, depth + 1, file)?;
                 } else {
-                    self.result.skipped += 1;
+                    self.status.skipped += 1;
                 }
             } else if kind.is_file() {
-                let path = self.root.join(&relative_path);
-                let Some(path) = path.to_str() else {
-                    self.result.skipped += 1;
-                    continue;
-                };
-                let path_bytes = self.path_bytes + path.len() + relative_path.len();
-                if self.result.files.len() == self.limits.files
-                    || path_bytes > self.limits.path_bytes
-                {
-                    self.result.truncated = true;
-                    return Break(());
-                }
-                self.path_bytes = path_bytes;
-                self.result.files.push(QuickOpenFile {
-                    path: path.to_owned(),
-                    relative_path,
-                });
+                file(&relative_path)?;
             }
         }
         Continue(())
     }
+}
+
+fn walk_root(
+    root: &Path,
+    cancelled: &AtomicBool,
+    limits: Limits,
+    show_hidden_files: bool,
+    mut file: impl FnMut(&str) -> ControlFlow<()>,
+) -> Result<Option<WalkStatus>, FileError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let read_error = |error| io_error(&root.to_string_lossy(), &error);
+    let dir = open_dir(root).map_err(read_error)?;
+    let entries = dir.entries().map_err(read_error)?;
+    let mut walker = Walker {
+        limits,
+        cancelled,
+        show_hidden_files,
+        seen: 0,
+        status: WalkStatus::default(),
+    };
+    if walker.walk(&dir, entries, "", 0, &mut file).is_break() {
+        walker.status.truncated = true;
+    }
+    Ok((!cancelled.load(Ordering::Relaxed)).then_some(walker.status))
+}
+
+pub(crate) fn walk_folder(
+    root: &Path,
+    cancelled: &AtomicBool,
+    show_hidden_files: bool,
+    file: impl FnMut(&str) -> ControlFlow<()>,
+) -> Result<Option<WalkStatus>, FileError> {
+    walk_root(root, cancelled, LIMITS, show_hidden_files, file)
 }
 
 fn scan_root(
@@ -204,23 +229,35 @@ fn scan_root(
     limits: Limits,
     show_hidden_files: bool,
 ) -> Result<Option<QuickOpenIndex>, FileError> {
-    if cancelled.load(Ordering::Relaxed) {
-        return Ok(None);
-    }
-    let read_error = |error| io_error(&root.to_string_lossy(), &error);
-    let dir = open_dir(root).map_err(read_error)?;
-    let entries = dir.entries().map_err(read_error)?;
-    let mut walker = Walker {
+    let mut result = QuickOpenIndex::default();
+    let mut path_bytes = 0;
+    let status = walk_root(
         root,
-        limits,
         cancelled,
+        limits,
         show_hidden_files,
-        seen: 0,
-        path_bytes: 0,
-        result: QuickOpenIndex::default(),
-    };
-    let _ = walker.walk(&dir, entries, "", 0);
-    Ok((!cancelled.load(Ordering::Relaxed)).then_some(walker.result))
+        |relative_path| {
+            let path = root.join(relative_path);
+            let Some(path) = path.to_str() else {
+                result.skipped += 1;
+                return Continue(());
+            };
+            path_bytes += path.len() + relative_path.len();
+            if result.files.len() == limits.files || path_bytes > limits.path_bytes {
+                return Break(());
+            }
+            result.files.push(QuickOpenFile {
+                path: path.to_owned(),
+                relative_path: relative_path.to_owned(),
+            });
+            Continue(())
+        },
+    )?;
+    Ok(status.map(|status| {
+        result.truncated = status.truncated;
+        result.skipped += status.skipped;
+        result
+    }))
 }
 
 #[tauri::command]

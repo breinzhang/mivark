@@ -23,6 +23,7 @@ import {
   openCodeMirrorSearch,
   restoreCodeMirrorSearch,
 } from '../search/codeMirrorSearch';
+import { revealTextLocation, watchTextNavigation } from '../search/folderSearchNavigation';
 import { registerSearchTarget } from '../search/searchRouting';
 import { json } from '@codemirror/lang-json';
 import { invoke } from '../../shared/ipc';
@@ -152,6 +153,9 @@ export default function RawViewer({
       scrollTo: initialScroll,
     });
     editorRef.current = view;
+    const stopNavigation = watchTextNavigation(docId, doc.generation, (location) =>
+      revealTextLocation(view, location),
+    );
     captureScroll.current = captureEditorScroll(view, initialScroll);
     const stopGutterAlignment = alignTabNavigationWithGutter(host);
     const diagnostics = isJson ? installRawDiagnostics(view, setDiagnostic) : undefined;
@@ -181,6 +185,7 @@ export default function RawViewer({
     });
     return () => {
       clearTimeout(timer);
+      stopNavigation();
       diagnostics?.dispose();
       jumpRef.current = null;
       offFlush();

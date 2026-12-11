@@ -989,7 +989,13 @@ function DirectoryListing({ path, depth }: { path: string; depth: number }): Rea
   );
 }
 
-export default function Explorer({ root }: { root: string }): React.ReactElement {
+export default function Explorer({
+  root,
+  onSearchFolder,
+}: {
+  root: string;
+  onSearchFolder?: (path: string) => void;
+}): React.ReactElement {
   const t = useTranslation();
   const visible = useAppStore((s) => s.explorerVisible);
   const reveal = useAppStore((s) => s.explorerReveal);
@@ -1568,15 +1574,22 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         { label: t('newJson'), run: () => create('json') },
         { label: t('newFolder'), run: () => create('directory') },
       );
+    if (entry.isDir && onSearchFolder)
+      items.push({
+        label: t('searchInFolder'),
+        separatorBefore: true,
+        run: () => onSearchFolder(entry.path),
+      });
     if (isRoot)
       items.push({
+        separatorBefore: true,
         label: isProject ? t('projectAdded') : t('addProject'),
         disabled: isProject,
         run: () => addProject(root),
       });
     if (!isRoot)
       items.push(
-        { label: t('rename'), run: () => setEditing(entry.path) },
+        { label: t('rename'), separatorBefore: true, run: () => setEditing(entry.path) },
         { label: t('moveTo'), run: () => chooseMoveDestination(entry.path) },
         {
           label: t('duplicate'),
@@ -1587,6 +1600,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         },
         {
           label: t('copy'),
+          separatorBefore: true,
           run: () => setClipboard({ path: entry.path, cut: false, isDir: entry.isDir }),
         },
         {
@@ -1595,9 +1609,10 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
         },
       );
     items.push(
-      { label: t('paste'), disabled: !clipboard, run: paste },
+      { label: t('paste'), separatorBefore: isRoot, disabled: !clipboard, run: paste },
       {
         label: t(revealLabelKey),
+        separatorBefore: true,
         run: () => void revealPath(entry.path).catch(showError),
       },
       {
@@ -1612,6 +1627,7 @@ export default function Explorer({ root }: { root: string }): React.ReactElement
     if (!isRoot)
       items.push({
         label: t('delete'),
+        separatorBefore: true,
         danger: true,
         run: () =>
           void perform({ kind: 'trash', path: entry.path }, () => {

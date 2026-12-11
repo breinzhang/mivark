@@ -71,6 +71,7 @@ export function useDocumentContextMenu(searchable: boolean) {
     if (searchable) {
       items.push({
         label: t('searchDocument'),
+        separatorBefore: true,
         run: () =>
           requestDocumentSearch(false, undefined, view.closest<HTMLElement>('.document-pane')),
       });

@@ -12,10 +12,12 @@ import {
   editorViewCtx,
   prosePluginsCtx,
   remarkStringifyOptionsCtx,
+  remarkPluginsCtx,
 } from '@milkdown/kit/core';
 import {
   blockquoteSchema,
   isMarkSelectedCommand,
+  linkSchema,
   syncHeadingIdPlugin,
 } from '@milkdown/kit/preset/commonmark';
 import { closeHistory } from '@milkdown/kit/prose/history';
@@ -37,7 +39,6 @@ import type { RichEditGuardResult } from '../../shared/types';
 import { richCodeHighlighting } from '../../shared/cmTheme';
 import { dismissCodeMirrorSelection } from '../search/codeMirrorSearch';
 import { assessRichEditEligibility } from './guard';
-import { isTauriRuntime, invoke } from '../../shared/ipc';
 import {
   observeRelativeImages,
   resetResolvedImages,
@@ -53,6 +54,9 @@ import { mermaidPreviewCodeBlockView } from './mermaidBlockView';
 import { configureSlashMenu, mivarkSlashMenu, type SlashMenuHandle } from './slashMenu';
 import type { StashableRichEditor } from './richStash';
 import { blockEditPlugin } from './blockEdit';
+import { followMarkdownLink, linkKind, showLinkError } from './fileLinks';
+import { markdownLinkInput, normalizeLinkEditorInput, windowsPathPaste } from './richFileLinks';
+import { remarkRichTableBreaks, richTableBreak, tableEnter } from './tableBreaks';
 import {
   mivarkUnderline,
   mivarkUnderlineStringifyHandler,
@@ -106,7 +110,7 @@ const LINK_TOOLTIP_LABELS: Array<[string, MessageKey]> = [
   ['.link-edit > .button.confirm', 'confirmLink'],
 ];
 
-function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
+function linkTooltipEnhancerPlugin(host: HTMLElement, documentId: string): Plugin {
   return new Plugin({
     view() {
       const decorate = () => {
@@ -122,8 +126,11 @@ function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
         for (const link of host.querySelectorAll<HTMLAnchorElement>(
           '.link-preview > .link-display',
         )) {
-          if (link.getAttribute('title') !== t('openLink'))
-            link.setAttribute('title', t('openLink'));
+          const reference = link.textContent ?? '';
+          const label = linkKind(reference) === 'local' ? reference : t('openLink');
+          if (link.title !== label) link.title = label;
+          if (linkKind(reference) === 'local' && link.getAttribute('href') !== '#')
+            link.setAttribute('href', '#');
         }
       };
       decorate();
@@ -145,25 +152,44 @@ function linkTooltipEnhancerPlugin(host: HTMLElement): Plugin {
 
       const onClick = (event: MouseEvent) => {
         const target = event.target instanceof HTMLElement ? event.target : null;
-        const anchor = target?.closest<HTMLAnchorElement>('.milkdown-link-preview .link-display');
-        if (!anchor) return;
-        const href = anchor.getAttribute('href') ?? '';
-        if (isTauriRuntime() && /^(https?:|mailto:)/i.test(href)) {
-          event.preventDefault();
-          void invoke('open_external_url', { url: href }).catch(() => undefined);
-        }
+        const preview = target?.closest<HTMLAnchorElement>('.milkdown-link-preview .link-display');
+        const editor = target?.closest<HTMLAnchorElement>('.ProseMirror a');
+        const href = preview?.textContent ?? editor?.dataset.fileReference;
+        if (editor?.dataset.fileReference || preview) event.preventDefault();
+        if (!href || event.type === 'auxclick' || (!preview && !event.metaKey && !event.ctrlKey))
+          return;
+        void followMarkdownLink(documentId, href).catch(showLinkError);
       };
 
+      const onLinkConfirm = (event: Event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (
+          (event instanceof KeyboardEvent &&
+            event.key === 'Enter' &&
+            !event.isComposing &&
+            target.matches('.link-edit .input-area')) ||
+          (event.type === 'pointerdown' && target.closest('.link-edit .button.confirm'))
+        )
+          normalizeLinkEditorInput(target);
+      };
+
+      host.addEventListener('keydown', onLinkConfirm, true);
+      host.addEventListener('pointerdown', onLinkConfirm, true);
       host.addEventListener('keydown', onButtonKey);
       host.addEventListener('keyup', onButtonKey);
       host.addEventListener('click', onClick);
+      host.addEventListener('auxclick', onClick);
       return {
         destroy() {
           offLocale();
           observer.disconnect();
+          host.removeEventListener('keydown', onLinkConfirm, true);
+          host.removeEventListener('pointerdown', onLinkConfirm, true);
           host.removeEventListener('keydown', onButtonKey);
           host.removeEventListener('keyup', onButtonKey);
           host.removeEventListener('click', onClick);
+          host.removeEventListener('auxclick', onClick);
         },
       };
     },
@@ -182,6 +208,7 @@ const trailingTypingArea = $remark('mivark-trailing-typing-area', (ctx) => () =>
 });
 
 interface RichMountOptions {
+  documentId?: string;
   resolveImage?: ImageResolver;
   assetRootRevision?: number;
   onImageError?: (message: string) => void;
@@ -402,7 +429,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // Slash command menu (/code → code block, /mermaid → diagram, …).
     // The provider popup lives inside `host` (never view.dom — ProseMirror
     // reconciles its own children strictly).
-    crepe.editor.use(mivarkUnderline);
+    crepe.editor.use(mivarkUnderline).use(richTableBreak);
     crepe.editor.use([trailingTypingArea.plugin, trailingTypingArea.options]);
     crepe.editor.use(mivarkSlashMenu);
     // Must be used AFTER the Crepe constructor registered its features:
@@ -431,6 +458,42 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
           },
         }),
       );
+      ctx.update(remarkPluginsCtx, (plugins) => [
+        { plugin: remarkRichTableBreaks, options: {} },
+        ...plugins,
+      ]);
+      ctx.update(linkSchema.key, (getSchema) => (schemaCtx) => {
+        const schema = getSchema(schemaCtx);
+        return {
+          ...schema,
+          toDOM(mark, inline) {
+            const href = mark.attrs.href as string;
+            if (linkKind(href) === 'local') {
+              return [
+                'a',
+                {
+                  ...mark.attrs,
+                  href: '#',
+                  title: mark.attrs.title ?? href,
+                  'data-file-reference': href,
+                },
+                0,
+              ];
+            }
+            return schema.toDOM!(mark, inline);
+          },
+          parseDOM: [
+            {
+              tag: 'a[data-file-reference]',
+              getAttrs: (dom) => ({
+                href: (dom as HTMLElement).dataset.fileReference,
+                title: (dom as HTMLElement).getAttribute('title'),
+              }),
+            },
+            ...(schema.parseDOM ?? []),
+          ],
+        };
+      });
       ctx.update(linkTooltipConfig.key, (config) => ({
         ...config,
         get inputPlaceholder() {
@@ -526,7 +589,10 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         }),
         listGutterSelectionPlugin(),
         selectionGesturePlugin(host),
-        linkTooltipEnhancerPlugin(host),
+        tableEnter(),
+        windowsPathPaste(),
+        markdownLinkInput(ctx),
+        linkTooltipEnhancerPlugin(host, opts?.documentId ?? ''),
         blockEditPlugin(
           host,
           () => host.closest('[data-block-edit-buttons="true"]') !== null,

@@ -276,7 +276,7 @@ export function TabBar({
           disabled: right?.pinned !== target.pinned,
           run: () => right && moveTab(target.id, right.id),
         },
-        { label: t('splitRight'), run: () => splitTab(target.id, 'right') },
+        { label: t('splitRight'), separatorBefore: true, run: () => splitTab(target.id, 'right') },
         { label: t('splitDown'), run: () => splitTab(target.id, 'down') },
       );
       if (isSplit) {
@@ -292,7 +292,7 @@ export function TabBar({
       }
     }
     actions.push(
-      { label: t('closeTab'), run: () => closeTabs([menu.id]) },
+      { label: t('closeTab'), separatorBefore: true, run: () => closeTabs([menu.id]) },
       {
         label: t('closeOtherTabs'),
         disabled: !others.length,
@@ -310,6 +310,7 @@ export function TabBar({
       actions.push(
         {
           label: t('revealInSidebar'),
+          separatorBefore: true,
           run: () => void revealInExplorer(path).catch(showError),
         },
         {

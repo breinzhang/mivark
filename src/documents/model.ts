@@ -14,6 +14,12 @@ import type {
   TextFileKind,
 } from '../shared/types';
 
+export interface TextLocation {
+  line: number;
+  column: number;
+  matched: string;
+}
+
 export type GuardBannerKey =
   | 'richUnavailableSource'
   | 'richUnavailableEdits'
@@ -37,6 +43,7 @@ export interface DocRecord {
   // ---- text documents ----
   /** The editable UTF-8 buffer, normalized to LF. */
   canonicalText: string;
+  textNavigation?: { location: TextLocation; isCurrent(): boolean };
   eol: Eol;
   hasBom: boolean;
   mixedEol: boolean;

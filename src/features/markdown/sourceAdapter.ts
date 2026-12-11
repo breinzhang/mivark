@@ -1,3 +1,5 @@
+import type { TextLocation } from '../../documents/model';
+import { revealTextLocation } from '../search/folderSearchNavigation';
 import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
 import { captureEditorScroll } from '../../documents/editorRegistry';
 // SourceMarkdownAdapter over CodeMirror 6 (04-INTERFACES §3).
@@ -46,6 +48,7 @@ export interface SourceMarkdownAdapterLike extends MarkdownHeadingTarget {
   /** The live EditorState (undo history), for caching across mode switches. */
   exportState(): EditorState | null;
   focus(): void;
+  revealLocation(location: TextLocation): boolean;
   openSearch(replace: boolean): void;
   closeSearch(): void;
   dispose(): void;
@@ -178,6 +181,10 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
     this.view?.dispatch({
       effects: this.lineNumComp.reconfigure(on ? selectableLineNumbers : []),
     });
+  }
+
+  revealLocation(location: TextLocation): boolean {
+    return !!this.view && revealTextLocation(this.view, location);
   }
 
   jumpToHeading(heading: MarkdownHeading, focus: boolean): boolean {

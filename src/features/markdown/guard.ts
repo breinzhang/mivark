@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import type { Root, RootContent, Table } from 'mdast';
 import type { GuardReason, RichEditGuardResult } from '../../shared/types';
 import { splitFrontmatter } from './headings';
+import { transformTableBreaks } from './markdownPlugins';
 
 export { splitFrontmatter } from './headings';
 
@@ -184,7 +185,11 @@ export function assessRichEditEligibility(
 
   if (allowed && options.serializedBody !== undefined) {
     try {
-      const diff = structuralEqual(parseToAst(body), parseToAst(options.serializedBody));
+      const original = parseToAst(body);
+      const serialized = parseToAst(options.serializedBody);
+      transformTableBreaks(original, 'break');
+      transformTableBreaks(serialized, 'break');
+      const diff = structuralEqual(original, serialized);
       semanticEquivalent = diff === null;
       if (diff !== null) reasons.push({ key: 'richGuardMismatch', params: { difference: diff } });
     } catch (e) {

@@ -1,3 +1,4 @@
+import { Channel } from '@tauri-apps/api/core';
 import { t } from './i18n/locale';
 // Typed IPC layer. In the packaged Tauri app this forwards to
 // window.__TAURI_INTERNALS__.invoke. In plain-browser mode (vite dev without
@@ -37,6 +38,31 @@ export interface QuickOpenIndex {
   skipped: number;
 }
 
+export interface FolderSearchHit {
+  path: string;
+  relativePath: string;
+  line: number;
+  column: number;
+  before: string;
+  matched: string;
+  after: string;
+}
+
+interface FolderSearchIpcBackend {
+  begin_folder_search(args: { root: string }): Promise<string>;
+  scan_folder_search(args: {
+    id: string;
+    query: string;
+    showHiddenFiles: boolean;
+    results: { onmessage(hits: FolderSearchHit[]): void };
+  }): Promise<{ truncated: boolean } | null>;
+  cancel_folder_search(args: { id: string }): Promise<void>;
+}
+
+export function folderSearchChannel(onmessage: (hits: FolderSearchHit[]) => void) {
+  return isTauriRuntime() ? new Channel(onmessage) : { onmessage };
+}
+
 interface QuickOpenIpcBackend {
   begin_quick_open(args: { root: string }): Promise<string>;
   scan_quick_open(args: { id: string; showHiddenFiles: boolean }): Promise<QuickOpenIndex | null>;
@@ -51,6 +77,7 @@ interface WindowMenuIpcBackend {
 
 interface MarkdownImageIpcBackend {
   pick_markdown_image(): Promise<string | null>;
+  pick_markdown_file(): Promise<string | null>;
   import_markdown_image(args: {
     documentId: string;
     documentPath: string;
@@ -69,7 +96,11 @@ interface AutomaticUpdateIpcBackend {
 }
 
 export interface IpcBackend extends Partial<
-  QuickOpenIpcBackend & WindowMenuIpcBackend & MarkdownImageIpcBackend & AutomaticUpdateIpcBackend
+  QuickOpenIpcBackend &
+    FolderSearchIpcBackend &
+    WindowMenuIpcBackend &
+    MarkdownImageIpcBackend &
+    AutomaticUpdateIpcBackend
 > {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
@@ -145,6 +176,7 @@ export interface IpcBackend extends Partial<
 
 type Commands = IpcBackend &
   QuickOpenIpcBackend &
+  FolderSearchIpcBackend &
   WindowMenuIpcBackend &
   MarkdownImageIpcBackend &
   AutomaticUpdateIpcBackend;

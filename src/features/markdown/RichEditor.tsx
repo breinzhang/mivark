@@ -169,6 +169,7 @@ export default function RichEditor(props: {
           disposedForUnmount
             ? null
             : adapter.mount(host, text, {
+                documentId: docId,
                 resolveImage,
                 onImageError: (message) => useAppStore.getState().pushToast(message),
                 assetRootRevision: currentAssetRootRevision(),

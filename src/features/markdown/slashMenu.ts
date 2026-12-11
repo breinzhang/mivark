@@ -1,3 +1,4 @@
+import { pickFileLink } from './richFileLinks';
 import { subscribeLocale, t } from '../../shared/i18n/locale';
 // Typora-style slash command menu (user goal 2026-11-04): typing "/" at the
 // start of a paragraph/heading pops a floating filterable menu ("/code"
@@ -223,6 +224,13 @@ export function defaultSlashItems(): SlashMenuItem[] {
         const commands = ctx.get(commandsCtx);
         commands.call(addBlockTypeCommand.key, { nodeType: imageBlockSchema.type(ctx) });
       },
+    },
+    {
+      key: 'file',
+      label: t('insertFileLink'),
+      keywords: ['file', 'link', 'reference', 'wenjian', 'yinyong'],
+      icon: icon('<path d="M7 3h7l4 4v14H7zM14 3v5h4M10 12h5m-5 4h5"/>'),
+      onRun: (ctx) => void pickFileLink(ctx.get(editorViewCtx)),
     },
   ];
 }
