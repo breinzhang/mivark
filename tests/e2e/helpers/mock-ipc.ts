@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import type { WorkspaceAction } from '../../../src/shared/ipc';
+import type { FolderSearchHit, WorkspaceAction } from '../../../src/shared/ipc';
 import type {
   FileKind,
   TextFileKind,
@@ -24,6 +24,7 @@ export interface MockSpec {
   files: Record<string, MockFile>;
   shareOpenerDisk?: boolean;
   allowPdfAssets?: boolean;
+  markdownFilePick?: string;
   updater?: MockUpdaterSpec;
 }
 
@@ -34,7 +35,14 @@ export interface MockSpec {
  * assertions (no remote fetches) can be made.
  */
 export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec): Promise<void> {
-  await page.addInitScript(({ files: seedFiles, shareOpenerDisk, allowPdfAssets, updater }) => {
+  await page.addInitScript((options) => {
+    const {
+      files: seedFiles,
+      shareOpenerDisk,
+      allowPdfAssets,
+      markdownFilePick,
+      updater,
+    } = options;
     const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
     const files: Record<string, MockFile> = openerFiles ?? seedFiles;
     const emptyDirs = new Set<string>();
@@ -188,6 +196,62 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       cancel_quick_open: async ({ id }: { id: string }) => {
         scans.delete(id);
       },
+      begin_folder_search: async ({ root }: { root: string }) => {
+        const id = String(++nextScan);
+        scans.set(id, root);
+        return id;
+      },
+      scan_folder_search: async ({
+        id,
+        query,
+        showHiddenFiles,
+        results,
+      }: {
+        id: string;
+        query: string;
+        showHiddenFiles: boolean;
+        results: { onmessage(hits: FolderSearchHit[]): void };
+      }) => {
+        const root = scans.get(id);
+        if (!root) return null;
+        scans.delete(id);
+        const prefix = root + '/';
+        for (const [path, file] of Object.entries(files)) {
+          if (!path.startsWith(prefix) || file.kind === 'pdf' || file.kind === 'image') continue;
+          const relativePath = path.slice(prefix.length);
+          const parts = relativePath.split('/');
+          if (
+            (!showHiddenFiles && parts.at(-1)?.startsWith('.')) ||
+            parts.slice(0, -1).some((part) => part.startsWith('.'))
+          )
+            continue;
+          const hits = file.text.split(/\r\n|[\r\n]/).flatMap((line, index) => {
+            const lower = line.toLowerCase();
+            const matches: FolderSearchHit[] = [];
+            let column = lower.indexOf(query.toLowerCase());
+            while (column >= 0) {
+              const end = column + query.length;
+              matches.push({
+                path,
+                relativePath,
+                line: index + 1,
+                column,
+                before: line.slice(0, column),
+                matched: line.slice(column, end),
+                after: line.slice(end),
+              });
+              column = lower.indexOf(query.toLowerCase(), end);
+            }
+            return matches;
+          });
+          if (hits.length) results.onmessage(hits);
+        }
+        return { truncated: false };
+      },
+      cancel_folder_search: async ({ id }: { id: string }) => {
+        scans.delete(id);
+      },
+      pick_markdown_file: () => Promise.resolve(markdownFilePick ?? null),
       list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
       path_is_directory: ({ path }: { path: string }) => {
         const prefix = path.endsWith('/') ? path : `${path}/`;
@@ -447,6 +511,12 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         const decoded = clean.replace(/%([0-9a-fA-F]{2})/g, (_, h) =>
           String.fromCharCode(parseInt(h, 16)),
         );
+        if (/^file:\/\//i.test(clean)) {
+          const url = new URL(clean);
+          const path = decodeURIComponent(url.pathname);
+          return Promise.resolve(url.hostname ? '//' + url.hostname + path : path);
+        }
+        if (/^[a-z]:[\\/]/i.test(decoded)) return Promise.resolve(decoded.replaceAll('\\', '/'));
         if (decoded.startsWith('/')) return Promise.resolve(decoded);
         const stack = documentPath.split('/').slice(0, -1);
         for (const seg of decoded.split('/')) {

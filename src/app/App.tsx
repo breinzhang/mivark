@@ -8,6 +8,7 @@ import { hasBlockingDialog, updateLocksEditing, useAppStore } from '../documents
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
 import { DocumentPanes } from './DocumentPanes';
 import Explorer from './Explorer';
+import { FolderSearch } from './FolderSearch';
 import { StatusBar } from './StatusBar';
 import { TitleBar } from './TitleBar';
 import { Modals, Toasts } from './Overlays';
@@ -23,6 +24,11 @@ export default function App(): React.ReactElement {
     document.documentElement.lang = locale;
   }, [locale]);
   const explorerRoot = useAppStore((s) => s.explorerReveal?.root ?? s.workspaceDir);
+  const [folderSearch, setFolderSearch] = useState<{
+    workspace: string;
+    path: string;
+    request: number;
+  } | null>(null);
   const split = useAppStore((s) => s.split !== null);
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
@@ -165,10 +171,29 @@ export default function App(): React.ReactElement {
       <div className="app-shell" ref={shell} inert={!!markdownPrint || updateLocked}>
         <TitleBar />
         <div className="app-main-row">
-          {explorerRoot ? <Explorer key={explorerRoot} root={explorerRoot} /> : null}
+          {explorerRoot && (
+            <Explorer
+              key={explorerRoot}
+              root={explorerRoot}
+              onSearchFolder={(path) =>
+                setFolderSearch((previous) => ({
+                  workspace: explorerRoot,
+                  path,
+                  request: (previous?.request ?? 0) + 1,
+                }))
+              }
+            />
+          )}
           <div className="app-column" data-workbench-split={split || undefined}>
             <DocumentPanes />
           </div>
+          {folderSearch && folderSearch.workspace === explorerRoot && (
+            <FolderSearch
+              key={folderSearch.request}
+              root={folderSearch.path}
+              close={() => setFolderSearch(null)}
+            />
+          )}
         </div>
         <StatusBar />
         <Modals />

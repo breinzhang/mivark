@@ -14,6 +14,7 @@ import {
 } from '../../documents/editorRegistry';
 import { useAppStore } from '../../documents/store';
 import { alignTabNavigationWithGutter } from '../../shared/cmLineNumbers';
+import { watchTextNavigation } from '../search/folderSearchNavigation';
 import { registerSearchTarget, staysInSearchScope } from '../search/searchRouting';
 
 /**
@@ -63,6 +64,9 @@ export default function SourceEditor(props: {
     // never be clobbered by a stale editor (T-002/T-008, R07).
     const mountedGeneration =
       useAppStore.getState().docs.find((d) => d.id === docId)?.generation ?? 0;
+    const stopNavigation = watchTextNavigation(docId, mountedGeneration, (location) =>
+      adapter.revealLocation(location),
+    );
     const isStale = () => {
       const cur = useAppStore.getState().docs.find((d) => d.id === docId);
       return !cur || cur.generation !== mountedGeneration;
@@ -93,6 +97,7 @@ export default function SourceEditor(props: {
     });
 
     return () => {
+      stopNavigation();
       headingTarget(null);
       if (timer) clearTimeout(timer);
       const final = adapter.flush();

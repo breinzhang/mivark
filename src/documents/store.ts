@@ -311,6 +311,7 @@ export interface AppStore {
     opts?: {
       preview?: boolean;
       markdownFragment?: string;
+      textLocation?: NonNullable<DocRecord['textNavigation']>['location'];
       editNewMarkdown?: boolean;
       restoredTab?: RememberedTab;
       exactPath?: boolean;
@@ -697,6 +698,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   let initializingUpdateConfig: Promise<void> | null = null;
   let preparingUpdateWindow = Promise.resolve();
   let workspaceEpoch = 0;
+  let activationEpoch = 0;
   let restoringWorkspace = false;
   let mutatingPaths: string[] = [];
   const isMutatingPath = (path: string) => mutatingPaths.some((root) => isPathWithin(path, root));
@@ -707,6 +709,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   const sessionTabs = new Set<string>();
   api.subscribe((state, previous) => {
     const { docs, activeId, workspaceDir, split } = state;
+    if (activeId !== previous.activeId) activationEpoch++;
     if (
       docs === previous.docs &&
       activeId === previous.activeId &&
@@ -1514,13 +1517,31 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         opts?.canOpen?.() !== false;
       const restored = opts?.restoredTab;
       const preview = restored?.preview ?? opts?.preview ?? false;
+      const navigate = (id: string) => {
+        if (opts?.markdownFragment) get().requestMarkdownNavigation(id, opts.markdownFragment);
+        const location = opts?.textLocation;
+        if (!location) return;
+        const doc = get().docs.find((entry) => entry.id === id);
+        if (!doc || doc.paged || !isTextDocument(doc)) return;
+        if (doc.kind === 'markdown') get().setMode(id, 'source');
+        if (doc.kind === 'json') get().setJsonMode(id, 'raw');
+        const epoch = activationEpoch;
+        set((s) => ({
+          docs: updateDoc(s.docs, id, {
+            textNavigation: {
+              location: { ...location },
+              isCurrent: () => epoch === activationEpoch,
+            },
+          }),
+        }));
+      };
       const activateExisting = (doc: DocRecord) => {
         if (restored) return;
         // An explicit open upgrades the preview even if it races the first read.
         if (!preview && doc.preview) get().keepPreview(doc.id);
         if (opts?.editNewMarkdown && doc.mode === 'read') get().setMode(doc.id, 'wysiwyg');
         get().activate(doc.id);
-        if (opts?.markdownFragment) get().requestMarkdownNavigation(doc.id, opts.markdownFragment);
+        navigate(doc.id);
       };
       for (const path of paths) {
         if (!canOpen()) return;
@@ -1653,9 +1674,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               welcomeTabOpen: panes[nextSplit.activePane].welcomeTabOpen,
             };
           });
-          if (!restored && opts?.markdownFragment) {
-            get().requestMarkdownNavigation(id, opts.markdownFragment);
-          }
+          if (!restored) navigate(id);
           if (open.kind === 'image') {
             try {
               await invoke('bind_document_root', { documentId: id, path });

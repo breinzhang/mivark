@@ -31,6 +31,7 @@ export default defineConfig({
       name: 'webkit',
       testMatch: [
         '**/explorer.spec.ts',
+        '**/folder-search-and-file-links.spec.ts',
         '**/markdown-outline.spec.ts',
         '**/markdown-print.spec.ts',
         '**/markdown-search.spec.ts',

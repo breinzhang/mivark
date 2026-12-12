@@ -22,21 +22,7 @@ import { isEmbeddedImage } from './embeddedImage';
 import type { MarkdownHeadingTarget } from './headings';
 import { installRenderedSearch } from '../search/renderedSearch';
 
-/**
- * Read mode: react-markdown + remark-gfm. Raw HTML is never rendered
- * (no rehype-raw). External links go through the controlled opener only on
- * user click; remote/local images are never fetched automatically — local
- * references are resolved through the mdasset protocol with backend path
- * validation (02-ARCHITECTURE.md §6).
- *
- * Link classes (R14): `#anchors` scroll in-page (headings carry slug ids),
- * relative `./doc.md` links open/activate local documents (click = explicit
- * user intent, so the target is authorized first), http(s)/mailto go through
- * the opener, everything else stays blocked.
- */
-
-const SAFE_URL = /^(https?:|mailto:)/i;
-const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+import { externalLink, followMarkdownLink, linkKind, showLinkError } from './fileLinks';
 
 /** Extract raw code text from a hast node tree. */
 function hastText(node: unknown): string {
@@ -63,7 +49,6 @@ function hastProps(node: unknown): Record<string, unknown> {
   return {};
 }
 
-/** Resolve a relative link target against the current document's directory. */
 export function SafeLink(props: {
   documentId: string;
   href: string | undefined;
@@ -71,70 +56,18 @@ export function SafeLink(props: {
 }): React.ReactElement {
   const t = useTranslation();
   const { documentId, href, children } = props;
-  const external = !!href && SAFE_URL.test(href);
-  const anchor = !!href && href.startsWith('#');
-  const local = !!href && !external && !anchor && !HAS_SCHEME.test(href);
-  const blocked = !external && !anchor && !local;
-
-  const openTarget = (target: string, fragment: string | undefined) => {
-    const store = useAppStore.getState();
-    const existing = store.docs.find((d) => d.file?.path === target);
-    if (existing) {
-      store.activate(existing.id);
-      if (fragment) store.requestMarkdownNavigation(existing.id, fragment);
-      return;
-    }
-    // The click is explicit user intent (same trust level as a recent-file
-    // click), so authorize the target before opening (R06/R14).
-    void invoke('authorize_paths', { paths: [target] })
-      .then(() => store.openPaths([target], { preview: true, markdownFragment: fragment }))
-      .catch(() => undefined);
-  };
-
-  const onClick = (e: { preventDefault(): void }) => {
-    e.preventDefault();
-    if (external && href) {
-      void invoke('open_external_url', { url: href }).catch(() => undefined);
-      return;
-    }
-    if (anchor && href) {
-      if (href.length > 1)
-        useAppStore.getState().requestMarkdownNavigation(documentId, href.slice(1));
-      return;
-    }
-    if (local && href) {
-      const store = useAppStore.getState();
-      const doc = store.docs.find((d) => d.id === documentId);
-      const basePath = doc?.file?.path ?? '';
-      if (!basePath) return;
-      const hash = href.indexOf('#');
-      const fragment = hash < 0 ? undefined : href.slice(hash + 1);
-      if (basePath.startsWith('virtual:')) {
-        // In-memory test documents have no directory; open the reference as-is.
-        const target = href.split('#')[0] ?? href;
-        if (target) openTarget(target, fragment);
-        return;
-      }
-      // Path semantics live on the Rust side (RR08): it strips fragment and
-      // query, percent-decodes, joins with the document's directory and
-      // canonicalizes — correct for Windows backslash paths, UNC roots and
-      // drive letters, which no frontend string surgery can replicate.
-      void invoke('resolve_relative_target', { documentPath: basePath, reference: href })
-        .then((target) => {
-          if (target) openTarget(target, fragment);
-        })
-        .catch(() => undefined);
-    }
-  };
-
+  const kind = linkKind(href);
   return (
     <a
-      href={blocked ? undefined : href}
-      title={blocked ? t('blockedLink', { link: href ?? t('emptyLink') }) : undefined}
-      onClick={onClick}
+      href={kind === 'blocked' ? undefined : kind === 'local' ? '#' : href}
+      title={kind === 'blocked' ? t('blockedLink', { link: href || t('emptyLink') }) : href}
+      onClick={(event) => {
+        event.preventDefault();
+        if (href) void followMarkdownLink(documentId, href).catch(showLinkError);
+      }}
     >
       {children}
-      {blocked ? ' ⛔' : ''}
+      {kind === 'blocked' ? ' ⛔' : ''}
     </a>
   );
 }
@@ -292,7 +225,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       a: ({ href, children }) =>
         print ? (
           <a
-            href={href && SAFE_URL.test(href) ? href : undefined}
+            href={href && externalLink.test(href) ? href : undefined}
             tabIndex={-1}
             onClick={(event) => event.preventDefault()}
           >
@@ -341,7 +274,8 @@ export const MarkdownContent = memo(function MarkdownContent({
       remarkPlugins={remarkPlugins}
       components={components}
       urlTransform={(value, key, node) =>
-        key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)
+        (key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)) ||
+        (key === 'href' && node.tagName === 'a' && linkKind(value) === 'local')
           ? value
           : defaultUrlTransform(value)
       }

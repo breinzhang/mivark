@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 export interface MenuItem {
@@ -6,6 +6,7 @@ export interface MenuItem {
   run(): void;
   disabled?: boolean;
   danger?: boolean;
+  separatorBefore?: boolean;
 }
 
 export function ContextMenu({
@@ -66,21 +67,25 @@ export function ContextMenu({
         }
       }}
     >
-      {items.map(({ label, run, disabled, danger }) => (
-        <button
-          key={label}
-          role="menuitem"
-          type="button"
-          tabIndex={-1}
-          disabled={disabled}
-          className={danger ? 'danger' : undefined}
-          onClick={() => {
-            close(true);
-            run();
-          }}
-        >
-          {label}
-        </button>
+      {items.map(({ label, run, disabled, danger, separatorBefore }, index) => (
+        <Fragment key={label}>
+          {index > 0 && separatorBefore && (
+            <div className="context-menu-separator" role="separator" />
+          )}
+          <button
+            role="menuitem"
+            type="button"
+            tabIndex={-1}
+            disabled={disabled}
+            className={danger ? 'danger' : undefined}
+            onClick={() => {
+              close(true);
+              run();
+            }}
+          >
+            {label}
+          </button>
+        </Fragment>
       ))}
     </div>,
     document.body,

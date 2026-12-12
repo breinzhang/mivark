@@ -3,6 +3,7 @@ mod assets;
 mod commands;
 mod error;
 mod files;
+mod folder_search;
 mod fonts;
 mod image_import;
 mod install_channel;
@@ -216,6 +217,7 @@ pub fn run() {
             commands::resolve_relative_target,
             commands::bind_document_root,
             commands::pick_markdown_image,
+            commands::pick_markdown_file,
             commands::import_markdown_image,
             commands::register_asset,
             commands::release_document_assets,
@@ -234,6 +236,9 @@ pub fn run() {
             quick_open::begin_quick_open,
             quick_open::scan_quick_open,
             quick_open::cancel_quick_open,
+            folder_search::begin_folder_search,
+            folder_search::scan_folder_search,
+            folder_search::cancel_folder_search,
             workspace::workspace_file_action,
             updater::get_update_state,
             updater::initialize_update_config,
