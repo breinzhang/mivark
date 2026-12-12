@@ -35,6 +35,10 @@ test.beforeEach(async ({ page }) => {
         kind: 'markdown',
         text: String.raw`[Absolute](/shared/absolute.md) [Windows](C:\Shared%20File\win%23note.md)`,
       },
+      '/proj/copy-links.md': {
+        kind: 'markdown',
+        text: '[Absolute](/shared/absolute.md) and [Titled](/shared/absolute.md "Custom title")\n',
+      },
     },
     markdownFilePick: '/shared/absolute.md',
   });
@@ -198,6 +202,76 @@ test('opens a pasted UNC path and preserves a Windows target edited in the link 
   await label.hover({ position: { x: 14, y: 5 } });
   await preview.getByRole('link').click();
   await expect(page.getByRole('tab', { name: /win#note.md/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+});
+
+test('encodes bare # in native Windows paths from the link popup while preserving anchors', async ({
+  page,
+}) => {
+  await open(page, '/proj/links.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  const editor = page.locator('.ProseMirror');
+  const preview = page.locator('.milkdown-link-preview');
+  const target = editor.getByRole('link', { name: 'Absolute' });
+
+  for (const [path, reference] of [
+    [String.raw`C:\Shared File\win#note.md`, 'C%3A/Shared File/win%23note.md'],
+    ['C:/Shared File/win%23note.md#section', 'C%3A/Shared File/win%23note.md#section'],
+  ] as const) {
+    await target.click();
+    await target.hover({ position: { x: 8, y: 5 } });
+    await preview.getByRole('button', { name: '编辑链接' }).click();
+    const input = page.locator('.milkdown-link-edit .input-area');
+    await input.fill(path);
+    await input.press('Enter');
+    await expect.poll(() => text(page)).toContain(reference);
+    await target.click();
+    await target.hover({ position: { x: 8, y: 5 } });
+    await expect(preview.getByRole('link')).toHaveText(reference);
+    await preview.getByRole('link').click();
+    await expect(page.getByRole('tab', { name: /win#note.md/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await open(page, '/proj/links.md');
+  }
+});
+
+test('preserves local link titles across copy and paste in WYSIWYG', async ({ page }) => {
+  await open(page, '/proj/copy-links.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  const editor = page.locator('.ProseMirror');
+  const untitled = editor.getByRole('link', { name: 'Absolute' });
+  await untitled.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect
+    .poll(() => editor.evaluate(() => window.getSelection()?.toString().trim()))
+    .toBe('Absolute and Titled');
+  const copiedHtml = await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    for (const type of ['copy', 'paste']) {
+      node.dispatchEvent(
+        new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }
+    return clipboardData.getData('text/html');
+  });
+  expect(copiedHtml).toContain('title="Custom title"');
+  expect(copiedHtml).not.toContain('title="/shared/absolute.md"');
+  await page.getByTestId('mode-source').click();
+  await expect
+    .poll(async () => (await text(page)).trim())
+    .toBe('[Absolute](/shared/absolute.md) and [Titled](/shared/absolute.md "Custom title")');
+
+  await page.getByTestId('mode-wysiwyg').click();
+  const preview = page.locator('.milkdown-link-preview');
+  await untitled.click();
+  await untitled.hover({ position: { x: 8, y: 5 } });
+  await expect(preview.getByRole('link')).toHaveText('/shared/absolute.md');
+  await preview.getByRole('link').click();
+  await expect(page.getByRole('tab', { name: /absolute.md/ })).toHaveAttribute(
     'aria-selected',
     'true',
   );

@@ -42,13 +42,15 @@ export function normalizeLinkEditorInput(target: Element) {
   const input = target.closest('.link-edit')?.querySelector<HTMLInputElement>('.input-area');
   const href = input?.value.trim();
   if (!input || !href) return;
-  const normalized = isWindowsPath(href)
+  const windows = isWindowsPath(href);
+  const normalized = windows
     ? absolutePath(href).replaceAll('\\', '/')
     : href
         .replace(/^file:\/\/\/(?=[a-z]:\/)/i, '')
         .replace(/^file:\/\/(?=\/)/i, '')
         .replace(/^file:(?=\/\/)/i, '');
-  const reference = normalized.replace(/^([a-z]):(?=\/)/i, '$1%3A');
+  const escaped = windows && href.includes('\\') ? normalized.replaceAll('#', '%23') : normalized;
+  const reference = escaped.replace(/^([a-z]):(?=\/)/i, '$1%3A');
   if (reference === href) return;
   input.value = reference;
   input.dispatchEvent(new Event('input', { bubbles: true }));

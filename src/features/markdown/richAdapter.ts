@@ -474,7 +474,6 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
                 {
                   ...mark.attrs,
                   href: '#',
-                  title: mark.attrs.title ?? href,
                   'data-file-reference': href,
                 },
                 0,
