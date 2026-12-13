@@ -121,3 +121,14 @@
 .sync-panel ul {
   padding-inline-start: 1.25em;
 }
+
+.sync-http-warning {
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.sync-form summary {
+  cursor: pointer;
+  margin-block: 8px;
+}

@@ -23,6 +23,6 @@ it('keeps the last completed run while the next run is in progress', () => {
   applyStatus({ ...event, state: 'idle', lastRun });
   for (const state of ['scanning', 'transferring'] as const) {
     applyStatus({ ...event, state });
-    expect(useSyncStore.getState().statuses[event.root].lastRun).toEqual(lastRun);
+    expect(useSyncStore.getState().statuses[event.root]?.lastRun).toEqual(lastRun);
   }
 });
