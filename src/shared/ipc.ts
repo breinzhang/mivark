@@ -25,6 +25,16 @@ import type {
 } from './types';
 
 import type { Locale } from './i18n/messages';
+import type {
+  PreviewResult,
+  ProjectBinding,
+  ProjectSyncStatus,
+  SourceInput,
+  SourceView,
+  SyncConfigView,
+  SyncMode,
+  TestReport,
+} from '../features/sync/syncApi';
 
 export type WorkspaceAction =
   | { kind: 'create'; parent: string; entry: NewDocumentKind | 'directory' }
@@ -95,12 +105,34 @@ interface AutomaticUpdateIpcBackend {
   confirm_update_window(args: { installationId: number; error?: string }): Promise<void>;
 }
 
+export interface SyncIpcBackend {
+  sync_get_config(): Promise<SyncConfigView>;
+  sync_save_source(args: { source: SourceInput; secret: string | null }): Promise<SourceView>;
+  sync_delete_source(args: { id: string }): Promise<void>;
+  sync_set_default_source(args: { id: string | null }): Promise<void>;
+  sync_test_source(args: { source: SourceInput; secret: string | null }): Promise<TestReport>;
+  sync_set_project(args: {
+    root: string;
+    enabled: boolean;
+    remoteName: string;
+    autoIntervalSec: number;
+  }): Promise<ProjectBinding>;
+  sync_project_opened(args: { root: string }): Promise<void>;
+  sync_run(args: { root: string; sourceId: string | null; mode: SyncMode }): Promise<string>;
+  sync_cancel(args: { jobId: string }): Promise<void>;
+  sync_confirm(args: { jobId: string; accept: boolean }): Promise<void>;
+  sync_status(args: { root: string }): Promise<ProjectSyncStatus>;
+  sync_preview(args: { root: string }): Promise<PreviewResult>;
+  sync_reveal_backups(args: { root: string; backupRelPath: string | null }): Promise<void>;
+}
+
 export interface IpcBackend extends Partial<
   QuickOpenIpcBackend &
     FolderSearchIpcBackend &
     WindowMenuIpcBackend &
     MarkdownImageIpcBackend &
-    AutomaticUpdateIpcBackend
+    AutomaticUpdateIpcBackend &
+    SyncIpcBackend
 > {
   list_system_fonts(): Promise<string[]>;
   sync_app_menu(args: {
@@ -179,7 +211,8 @@ type Commands = IpcBackend &
   FolderSearchIpcBackend &
   WindowMenuIpcBackend &
   MarkdownImageIpcBackend &
-  AutomaticUpdateIpcBackend;
+  AutomaticUpdateIpcBackend &
+  SyncIpcBackend;
 export type IpcCommand = keyof Commands;
 
 let injected: IpcBackend | null = null;

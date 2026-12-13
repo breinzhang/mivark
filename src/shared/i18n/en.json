@@ -575,5 +575,8 @@
   "updateSetupHint": "Install Mivark with Windows Setup to enable in-app updates.",
   "updateApplicationsHint": "Move Mivark to Applications, then open it from there.",
   "updateSystemInstallHint": "Use the original installation method to update this copy.",
-  "updatePreparing": "Saving unsaved sessions from all windows…"
+  "updatePreparing": "Saving unsaved sessions from all windows…",
+  "errorConditionFailed": "The remote file changed. Sync again.",
+  "errorAuthFailed": "Authentication failed. Check your credentials.",
+  "errorNetworkError": "Network connection failed."
 }

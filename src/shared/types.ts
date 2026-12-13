@@ -76,6 +76,9 @@ export type FileErrorCode =
   | 'ASSET_TYPE_DENIED'
   | 'NOT_AUTHORIZED'
   | 'PATH_EXISTS'
+  | 'CONDITION_FAILED'
+  | 'AUTH_FAILED'
+  | 'NETWORK_ERROR'
   | 'UNKNOWN';
 
 export interface FileError {

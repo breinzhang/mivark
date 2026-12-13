@@ -575,5 +575,8 @@
   "updateSetupHint": "Windows Setup で Mivark をインストールすると、アプリ内で更新できます。",
   "updateApplicationsHint": "Mivark を「アプリケーション」に移動して、そこから起動してください。",
   "updateSystemInstallHint": "このアプリの更新には、元のインストール方法を使ってください。",
-  "updatePreparing": "すべてのウインドウの未保存セッションを保存しています…"
+  "updatePreparing": "すべてのウインドウの未保存セッションを保存しています…",
+  "errorConditionFailed": "リモートファイルが変更されました。再度同期してください。",
+  "errorAuthFailed": "認証に失敗しました。認証情報を確認してください。",
+  "errorNetworkError": "ネットワーク接続に失敗しました。"
 }

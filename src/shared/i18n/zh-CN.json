@@ -575,5 +575,8 @@
   "updateSetupHint": "使用 Windows Setup 安装 Mivark，即可在应用内更新。",
   "updateApplicationsHint": "请将 Mivark 拖入「应用程序」，再从「应用程序」打开。",
   "updateSystemInstallHint": "此安装请继续使用原安装方式更新。",
-  "updatePreparing": "正在保存所有窗口的未保存会话…"
+  "updatePreparing": "正在保存所有窗口的未保存会话…",
+  "errorConditionFailed": "远端文件已更改，请重新同步。",
+  "errorAuthFailed": "身份验证失败，请检查凭据。",
+  "errorNetworkError": "网络连接失败。"
 }
