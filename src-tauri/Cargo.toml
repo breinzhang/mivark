@@ -29,7 +29,7 @@ regex = "1"
 notify = "8.2.1"
 rand = "0.10.3"
 tauri-plugin-single-instance = "2.5.5"
-tokio = { version = "1.54.1", features = ["sync", "time", "fs", "io-util"] }
+tokio = { version = "1.54.1", features = ["sync", "time", "fs", "io-util", "net", "rt", "macros"] }
 trash = "5.4.0"
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
@@ -42,6 +42,26 @@ semver = "1.0.28"
 tempfile = "3.27.0"
 flate2 = "1.1.10"
 tar = "0.4.46"
+opendal = { version = "0.60", default-features = false, features = [
+  "services-s3",
+  "services-webdav",
+  "services-gdrive",
+  "http-transport-reqwest-rustls-no-provider",
+  "executors-tokio",
+  "layers-retry",
+  "layers-timeout",
+  "layers-concurrent-limit",
+  "reqsign-rustcrypto",
+] }
+opendal-http-transport-reqwest = { version = "0.60", default-features = false, features = [
+  "rustls-no-provider",
+] }
+ignore = "0.4"
+unicode-normalization = "0.1"
+keyring-core = "1"
+
+[dev-dependencies]
+keyring-core = { version = "1", features = ["sample"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -61,8 +81,10 @@ objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSEvent", "NSGraphicsContext", "NSLayoutAnchor", "NSLayoutConstraint", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSEnumerator", "NSObject", "NSProcessInfo"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56.0"
+windows-native-keyring-store = "1"
 same-file = "1.0.6"
 windows = { version = "0.62.2", features = ["Win32_Globalization", "Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
