@@ -11,7 +11,7 @@ use reqwest::Client;
 use rustls::crypto::CryptoProvider;
 use sha2::{Digest, Sha256};
 
-use super::config::{S3Settings, SourceConfig, SourceKind};
+use super::config::{ProbedCapabilities, S3Settings, SourceConfig, SourceKind};
 use super::ignore::IgnoreRules;
 use super::params::{
     CONNECT_TIMEOUT, META_DEVICE, META_MTIME, META_SHA256, OPERATION_TIMEOUT, READ_TIMEOUT,
@@ -47,6 +47,16 @@ pub struct Capabilities {
     pub recursive_list: bool,
 }
 
+impl From<ProbedCapabilities> for Capabilities {
+    fn from(probed: ProbedCapabilities) -> Self {
+        Self {
+            user_metadata: probed.user_metadata,
+            conditional_write: probed.conditional_write,
+            recursive_list: probed.recursive_list,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub enum WriteCondition {
@@ -66,6 +76,9 @@ pub struct WriteMeta {
 pub struct RemoteList {
     pub entries: Vec<RemoteEntry>,
     pub skipped: Vec<Skipped>,
+    /// The remote prefix does not exist, as for a project that was never
+    /// synced. Distinct from an existing prefix that happens to be empty.
+    pub absent: bool,
 }
 
 /// `Ok(None)` means the remote file was removed by another device between
@@ -235,8 +248,12 @@ pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> Remote
         }
         let page = match op.list_with(&dir).recursive(recursive).await {
             Ok(page) => page,
-            // A project that was never synced has no remote prefix yet.
-            Err(error) if dir.is_empty() && error.kind() == ErrorKind::NotFound => break,
+            // A project that was never synced has no remote prefix yet. The
+            // caller tells that apart from a listing by `absent`.
+            Err(error) if dir.is_empty() && error.kind() == ErrorKind::NotFound => {
+                list.absent = true;
+                break;
+            }
             Err(error) => return Err(map_error(error)),
         };
         for entry in page {
