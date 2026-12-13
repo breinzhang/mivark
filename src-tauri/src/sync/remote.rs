@@ -1,13 +1,79 @@
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use opendal::ErrorKind;
 use opendal::Operator;
+use opendal::services::S3;
 use opendal_http_transport_reqwest::ReqwestTransport;
 use reqwest::Client;
 use rustls::crypto::CryptoProvider;
+use sha2::{Digest, Sha256};
 
+use super::config::{S3Settings, SourceConfig, SourceKind};
+use super::ignore::IgnoreRules;
 use super::params::{
-    CONNECT_TIMEOUT, OPERATION_TIMEOUT, READ_TIMEOUT, RETRY_FACTOR, RETRY_MAX_DELAY,
-    RETRY_MIN_DELAY, RETRY_TIMES,
+    CONNECT_TIMEOUT, META_DEVICE, META_MTIME, META_SHA256, OPERATION_TIMEOUT, READ_TIMEOUT,
+    RETRY_FACTOR, RETRY_MAX_DELAY, RETRY_MIN_DELAY, RETRY_TIMES,
 };
+use super::relpath::RelPath;
+use super::scan::{SkipReason, Skipped, case_keys_in_conflict, in_case_conflict};
 use crate::error::{FileError, FileErrorCode};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteEntry {
+    pub path: RelPath,
+    pub size: u64,
+    pub tag: Option<String>,
+    pub modified_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteMeta {
+    pub tag: Option<String>,
+    pub size: u64,
+    pub modified_ms: Option<i64>,
+    pub sha256: Option<String>,
+    pub mtime_ms: Option<i64>,
+    pub device: Option<String>,
+}
+
+/// What a source was found to support; a missing probe assumes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub user_metadata: bool,
+    pub conditional_write: bool,
+    pub recursive_list: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub enum WriteCondition {
+    CreateOnly,
+    Replace { if_match: String },
+    Unconditional,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteMeta {
+    pub sha256: String,
+    pub mtime_ms: i64,
+    pub device: String,
+}
+
+#[derive(Debug, Default)]
+pub struct RemoteList {
+    pub entries: Vec<RemoteEntry>,
+    pub skipped: Vec<Skipped>,
+}
+
+/// `Ok(None)` means the remote file was removed by another device between
+/// the listing and this call.
+pub type RemoteResult<T> = Result<Option<T>, FileError>;
+
+const READ_CHUNK: usize = 4 * 1024 * 1024;
+const WRITE_CHUNK: usize = 8 * 1024 * 1024;
+const SMALL_WRITE_LIMIT: u64 = 8 * 1024 * 1024;
 
 fn install_ring_provider() -> Result<(), FileError> {
     #[allow(
@@ -43,7 +109,6 @@ fn http_client() -> Result<Client, FileError> {
         })
 }
 
-#[allow(dead_code, reason = "Called by build_operator in M1 (T1.7).")]
 pub fn init_opendal() -> Result<(), FileError> {
     static INIT: std::sync::OnceLock<Result<(), FileError>> = std::sync::OnceLock::new();
     INIT.get_or_init(|| {
@@ -55,7 +120,6 @@ pub fn init_opendal() -> Result<(), FileError> {
     .clone()
 }
 
-#[allow(dead_code, reason = "Called by build_operator in M1 (T1.7).")]
 pub fn wrap_operator(op: Operator, concurrency: usize) -> Operator {
     op.layer(
         opendal::layers::RetryLayer::new()
@@ -72,11 +136,540 @@ pub fn wrap_operator(op: Operator, concurrency: usize) -> Operator {
     .layer(opendal::layers::ConcurrentLimitLayer::new(concurrency))
 }
 
+/// Joins the remote root and the project name into the prefix every call
+/// addresses, so no caller can reach another project's files.
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub fn remote_prefix(source_root: &str, project_remote_name: &str) -> String {
+    let project = project_remote_name.trim_matches('/');
+    match source_root.trim_matches('/') {
+        "" => project.to_owned(),
+        root => format!("{root}/{project}"),
+    }
+}
+
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub fn build_operator(
+    source: &SourceConfig,
+    project_remote_name: &str,
+    secret: &str,
+    concurrency: usize,
+) -> Result<Operator, FileError> {
+    init_opendal()?;
+    let settings = match (source.kind, source.s3.as_ref()) {
+        (SourceKind::S3, Some(settings)) => settings,
+        _ => {
+            return Err(FileError::new(
+                FileErrorCode::InvalidPath,
+                format!("source {} is not an S3 source", source.id),
+                false,
+            ));
+        }
+    };
+    let builder = s3_builder(settings, &source.root, project_remote_name, secret);
+    let op = Operator::new(builder).map_err(map_error)?;
+    Ok(wrap_operator(op, concurrency))
+}
+
+fn s3_builder(
+    settings: &S3Settings,
+    source_root: &str,
+    project_remote_name: &str,
+    secret: &str,
+) -> S3 {
+    let builder = S3::default()
+        .root(&remote_prefix(source_root, project_remote_name))
+        .bucket(&settings.bucket)
+        .endpoint(&settings.endpoint)
+        .region(&settings.region)
+        .access_key_id(&settings.access_key_id)
+        .secret_access_key(secret)
+        .disable_config_load()
+        .disable_ec2_metadata();
+    match settings.path_style {
+        true => builder,
+        false => builder.enable_virtual_host_style(),
+    }
+}
+
+/// Maps an OpenDAL error onto the categories the execution layer branches on.
+pub fn map_error(error: opendal::Error) -> FileError {
+    // The OpenDAL message carries the request URL, which may include a signed
+    // query string, so only the category is repeated here.
+    let kind = error.kind();
+    let code = match kind {
+        ErrorKind::ConditionNotMatch => FileErrorCode::ConditionFailed,
+        ErrorKind::PermissionDenied => FileErrorCode::AuthFailed,
+        ErrorKind::NotFound => FileErrorCode::NotFound,
+        _ if error.is_temporary() => FileErrorCode::NetworkError,
+        _ => FileErrorCode::Unknown,
+    };
+    FileError::new(code, format!("remote storage reported {kind}"), false)
+}
+
+fn unix_ms(time: opendal::raw::Timestamp) -> i64 {
+    let system: SystemTime = time.into();
+    match system.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_millis() as i64,
+        Err(before) => -(before.duration().as_millis() as i64),
+    }
+}
+
+fn parse_ms(value: &str) -> Option<i64> {
+    value.parse().ok()
+}
+
+fn io_failed(path: &Path, error: &std::io::Error) -> FileError {
+    crate::error::io_error(&path.to_string_lossy(), error)
+}
+
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> RemoteResult<RemoteList> {
+    let mut list = RemoteList::default();
+    let mut found = Vec::new();
+    let mut pending = vec![String::new()];
+    while let Some(dir) = pending.pop() {
+        let page = op
+            .list_with(&dir)
+            .recursive(recursive)
+            .await
+            .map_err(map_error)?;
+        for entry in page {
+            let key = entry.path().to_owned();
+            let is_dir = key.ends_with('/');
+            let Ok(rel) = RelPath::from_remote(key.trim_matches('/')) else {
+                push_skipped(
+                    &mut list,
+                    key.trim_end_matches('/'),
+                    SkipReason::InvalidName,
+                );
+                continue;
+            };
+            if rules.is_ignored_path(&rel, is_dir) {
+                continue;
+            }
+            match is_dir {
+                true => {
+                    if !recursive {
+                        pending.push(key);
+                    }
+                }
+                false => found.push(remote_entry(rel, &entry)),
+            }
+        }
+    }
+    let paths = found
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect::<Vec<_>>();
+    let conflicts = case_keys_in_conflict(&paths);
+    for entry in found {
+        match in_case_conflict(&entry.path, &conflicts) {
+            true => push_skipped(&mut list, entry.path.as_str(), SkipReason::CaseConflict),
+            false => list.entries.push(entry),
+        }
+    }
+    list.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    list.skipped.sort_by(|a, b| a.path.cmp(&b.path));
+    list.skipped.dedup_by(|a, b| a.path == b.path);
+    Ok(Some(list))
+}
+
+fn remote_entry(path: RelPath, entry: &opendal::Entry) -> RemoteEntry {
+    let meta = entry.metadata();
+    RemoteEntry {
+        path,
+        size: meta.content_length(),
+        tag: meta.etag().map(str::to_owned),
+        modified_ms: meta.last_modified().map(unix_ms),
+    }
+}
+
+fn push_skipped(list: &mut RemoteList, path: &str, reason: SkipReason) {
+    list.skipped.push(Skipped {
+        path: path.to_owned(),
+        reason,
+    });
+}
+
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub async fn stat_meta(op: &Operator, path: &RelPath) -> RemoteResult<RemoteMeta> {
+    let Some(meta) = stat(op, path).await? else {
+        return Ok(None);
+    };
+    let user = meta.user_metadata();
+    let value = |key: &str| user.as_ref().and_then(|values| values.get(key));
+    Ok(Some(RemoteMeta {
+        tag: meta.etag().map(str::to_owned),
+        size: meta.content_length(),
+        modified_ms: meta.last_modified().map(unix_ms),
+        sha256: value(META_SHA256).map(str::to_owned),
+        mtime_ms: value(META_MTIME).and_then(parse_ms),
+        device: value(META_DEVICE).map(str::to_owned),
+    }))
+}
+
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub async fn read_to_file(op: &Operator, path: &RelPath, tmp_path: &Path) -> RemoteResult<String> {
+    // The listing is only a snapshot, so the object is checked again before a
+    // temporary file is created for it.
+    let Some(meta) = stat(op, path).await? else {
+        return Ok(None);
+    };
+    let reader = op
+        .reader_with(path.as_str())
+        .chunk(READ_CHUNK)
+        .await
+        .map_err(map_error)?;
+    let mut file = std::fs::File::create(tmp_path).map_err(|error| io_failed(tmp_path, &error))?;
+    let mut hasher = Sha256::new();
+    let mut written = 0u64;
+    loop {
+        // An open range lets the service return at most one chunk and an empty
+        // one past the end, where a bounded range would be rejected.
+        let chunk = reader.read(written..).await.map_err(map_error)?;
+        if chunk.is_empty() {
+            break;
+        }
+        file.write_all(chunk.to_bytes().as_ref())
+            .map_err(|error| io_failed(tmp_path, &error))?;
+        hasher.update(chunk.to_bytes().as_ref());
+        written += chunk.len() as u64;
+    }
+    file.sync_all()
+        .map_err(|error| io_failed(tmp_path, &error))?;
+    if written != meta.content_length() {
+        // The object changed while it streamed, so neither its bytes nor its
+        // hash describe what the listing saw.
+        let _ = std::fs::remove_file(tmp_path);
+        return Err(FileError::new(
+            FileErrorCode::Unknown,
+            format!("{} changed while it was downloaded", path.as_str()),
+            true,
+        ));
+    }
+    Ok(Some(hex::encode(hasher.finalize())))
+}
+
+async fn stat(op: &Operator, path: &RelPath) -> Result<Option<opendal::Metadata>, FileError> {
+    match op.stat(path.as_str()).await {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(map_error(error)),
+    }
+}
+
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub async fn write_from_file(
+    op: &Operator,
+    path: &RelPath,
+    local: &Path,
+    size: u64,
+    meta: &WriteMeta,
+    cond: WriteCondition,
+    capabilities: Capabilities,
+) -> RemoteResult<RemoteMeta> {
+    let file = std::fs::File::open(local).map_err(|error| io_failed(local, &error))?;
+    let write = WriteRequest {
+        path,
+        local,
+        size,
+        meta,
+        cond,
+        capabilities,
+    };
+    let metadata = match size > SMALL_WRITE_LIMIT {
+        true => write_streamed(op, &write, file).await?,
+        false => write_small(op, &write, file).await?,
+    };
+    // A write can come back without a tag, and the next run compares by tag.
+    let Some(tag) = metadata.etag().filter(|tag| !tag.is_empty()) else {
+        return stat_meta(op, path).await;
+    };
+    Ok(Some(RemoteMeta {
+        tag: Some(tag.to_owned()),
+        size: metadata.content_length(),
+        modified_ms: metadata.last_modified().map(unix_ms),
+        sha256: Some(meta.sha256.clone()),
+        mtime_ms: Some(meta.mtime_ms),
+        device: Some(meta.device.clone()),
+    }))
+}
+
+struct WriteRequest<'a> {
+    path: &'a RelPath,
+    local: &'a Path,
+    size: u64,
+    meta: &'a WriteMeta,
+    cond: WriteCondition,
+    capabilities: Capabilities,
+}
+
+async fn write_small(
+    op: &Operator,
+    request: &WriteRequest<'_>,
+    mut file: std::fs::File,
+) -> Result<opendal::Metadata, FileError> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| io_failed(request.local, &error))?;
+    let write = op.write_with(request.path.as_str(), bytes);
+    let write = match request.capabilities.user_metadata {
+        true => write.user_metadata(user_metadata(request.meta)),
+        false => write,
+    };
+    let write = match &request.cond {
+        WriteCondition::CreateOnly if request.capabilities.conditional_write => {
+            write.if_not_exists(true)
+        }
+        WriteCondition::Replace { if_match } if request.capabilities.conditional_write => {
+            write.if_match(if_match)
+        }
+        _ => write,
+    };
+    write.await.map_err(map_error)
+}
+
+async fn write_streamed(
+    op: &Operator,
+    request: &WriteRequest<'_>,
+    mut file: std::fs::File,
+) -> Result<opendal::Metadata, FileError> {
+    let writer = op.writer_with(request.path.as_str()).chunk(WRITE_CHUNK);
+    let writer = match request.capabilities.user_metadata {
+        true => writer.user_metadata(user_metadata(request.meta)),
+        false => writer,
+    };
+    let writer = match &request.cond {
+        WriteCondition::CreateOnly if request.capabilities.conditional_write => {
+            writer.if_not_exists(true)
+        }
+        WriteCondition::Replace { if_match } if request.capabilities.conditional_write => {
+            writer.if_match(if_match)
+        }
+        _ => writer,
+    };
+    let mut writer = writer.await.map_err(map_error)?;
+    let mut remaining = request.size;
+    while remaining > 0 {
+        let wanted = remaining.min(WRITE_CHUNK as u64) as usize;
+        // The writer takes ownership of each part, so the buffer is not reused.
+        let mut part = vec![0u8; wanted];
+        file.read_exact(&mut part)
+            .map_err(|error| io_failed(request.local, &error))?;
+        // A failed part leaves the upload half open on the service, so it is
+        // aborted before the error is returned.
+        if let Err(error) = writer.write(part).await {
+            writer.abort().await.map_err(map_error)?;
+            return Err(map_error(error));
+        }
+        remaining -= wanted as u64;
+    }
+    writer.close().await.map_err(map_error)
+}
+
+fn user_metadata(meta: &WriteMeta) -> Vec<(String, String)> {
+    vec![
+        (META_SHA256.into(), meta.sha256.clone()),
+        (META_MTIME.into(), meta.mtime_ms.to_string()),
+        (META_DEVICE.into(), meta.device.clone()),
+    ]
+}
+
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub async fn delete(
+    op: &Operator,
+    path: &RelPath,
+    if_match: Option<&str>,
+    capabilities: Capabilities,
+) -> RemoteResult<()> {
+    let call = op.delete_with(path.as_str());
+    let call = match if_match.filter(|_| capabilities.conditional_write) {
+        Some(tag) => call.if_match(tag),
+        None => call,
+    };
+    match call.await {
+        Ok(()) => Ok(Some(())),
+        // Already gone is the state this call wanted.
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(map_error(error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use opendal::services::Memory;
 
     use super::*;
+
+    fn rel(key: &str) -> RelPath {
+        RelPath::from_remote(key).unwrap()
+    }
+
+    #[test]
+    fn remote_prefix_joins_root_and_project_without_double_slashes() {
+        assert_eq!(remote_prefix("", "notes"), "notes");
+        assert_eq!(remote_prefix("/team/", "/notes/"), "team/notes");
+        assert_eq!(remote_prefix("", ""), "");
+    }
+
+    #[test]
+    fn errors_map_onto_the_categories_the_executor_branches_on() {
+        let cases = [
+            (ErrorKind::ConditionNotMatch, FileErrorCode::ConditionFailed),
+            (ErrorKind::PermissionDenied, FileErrorCode::AuthFailed),
+            (ErrorKind::NotFound, FileErrorCode::NotFound),
+            (ErrorKind::Unsupported, FileErrorCode::Unknown),
+            (ErrorKind::ConfigInvalid, FileErrorCode::Unknown),
+        ];
+        for (kind, expected) in cases {
+            let error = map_error(opendal::Error::new(kind, "secret detail"));
+            assert_eq!(error.code, expected, "{kind}");
+            assert!(!error.message.contains("secret detail"), "{kind}");
+            assert!(!error.recoverable, "{kind}");
+        }
+        let network = map_error(
+            opendal::Error::new(ErrorKind::Unexpected, "secret detail").with_temporary(true),
+        );
+        assert_eq!(network.code, FileErrorCode::NetworkError);
+    }
+
+    #[tokio::test]
+    async fn list_filters_directories_ignored_paths_and_case_conflicts() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join(".mivarkignore"), ".git/\nsecret/\n").unwrap();
+        let rules = IgnoreRules::load(project.path());
+        for key in [
+            "notes/a.md",
+            "notes/A.md",
+            "notes/keep.md",
+            "notes/.git/config",
+            "secret/token.md",
+        ] {
+            op.write(key, "x").await.unwrap();
+        }
+
+        let listed = list(&op, &rules, true).await.unwrap().unwrap();
+
+        let paths = listed
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["notes/keep.md"]);
+        let skipped = listed
+            .skipped
+            .iter()
+            .map(|skipped| (skipped.path.as_str(), skipped.reason))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            skipped,
+            [
+                ("notes/A.md", SkipReason::CaseConflict),
+                ("notes/a.md", SkipReason::CaseConflict),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn listing_level_by_level_matches_the_recursive_listing() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let rules = IgnoreRules::with_default_template();
+        for key in ["a.md", "notes/b.md", "notes/deep/c.md", "node_modules/d.js"] {
+            op.write(key, "x").await.unwrap();
+        }
+
+        let recursive = list(&op, &rules, true).await.unwrap().unwrap();
+        let level_by_level = list(&op, &rules, false).await.unwrap().unwrap();
+
+        assert_eq!(recursive.entries, level_by_level.entries);
+        assert_eq!(recursive.skipped, level_by_level.skipped);
+    }
+
+    #[tokio::test]
+    async fn stat_reads_the_sync_metadata_and_tolerates_a_missing_file() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let path = rel("a.md");
+        op.write_with(path.as_str(), "hello")
+            .user_metadata([
+                (META_SHA256.to_string(), "abc".to_string()),
+                (META_MTIME.to_string(), "1700000000123".to_string()),
+                (META_DEVICE.to_string(), "device-1".to_string()),
+            ])
+            .await
+            .unwrap();
+
+        let meta = stat_meta(&op, &path).await.unwrap().unwrap();
+
+        assert_eq!(meta.size, 5);
+        assert_eq!(meta.sha256.as_deref(), Some("abc"));
+        assert_eq!(meta.mtime_ms, Some(1_700_000_000_123));
+        assert_eq!(meta.device.as_deref(), Some("device-1"));
+        assert_eq!(meta.tag, None, "the in-memory backend reports no tag");
+        assert_eq!(stat_meta(&op, &rel("missing.md")).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn read_streams_the_content_and_returns_its_hash() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let path = rel("big.bin");
+        let body: Vec<u8> = (0..9 * 1024 * 1024u32).map(|index| index as u8).collect();
+        op.write(path.as_str(), body.clone()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".mivark-sync-tmp-0123456789abcdef");
+
+        let sha256 = read_to_file(&op, &path, &tmp).await.unwrap().unwrap();
+
+        assert_eq!(sha256, crate::files::sha256_hex(&body));
+        assert_eq!(std::fs::read(&tmp).unwrap(), body);
+        assert_eq!(
+            read_to_file(&op, &rel("missing.md"), &tmp).await.unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn write_stores_metadata_and_reads_back_the_tag() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let path = rel("a.md");
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("a.md");
+        std::fs::write(&local, "hello").unwrap();
+        let meta = WriteMeta {
+            sha256: crate::files::sha256_hex(b"hello"),
+            mtime_ms: 1_700_000_000_000,
+            device: "device-1".into(),
+        };
+        let capabilities = Capabilities {
+            user_metadata: true,
+            conditional_write: true,
+            recursive_list: true,
+        };
+
+        let written = write_from_file(
+            &op,
+            &path,
+            &local,
+            5,
+            &meta,
+            WriteCondition::CreateOnly,
+            capabilities,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(written.sha256.as_deref(), Some(meta.sha256.as_str()));
+        assert_eq!(
+            stat_meta(&op, &path)
+                .await
+                .unwrap()
+                .unwrap()
+                .device
+                .as_deref(),
+            Some("device-1")
+        );
+    }
 
     #[tokio::test]
     #[ignore = "needs network access"]
