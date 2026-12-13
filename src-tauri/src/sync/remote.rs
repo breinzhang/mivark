@@ -1,7 +1,12 @@
+use opendal::{Buffer, HttpBody, HttpTransport, HttpTransporter, OperationContext};
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::http::{Request, Response};
+use tokio::time::Instant;
 
 use opendal::ErrorKind;
 use opendal::Operator;
@@ -159,6 +164,61 @@ pub fn remote_prefix(source_root: &str, project_remote_name: &str) -> String {
     }
 }
 
+struct RateLimitedTransport {
+    transport: ReqwestTransport,
+    next: Arc<tokio::sync::Mutex<Instant>>,
+    interval: Duration,
+}
+
+impl RateLimitedTransport {
+    fn new(id: &str, rpm: u32) -> Result<Self, FileError> {
+        type Clock = Arc<tokio::sync::Mutex<Instant>>;
+        static CLOCKS: LazyLock<Mutex<HashMap<String, Clock>>> = LazyLock::new(Mutex::default);
+        let interval = request_interval(rpm)?;
+        let transport = ReqwestTransport::new(http_client()?);
+        let mut clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        clocks.retain(|_, clock| {
+            Arc::strong_count(clock) > 1
+                || clock.try_lock().is_ok_and(|next| *next > Instant::now())
+        });
+        let next = clocks
+            .entry(id.into())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(Instant::now())))
+            .clone();
+        Ok(Self {
+            transport,
+            next,
+            interval,
+        })
+    }
+
+    async fn acquire(&self) {
+        let mut next = self.next.lock().await;
+        tokio::time::sleep_until(*next).await;
+        *next = Instant::now() + self.interval;
+    }
+}
+
+fn request_interval(rpm: u32) -> Result<Duration, FileError> {
+    if rpm == 0 {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            "invalid request limit",
+            false,
+        ));
+    }
+    Ok(Duration::from_nanos(
+        60_000_000_000u64.div_ceil(u64::from(rpm)),
+    ))
+}
+
+impl HttpTransport for RateLimitedTransport {
+    async fn fetch(&self, request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
+        self.acquire().await;
+        self.transport.fetch(request).await
+    }
+}
+
 pub fn build_operator(
     source: &SourceConfig,
     project_remote_name: &str,
@@ -166,12 +226,47 @@ pub fn build_operator(
     concurrency: usize,
 ) -> Result<Operator, FileError> {
     init_opendal()?;
+    if source.kind == SourceKind::Webdav
+        && let Some(settings) = &source.webdav
+    {
+        let builder = opendal::services::Webdav::default()
+            .endpoint(&settings.endpoint)
+            .username(&settings.username)
+            .password(secret)
+            .root(&remote_prefix(&source.root, project_remote_name))
+            .disable_depth_infinity(settings.disable_depth_infinity);
+        let mut op = Operator::new(builder).map_err(map_error)?;
+        if let Some(rpm) = settings.max_requests_per_minute {
+            let transport = RateLimitedTransport::new(&source.id, rpm)?;
+            op = op.with_context(
+                OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
+            );
+        }
+        if let Some(probed) = source.capabilities {
+            op = op.layer(opendal::layers::CapabilityOverrideLayer::new(
+                move |mut cap| {
+                    if !probed.user_metadata {
+                        cap = cap.with_write_with_user_metadata(false);
+                    }
+                    if !probed.conditional_write {
+                        cap = cap
+                            .with_write_with_if_match(false)
+                            .with_write_with_if_none_match(false)
+                            .with_write_with_if_not_exists(false)
+                            .with_delete_with_if_match(false);
+                    }
+                    cap
+                },
+            ));
+        }
+        return Ok(wrap_operator(op, source.concurrency(concurrency)));
+    }
     let settings = match (source.kind, source.s3.as_ref()) {
         (SourceKind::S3, Some(settings)) => settings,
         _ => {
             return Err(FileError::new(
                 FileErrorCode::InvalidPath,
-                format!("source {} is not an S3 source", source.id),
+                format!("source {} has unsupported sync settings", source.id),
                 false,
             ));
         }
@@ -557,6 +652,18 @@ pub async fn delete(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn requests_share_one_token_per_interval() {
+        assert_eq!(request_interval(20).unwrap(), Duration::from_secs(3));
+        assert!(request_interval(0).is_err());
+        let first = RateLimitedTransport::new("test", 6000).unwrap();
+        let second = RateLimitedTransport::new("test", 6000).unwrap();
+        let start = Instant::now();
+        first.acquire().await;
+        second.acquire().await;
+        assert!(start.elapsed() >= Duration::from_millis(10));
+    }
+
     use opendal::services::Memory;
 
     use super::*;
