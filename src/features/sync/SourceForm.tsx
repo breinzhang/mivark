@@ -1,3 +1,4 @@
+import { stepText } from './syncMessages';
 import { useState, useRef } from 'react';
 import { useTranslation } from '../../shared/i18n/react';
 import {
@@ -95,8 +96,8 @@ export function SourceForm({ source, close }: { source: SourceView | null; close
               value={s3.preset}
               onChange={(e) => preset(e.target.value as S3Preset)}
             >
-              <option value="aws">AWS</option>
-              <option value="cloudflareR2">Cloudflare R2</option>
+              <option value="aws">{t('syncAws')}</option>
+              <option value="cloudflareR2">{t('syncR2')}</option>
               <option value="custom">{t('syncCustom')}</option>
             </select>
           </label>
@@ -171,10 +172,9 @@ export function SourceForm({ source, close }: { source: SourceView | null; close
         {failed && <p role="alert">{t('syncFailed')}</p>}
         {report && (
           <ul role="status">
+            <li>{t(report.ok ? 'syncConnectionOk' : 'syncFailed')}</li>
             {report.steps.map((step) => (
-              <li key={step.name}>
-                {step.name} · {t(step.ok ? 'syncPass' : 'syncFail')} {step.message}
-              </li>
+              <li key={step.name}>{stepText(t, step)}</li>
             ))}
           </ul>
         )}
