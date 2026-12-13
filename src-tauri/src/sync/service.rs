@@ -949,6 +949,7 @@ impl SyncService {
             concurrency: config.limits.concurrency,
             workspace_files: self.inner.workspace_files.clone(),
             cancel,
+            before_commit_hook: None,
         };
         let events = AppEvents {
             app: self.app.clone(),
