@@ -1,0 +1,44 @@
+.sync-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.sync-actions button,
+.sync-panel button {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+}
+.sync-actions button:hover,
+.sync-panel button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sync-source {
+  overflow-wrap: anywhere;
+  padding-block: 8px;
+  border-top: 1px solid var(--border);
+}
+.sync-form {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sync-form label {
+  display: grid;
+  grid-template-columns: minmax(6em, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: center;
+  margin-block: 6px;
+}
+.sync-form input[readonly] {
+  background: var(--bg-chrome);
+}
+.sync-form input[type='checkbox'] {
+  justify-self: start;
+}
