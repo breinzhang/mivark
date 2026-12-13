@@ -125,6 +125,7 @@ export interface SyncConfirmRequest {
 
 /** What `mivark://sync-status` carries; `lastError` and `lastRun` are left out when absent. */
 export interface SyncStatusEvent {
+  jobId: string | null;
   root: string;
   sourceId: string;
   state: SyncState;
@@ -134,6 +135,7 @@ export interface SyncStatusEvent {
 }
 
 export interface ProjectSyncStatus {
+  jobId: string | null;
   root: string;
   sourceId: string;
   state: SyncState;

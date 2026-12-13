@@ -940,6 +940,7 @@ impl SyncService {
         let status = statuses
             .entry(root.clone())
             .or_insert_with(|| idle_status(&root));
+        status.job_id = None;
         status.source_id = source_id.clone();
         status.progress = SyncProgress::default();
         match &outcome {
@@ -1017,6 +1018,7 @@ impl SyncService {
             before_commit_hook: None,
         };
         let events = AppEvents {
+            job_id: job_id.to_owned(),
             app: self.app.clone(),
             root: root.to_owned(),
             source_id: source_id.to_owned(),
@@ -1035,6 +1037,7 @@ impl SyncService {
         let _ = self.app.emit(
             STATUS_EVENT,
             StatusEvent {
+                job_id: status.job_id.as_deref(),
                 root: &status.root,
                 source_id: &status.source_id,
                 state: status.state,
@@ -1111,6 +1114,7 @@ enum Manual {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StatusEvent<'a> {
+    job_id: Option<&'a str>,
     root: &'a str,
     source_id: &'a str,
     state: SyncState,
@@ -1123,6 +1127,7 @@ struct StatusEvent<'a> {
 
 /// Reports a run to the windows, and routes its confirmation request.
 struct AppEvents {
+    job_id: String,
     app: AppHandle,
     root: String,
     source_id: String,
@@ -1140,11 +1145,13 @@ impl AppEvents {
         let status = statuses
             .entry(self.root.clone())
             .or_insert_with(|| idle_status(&self.root));
+        status.job_id = Some(self.job_id.clone());
         status.source_id = self.source_id.clone();
         change(status);
         let _ = self.app.emit(
             STATUS_EVENT,
             StatusEvent {
+                job_id: status.job_id.as_deref(),
                 root: &status.root,
                 source_id: &status.source_id,
                 state: status.state,
@@ -1229,6 +1236,7 @@ fn unix_millis(now: SystemTime) -> i64 {
 
 fn idle_status(root: &str) -> ProjectSyncStatus {
     ProjectSyncStatus {
+        job_id: None,
         root: root.to_owned(),
         source_id: String::new(),
         state: SyncState::Idle,

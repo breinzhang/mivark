@@ -1,3 +1,4 @@
+import { SyncStatus } from '../features/sync/SyncStatus';
 import { useLocale, useTranslation } from '../shared/i18n/react';
 import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../documents/store';
@@ -80,6 +81,7 @@ export function StatusBar(): React.ReactElement {
         <UpdateStatus />
       </div>
       <div className="status-right">
+        <SyncStatus />
         <span className="status-document" title={details}>
           {details}
         </span>
