@@ -173,6 +173,18 @@ impl Scheduler {
         }
     }
 
+    fn remove_matching(&mut self, matches: impl Fn(&ScheduleKey) -> bool) {
+        let keys: Vec<_> = self
+            .phases
+            .keys()
+            .filter(|key| matches(key))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.remove(&key);
+        }
+    }
+
     /// Forgets a project that no longer syncs automatically.
     pub fn remove(&mut self, key: &ScheduleKey) {
         self.phases.remove(key);
@@ -288,6 +300,22 @@ mod tests {
             root: "/notes".into(),
             source_id: "src_a".into(),
         }
+    }
+
+    #[test]
+    fn cancellation_removes_only_matching_schedules() {
+        let mut scheduler = Scheduler::new();
+        let other = ScheduleKey {
+            root: "/other".into(),
+            ..key()
+        };
+        scheduler.request(&key());
+        scheduler.request(&other);
+        scheduler.remove_matching(|k| k.root == key().root);
+        assert_eq!(scheduler.take_due(clock()), Some(other.clone()));
+        scheduler.request(&other);
+        scheduler.remove_matching(|k| k.source_id == key().source_id);
+        assert!(scheduler.phases.is_empty());
     }
 
     /// A fixed clock: tests compare instants instead of racing one.
@@ -730,6 +758,31 @@ impl SyncService {
         self.inner.jobs.cancel(job_id)
     }
 
+    pub fn cancel_project(&self, root: &str) {
+        self.cancel_matching(|key| key.root == root);
+    }
+
+    pub fn cancel_source(&self, source_id: &str) {
+        self.cancel_matching(|key| key.source_id == source_id);
+    }
+
+    fn cancel_matching(&self, matches: impl Fn(&ScheduleKey) -> bool) {
+        let mut scheduler = self.scheduler();
+        scheduler.remove_matching(&matches);
+        self.inner
+            .modes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !matches(key));
+        for (key, id) in self.running().iter() {
+            if matches(key) {
+                self.cancel(id);
+            }
+        }
+        drop(scheduler);
+        self.wake();
+    }
+
     pub fn confirm(&self, job_id: &str, accept: bool) -> bool {
         self.inner.jobs.confirm(job_id, accept)
     }
@@ -919,13 +972,14 @@ impl SyncService {
         mode: SyncMode,
         cancel: Arc<AtomicBool>,
     ) {
-        let outcome = self.run(&job_id, &root, &source_id, mode, cancel).await;
+        let outcome = self
+            .run(&job_id, &root, &source_id, mode, cancel.clone())
+            .await;
         let key = ScheduleKey {
             root: root.clone(),
             source_id: source_id.clone(),
         };
-        self.running().remove(&key);
-        self.inner.jobs.finish(&job_id);
+
         let outcome_kind = match &outcome {
             Ok(outcome) if outcome.cancelled => Outcome::Cancelled,
             Ok(outcome) if outcome.retry_next_run || outcome.downloaded_ignore_file => {
@@ -963,8 +1017,14 @@ impl SyncService {
             }
         }
         drop(statuses);
-        self.scheduler()
-            .finished(&key, outcome_kind, Instant::now());
+        let mut scheduler = self.scheduler();
+        self.running().remove(&key);
+        self.inner.jobs.finish(&job_id);
+        if !cancel.load(std::sync::atomic::Ordering::Relaxed) || scheduler.phases.contains_key(&key)
+        {
+            scheduler.finished(&key, outcome_kind, Instant::now());
+        }
+        drop(scheduler);
         self.publish(&root);
         self.wake();
     }
