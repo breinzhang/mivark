@@ -1,5 +1,6 @@
 mod backup;
 mod config;
+mod exec;
 mod ignore;
 mod params;
 mod plan;
