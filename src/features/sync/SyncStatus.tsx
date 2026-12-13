@@ -1,3 +1,4 @@
+import { syncErrorText } from './syncMessages';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from '../../shared/i18n/react';
 import { useAppStore } from '../../documents/store';
@@ -56,7 +57,13 @@ function Details({ root }: { root: string }) {
       {open && (
         <section className="sync-panel sync-details">
           <strong>{source?.name ?? t('syncTitle')}</strong>
-          {status?.lastError && <p role="alert">{status.lastError}</p>}
+          {status?.lastError && (
+            <p role="alert">
+              {status.state === 'authRequired'
+                ? t('syncAccessDenied')
+                : syncErrorText(t, status.lastError)}
+            </p>
+          )}
           {last && (
             <>
               <p>
@@ -107,7 +114,10 @@ function Details({ root }: { root: string }) {
                   <ul>
                     {last.errors.map(({ path, message }, i) => (
                       <li key={i}>
-                        {path} · {message}
+                        {path} ·{' '}
+                        {message.startsWith('remote storage')
+                          ? syncErrorText(t, message)
+                          : t('syncFileFailure')}
                       </li>
                     ))}
                   </ul>

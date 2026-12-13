@@ -42,7 +42,7 @@ export function SyncSettings() {
         <>
           {config?.sources.map((source) => (
             <div className="sync-source" key={source.id}>
-              <strong>{source.name}</strong> · {source.kind.toUpperCase()} ·{' '}
+              <strong>{source.name}</strong> · {source.kind === 's3' ? t('syncS3') : source.kind} ·{' '}
               {source.id === config.defaultSourceId && <>{t('syncDefault')} · </>}
               {t(source.hasSecret ? 'syncStored' : 'syncMissing')}
               {deleting === source.id ? (
