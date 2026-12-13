@@ -52,7 +52,7 @@ create_bucket() {
   signature="$(printf '%b' "$string_to_sign" | hmac_sha256_hex "$signing_key")"
 
   local status
-  status="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT \
+  status="$(curl -sS --noproxy 127.0.0.1,localhost -o /dev/null -w '%{http_code}' -X PUT \
     -H "x-amz-date: ${amz_date}" \
     -H "x-amz-content-sha256: ${payload_hash}" \
     -H "Authorization: AWS4-HMAC-SHA256 Credential=${MIVARK_IT_S3_KEY}/${credential_scope}, SignedHeaders=${signed_headers}, Signature=${signature}" \
