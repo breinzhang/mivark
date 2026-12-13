@@ -47,6 +47,9 @@ pub struct SourceInput {
     pub s3: Option<super::config::S3Settings>,
     pub webdav: Option<super::config::WebdavSettings>,
     pub gdrive: Option<super::config::GdriveSettings>,
+    /// What a connection test found about these settings, when one was run.
+    #[serde(default)]
+    pub capabilities: Option<ProbedCapabilities>,
 }
 
 /// One step of a connection test.
@@ -181,15 +184,9 @@ pub fn sync_save_source(
                 .ok_or_else(|| unknown_source(&source.id))?,
         )
     };
-    // A probe describes the settings it measured; it is kept only when the
-    // connection settings did not change.
-    let capabilities = stored
-        .filter(|&index| same_settings(&config.sources[index], &source))
-        .and_then(|index| config.sources[index].capabilities);
+    let (id, capabilities) = merge_capabilities(&config, stored, &source);
     let source = SourceConfig {
-        id: stored
-            .map(|index| config.sources[index].id.clone())
-            .unwrap_or_else(super::config::new_source_id),
+        id,
         name: source.name,
         kind: source.kind,
         root: source.root,
@@ -344,7 +341,13 @@ pub fn sync_set_project(
     service.reload_config();
     broadcast_config(&app, &service);
     if enabled && !was_enabled && config.default_source_id.is_some() {
-        service.run_now(&normalized, None, SyncMode::TwoWay)?;
+        // A run already going takes the request as its rerun, which is
+        // the outcome wanted; it is no failure of turning the sync on.
+        match service.run_now(&normalized, None, SyncMode::TwoWay) {
+            Err(error) if error.code == FileErrorCode::PathExists => {}
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(binding)
 }
@@ -485,27 +488,49 @@ pub fn sync_reveal_backups(
     let backup_root = &service.dirs().backup_root;
     // The folder of a project starts with its hash, which is the first 16
     // characters of the name every backup of it lies below.
-    let stem = super::state::snapshot_key(&root, "");
-    let prefix = format!("{}/", stem.trim_end_matches("__"));
+    let prefix = super::state::snapshot_key(&root, "");
+    if backup_rel_path.is_none() {
+        std::fs::create_dir_all(backup_root)
+            .map_err(|error| io_error(&backup_root.to_string_lossy(), &error))?;
+    }
+    let base = existing(backup_root)?;
     let target = match backup_rel_path {
         None => project_backup_dir(backup_root, &prefix),
-        Some(rel) => {
-            if rel.contains('\\') {
-                return Err(outside_backup());
-            }
-            if !rel.starts_with(&prefix) {
-                return Err(outside_backup());
-            }
-            inside(backup_root, &rel)?
-        }
+        Some(rel) => backup_target(backup_root, &prefix, &base, &rel)?,
     };
-    let base = existing(backup_root)?;
     let target = existing(&target)?;
     if !target.starts_with(&base) {
         return Err(outside_backup());
     }
     tauri_plugin_opener::reveal_item_in_dir(target)
         .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))
+}
+
+/// The path a `backupRelPath` names, below the canonical backup directory.
+/// The first segment must be the project's own folder, so a path of another
+/// project, or a symlink that leaves it, is refused.
+fn backup_target(
+    backup_root: &Path,
+    prefix: &str,
+    base: &Path,
+    rel: &str,
+) -> Result<PathBuf, FileError> {
+    if rel.contains('\\') || !first_segment(rel).starts_with(prefix) {
+        return Err(outside_backup());
+    }
+    let target = existing(&inside(backup_root, rel)?)?;
+    let rest = target.strip_prefix(base).map_err(|_| outside_backup())?;
+    match rest.components().next() {
+        Some(std::path::Component::Normal(part)) if part.to_string_lossy().starts_with(prefix) => {
+            Ok(target)
+        }
+        _ => Err(outside_backup()),
+    }
+}
+
+/// The first segment of a path as the interface sends it.
+fn first_segment(rel: &str) -> &str {
+    rel.split('/').next().unwrap_or("")
 }
 
 /// The one folder of a project below the backup directory. A project synced
@@ -519,10 +544,8 @@ fn project_backup_dir(backup_root: &Path, prefix: &str) -> PathBuf {
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| {
-            path.file_name().is_some_and(|name| {
-                name.to_string_lossy()
-                    .starts_with(prefix.trim_end_matches('/'))
-            })
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
         })
         .collect();
     own.sort();
@@ -755,9 +778,31 @@ async fn probe_object(
     )
 }
 
+/// The id the saved source gets, and the capabilities it is saved with: a
+/// probe the interface sent for the settings as entered, else the ones the
+/// source had when its connection settings did not change.
+fn merge_capabilities(
+    config: &SyncConfig,
+    stored: Option<usize>,
+    input: &SourceInput,
+) -> (String, Option<ProbedCapabilities>) {
+    let stored_source = stored.map(|index| &config.sources[index]);
+    let id = stored_source
+        .map(|source| source.id.clone())
+        .unwrap_or_else(super::config::new_source_id);
+    let capabilities = input.capabilities.or_else(|| {
+        stored_source
+            .filter(|source| same_settings(source, input))
+            .and_then(|source| source.capabilities)
+    });
+    (id, capabilities)
+}
+
+/// Whether two descriptions of a source reach the same storage the same way.
+/// The name is left out: it is a label, and changing it does not invalidate
+/// what a connection test found.
 fn same_settings(stored: &SourceConfig, input: &SourceInput) -> bool {
-    stored.name == input.name
-        && stored.kind == input.kind
+    stored.kind == input.kind
         && stored.root == input.root
         && stored.s3 == input.s3
         && stored.webdav == input.webdav
@@ -778,4 +823,220 @@ fn missing_secret() -> FileError {
         "the secret of this source is missing",
         true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: &str = "/notes/project";
+    const OTHER_ROOT: &str = "/elsewhere";
+    const ENDPOINT: &str = "https://s3.example.com";
+
+    fn prefix() -> String {
+        super::super::state::snapshot_key(ROOT, "")
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mivark-reveal-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A backup directory holding one backup of `ROOT`, below the canonical
+    /// base a reveal works from.
+    fn with_backups(test: impl FnOnce(&Path, &Path)) {
+        let dir = temp_dir();
+        std::fs::create_dir_all(dir.join("backups").join(prefix()).join("20260101-000000"))
+            .unwrap();
+        std::fs::write(
+            dir.join("backups")
+                .join(prefix())
+                .join("20260101-000000/notes.md.local"),
+            b"x",
+        )
+        .unwrap();
+        // The command works from the canonical backup directory.
+        let base = std::fs::canonicalize(dir.join("backups")).unwrap();
+        test(&base, &base.join(prefix()).join("20260101-000000"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn rel_of(prefix: &str) -> String {
+        format!("{prefix}/20260101-000000/notes.md.local")
+    }
+
+    #[test]
+    fn a_backup_of_the_project_is_accepted() {
+        with_backups(|base, backup| {
+            let target = backup_target(base, &prefix(), base, &rel_of(&prefix())).unwrap();
+            assert_eq!(
+                target,
+                std::fs::canonicalize(backup.join("notes.md.local")).unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn the_project_folder_itself_is_accepted() {
+        with_backups(|base, _| {
+            let target = backup_target(base, &prefix(), base, &prefix()).unwrap();
+            assert_eq!(target, base.join(prefix()));
+        });
+    }
+
+    #[test]
+    fn a_path_that_climbs_out_of_the_backup_directory_is_refused() {
+        with_backups(|base, _| {
+            let rel = format!("{}/20260101-000000/../../outside.md", prefix());
+            let error = backup_target(base, &prefix(), base, &rel).unwrap_err();
+            assert_eq!(error.code, FileErrorCode::AssetOutsideRoot);
+        });
+    }
+
+    #[test]
+    fn the_folder_of_another_project_is_refused() {
+        with_backups(|base, _| {
+            let other = super::super::state::snapshot_key(OTHER_ROOT, "");
+            let error = backup_target(base, &prefix(), base, &rel_of(&other)).unwrap_err();
+            assert_eq!(error.code, FileErrorCode::AssetOutsideRoot);
+        });
+    }
+
+    #[test]
+    fn an_absolute_path_and_a_backslash_are_refused() {
+        with_backups(|base, backup| {
+            let _ = backup;
+            let absolute = backup.to_string_lossy().into_owned();
+            assert_eq!(
+                backup_target(base, &prefix(), base, &absolute)
+                    .unwrap_err()
+                    .code,
+                FileErrorCode::AssetOutsideRoot
+            );
+            let slashed = rel_of(&prefix()).replace('/', "\\");
+            assert_eq!(
+                backup_target(base, &prefix(), base, &slashed)
+                    .unwrap_err()
+                    .code,
+                FileErrorCode::AssetOutsideRoot
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_that_leaves_the_project_folder_is_refused() {
+        with_backups(|base, backup| {
+            let elsewhere = temp_dir();
+            std::fs::write(elsewhere.join("secret.md"), b"s").unwrap();
+            std::fs::remove_file(backup.join("notes.md.local")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, backup.join("notes.md.local")).unwrap();
+            let error = backup_target(base, &prefix(), base, &rel_of(&prefix())).unwrap_err();
+            assert_eq!(error.code, FileErrorCode::AssetOutsideRoot);
+            std::fs::remove_dir_all(elsewhere).unwrap();
+        });
+    }
+
+    #[test]
+    fn without_a_backup_path_the_project_folder_is_chosen() {
+        with_backups(|base, backup| {
+            assert_eq!(
+                project_backup_dir(base, &prefix()),
+                backup.parent().unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn without_a_backup_path_several_sources_open_the_backup_directory() {
+        with_backups(|base, _| {
+            // The folder of a second source of the same project.
+            let second = format!("{}src_000000000001", prefix());
+            std::fs::create_dir_all(base.join(&second)).unwrap();
+            assert_eq!(project_backup_dir(base, &prefix()), base);
+        });
+    }
+
+    fn source_input(id: &str, endpoint: &str) -> SourceInput {
+        SourceInput {
+            id: id.to_owned(),
+            name: "Notes".to_owned(),
+            kind: super::super::config::SourceKind::S3,
+            root: "notes".to_owned(),
+            s3: Some(super::super::config::S3Settings {
+                preset: super::super::config::S3Preset::Custom,
+                endpoint: endpoint.to_owned(),
+                region: "us-east-1".to_owned(),
+                bucket: "b".to_owned(),
+                access_key_id: "key".to_owned(),
+                path_style: true,
+            }),
+            webdav: None,
+            gdrive: None,
+            capabilities: None,
+        }
+    }
+
+    fn probed(user_metadata: bool) -> ProbedCapabilities {
+        ProbedCapabilities {
+            user_metadata,
+            conditional_write: true,
+            recursive_list: true,
+        }
+    }
+
+    fn config_with(capabilities: Option<ProbedCapabilities>) -> SyncConfig {
+        let source = SourceConfig {
+            id: "src_0123456789ab".to_owned(),
+            name: "Notes".to_owned(),
+            kind: super::super::config::SourceKind::S3,
+            root: "notes".to_owned(),
+            s3: source_input("", ENDPOINT).s3,
+            webdav: None,
+            gdrive: None,
+            capabilities,
+        };
+        SyncConfig {
+            sources: vec![source],
+            ..SyncConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_probe_sent_with_the_source_is_saved() {
+        let config = config_with(None);
+        let mut input = source_input("src_0123456789ab", ENDPOINT);
+        input.capabilities = Some(probed(true));
+        let (id, capabilities) = merge_capabilities(&config, Some(0), &input);
+        assert_eq!(id, "src_0123456789ab");
+        assert_eq!(capabilities, Some(probed(true)));
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_connection_settings_keeps_the_capabilities() {
+        let config = config_with(Some(probed(true)));
+        let mut input = source_input("src_0123456789ab", ENDPOINT);
+        input.name = "Renamed".to_owned();
+        let (_, capabilities) = merge_capabilities(&config, Some(0), &input);
+        assert_eq!(capabilities, Some(probed(true)));
+    }
+
+    #[test]
+    fn an_edit_that_changes_the_connection_settings_drops_the_capabilities() {
+        let config = config_with(Some(probed(true)));
+        let input = source_input("src_0123456789ab", "https://other.example.com");
+        let (_, capabilities) = merge_capabilities(&config, Some(0), &input);
+        assert_eq!(capabilities, None);
+    }
+
+    #[test]
+    fn a_new_source_gets_an_id_and_no_capabilities_of_another() {
+        let config = config_with(Some(probed(true)));
+        let input = source_input("", ENDPOINT);
+        let (id, capabilities) = merge_capabilities(&config, None, &input);
+        assert!(super::super::config::is_source_id(&id));
+        assert_eq!(capabilities, None);
+    }
 }
