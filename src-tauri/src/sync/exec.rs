@@ -55,6 +55,8 @@ pub struct RunOutcome {
     pub deleted_remote: u64,
     pub overwritten: Vec<OverwrittenEntry>,
     pub skipped: Vec<SkippedRun>,
+    /// Files the scan or the listing left out, which the plan left alone.
+    pub plan_skipped: Vec<super::scan::Skipped>,
     pub retry_next_run: bool,
     pub downloaded_ignore_file: bool,
     pub cancelled: bool,
@@ -99,9 +101,10 @@ pub struct LocalVersion {
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub type BeforeCommit = Arc<dyn Fn(&Path) + Send + Sync>;
 
-/// Reports finished items as the run goes.
+/// Reports finished items as the run goes. It is called on the loop that
+/// applies them, so it borrows what it reports to instead of owning it.
 #[allow(dead_code, reason = "Wired in M1-B")]
-pub type Progress = Arc<dyn Fn(usize, usize) + Send + Sync>;
+pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Send + Sync);
 
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub struct ExecContext<'a> {
@@ -117,7 +120,7 @@ pub struct ExecContext<'a> {
     pub snapshot_stem: &'a str,
     pub device_id: &'a str,
     pub cancel: Arc<AtomicBool>,
-    pub progress: Progress,
+    pub progress: Progress<'a>,
     pub concurrency: usize,
     pub before_commit_hook: Option<BeforeCommit>,
 }
@@ -382,6 +385,7 @@ pub async fn execute(
     ctx: ExecContext<'_>,
     local: &[LocalEntry],
     plan: &[Action],
+    plan_skipped: &[super::scan::Skipped],
 ) -> Result<RunOutcome, FileError> {
     cleanup_stale_temps(ctx.root)?;
     let ExecContext {
@@ -416,7 +420,10 @@ pub async fn execute(
         now: SystemTime::now(),
     });
     let total = plan.len();
-    let mut outcome = RunOutcome::default();
+    let mut outcome = RunOutcome {
+        plan_skipped: plan_skipped.to_vec(),
+        ..RunOutcome::default()
+    };
     let mut done = 0usize;
     for action in plan.iter().filter(is_snapshot_only) {
         if cancel.load(Ordering::Relaxed) {

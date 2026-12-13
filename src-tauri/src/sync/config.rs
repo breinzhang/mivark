@@ -246,7 +246,7 @@ fn normalize_remote_path(value: &str) -> Result<String, FileError> {
     Ok(trimmed.to_string())
 }
 
-fn normalize_project_root(root: &str) -> Result<String, FileError> {
+pub fn normalize_project_root(root: &str) -> Result<String, FileError> {
     let path = Path::new(root);
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(invalid("project root must be an absolute path without .."));
