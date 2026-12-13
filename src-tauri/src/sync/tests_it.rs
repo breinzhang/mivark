@@ -2,7 +2,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use opendal::{ErrorKind, Operator, services::S3, services::Webdav};
 
-use super::remote::{init_opendal, wrap_operator};
+use crate::error::{FileError, FileErrorCode};
+
+use super::config::{S3Preset, S3Settings, SourceConfig, SourceKind};
+use super::ignore::IgnoreRules;
+use super::relpath::RelPath;
+use super::remote::{
+    Capabilities, RemoteMeta, WriteCondition, WriteMeta, build_operator, delete, init_opendal,
+    list, read_to_file, stat_meta, wrap_operator, write_from_file,
+};
 
 const CONCURRENCY: usize = 4;
 const META_KEY: &str = "mivark-sha256";
@@ -229,4 +237,244 @@ async fn probe_webdav() {
         missing.is_empty(),
         "WebDAV probe is missing required capabilities: {missing:?}"
     );
+}
+
+const IT_DEVICE: &str = "0123456789abcdef0123456789abcdef";
+
+struct Layer {
+    op: Operator,
+    rules: IgnoreRules,
+    capabilities: Capabilities,
+}
+
+impl Layer {
+    fn write_meta(sha256: String) -> WriteMeta {
+        WriteMeta {
+            sha256,
+            mtime_ms: 1_700_000_000_000,
+            device: IT_DEVICE.into(),
+        }
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: &[u8],
+        cond: WriteCondition,
+    ) -> Result<RemoteMeta, FileError> {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("body");
+        std::fs::write(&local, body).unwrap();
+        let path = RelPath::from_remote(key).unwrap();
+        write_from_file(
+            &self.op,
+            &path,
+            &local,
+            body.len() as u64,
+            &Self::write_meta(crate::files::sha256_hex(body)),
+            cond,
+            self.capabilities,
+        )
+        .await?
+        .ok_or_else(|| FileError::new(FileErrorCode::Unknown, "write returned no metadata", false))
+    }
+
+    async fn keys(&self, recursive: bool) -> Vec<String> {
+        let listed = list(&self.op, &self.rules, recursive)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut keys = listed
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str().to_owned())
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys
+    }
+}
+
+fn s3_layer(label: &str) -> (Layer, String, tempfile::TempDir) {
+    init_opendal().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join(".mivarkignore"), "ignored/\n").unwrap();
+    let source = SourceConfig {
+        id: "src_000000000000".into(),
+        name: "it".into(),
+        kind: SourceKind::S3,
+        root: format!("mivark-it-probe/{label}-{}", unique_nanos()),
+        s3: Some(S3Settings {
+            preset: S3Preset::Custom,
+            endpoint: env("MIVARK_IT_S3_ENDPOINT"),
+            region: "us-east-1".into(),
+            bucket: env("MIVARK_IT_S3_BUCKET"),
+            access_key_id: env("MIVARK_IT_S3_KEY"),
+            path_style: true,
+        }),
+        webdav: None,
+        gdrive: None,
+        capabilities: None,
+    };
+    let secret = env("MIVARK_IT_S3_SECRET");
+    let op = build_operator(&source, "notes", &secret, CONCURRENCY).unwrap();
+    let capabilities = Capabilities {
+        user_metadata: true,
+        conditional_write: true,
+        recursive_list: true,
+    };
+    let root = source.root.clone();
+    let layer = Layer {
+        op,
+        rules: IgnoreRules::load(project.path()),
+        capabilities,
+    };
+    (layer, root, project)
+}
+
+fn unique_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+fn large_body() -> Vec<u8> {
+    (0..17 * 1024 * 1024usize)
+        .map(|index| (index % 251) as u8)
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs scripts/sync-it.sh"]
+async fn s3_remote_layer_roundtrip() {
+    let (layer, root, _project) = s3_layer("layer");
+    let prefix = format!("{root}/notes/");
+    let small_body = b"small body".to_vec();
+    let large_body = large_body();
+    let small = RelPath::from_remote("small.md").unwrap();
+    let large = RelPath::from_remote("notes/large.bin").unwrap();
+
+    assert!(
+        layer.keys(true).await.is_empty(),
+        "prefix {prefix} must start empty"
+    );
+
+    let small_written = layer
+        .put("small.md", &small_body, WriteCondition::CreateOnly)
+        .await
+        .unwrap();
+    let large_meta = layer
+        .put("notes/large.bin", &large_body, WriteCondition::CreateOnly)
+        .await
+        .unwrap();
+    layer
+        .put("ignored/secret.md", b"hidden", WriteCondition::CreateOnly)
+        .await
+        .unwrap();
+
+    let keys = layer.keys(true).await;
+    assert_eq!(
+        keys,
+        ["notes/large.bin", "small.md"],
+        "ignored paths stay unlisted"
+    );
+    assert_eq!(
+        layer.keys(false).await,
+        keys,
+        "level by level equals recursive"
+    );
+
+    let meta = stat_meta(&layer.op, &large).await.unwrap().unwrap();
+    assert_eq!(meta.size as usize, large_body.len());
+    assert_eq!(
+        meta.sha256.as_deref(),
+        large_meta.sha256.as_deref(),
+        "stat returns the hash written with the object"
+    );
+    assert!(meta.tag.is_some(), "S3 reports an etag");
+    assert!(meta.modified_ms.is_some(), "S3 reports last modified");
+    assert_eq!(meta.mtime_ms, Some(1_700_000_000_000));
+    assert_eq!(meta.device.as_deref(), Some(IT_DEVICE));
+
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().join(".mivark-sync-tmp-0123456789abcdef");
+    let sha256 = read_to_file(&layer.op, &large, &tmp)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sha256, crate::files::sha256_hex(&large_body));
+    assert_eq!(
+        std::fs::metadata(&tmp).unwrap().len() as usize,
+        large_body.len()
+    );
+
+    let taken = layer
+        .put("small.md", b"second", WriteCondition::CreateOnly)
+        .await
+        .unwrap_err();
+    assert_eq!(taken.code, FileErrorCode::ConditionFailed);
+
+    let stale = layer
+        .put(
+            "small.md",
+            b"third",
+            WriteCondition::Replace {
+                if_match: "\"stale-etag\"".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, FileErrorCode::ConditionFailed);
+    let unchanged = stat_meta(&layer.op, &small).await.unwrap().unwrap();
+    assert_eq!(
+        unchanged.tag, small_written.tag,
+        "a refused write leaves the object alone"
+    );
+    assert_eq!(unchanged.size, small_body.len() as u64);
+
+    let current = stat_meta(&layer.op, &small).await.unwrap().unwrap();
+    let replaced = layer
+        .put(
+            "small.md",
+            b"replaced body",
+            WriteCondition::Replace {
+                if_match: current.tag.clone().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_ne!(replaced.tag, current.tag);
+
+    let stale_delete = delete(
+        &layer.op,
+        &small,
+        Some("\"stale-etag\""),
+        layer.capabilities,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale_delete.code, FileErrorCode::ConditionFailed);
+    assert!(stat_meta(&layer.op, &small).await.unwrap().is_some());
+
+    delete(&layer.op, &small, None, layer.capabilities)
+        .await
+        .unwrap()
+        .unwrap();
+    delete(&layer.op, &large, None, layer.capabilities)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stat_meta(&layer.op, &small).await.unwrap(), None);
+    // S3 answers a repeated DeleteObject with success, so the idempotent
+    // delete reports the state it wanted rather than a missing file.
+    delete(&layer.op, &small, None, layer.capabilities)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        layer.keys(true).await.is_empty(),
+        "every listed object is deleted"
+    );
+    // Ignoring only hides a path from the listing; it never removes remote data.
+    assert!(layer.op.stat("ignored/secret.md").await.is_ok());
 }

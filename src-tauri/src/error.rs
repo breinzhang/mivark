@@ -17,6 +17,9 @@ pub enum FileErrorCode {
     AssetTypeDenied,
     NotAuthorized,
     PathExists,
+    ConditionFailed,
+    AuthFailed,
+    NetworkError,
     Unknown,
 }
 
