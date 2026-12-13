@@ -4,8 +4,10 @@ use super::relpath::RelPath;
 use super::remote::RemoteEntry;
 use super::scan::{LocalEntry, SkipReason, Skipped, case_keys_in_conflict, in_case_conflict};
 use super::state::{BaseRecord, Snapshot};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub enum SyncMode {
     TwoWay,
@@ -13,7 +15,8 @@ pub enum SyncMode {
     DownloadOnly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Side {
     Local,
     Remote,

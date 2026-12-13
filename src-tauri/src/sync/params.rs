@@ -38,6 +38,13 @@ pub const BACKUP_FILE_CAP: u64 = 64 * 1024 * 1024;
 pub const BACKUP_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub const BACKUP_TOTAL_CAP: u64 = 1024 * 1024 * 1024;
+/// Modification times closer than this are treated as equal, so the hash
+/// decides and every device picks the same side.
+pub const LWW_TOLERANCE_MS: i64 = 2_000;
+/// Temporary files a run did not clean up are removed once they are this old.
+pub const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
+/// How many finished items are applied before the snapshot is written again.
+pub const SNAPSHOT_EVERY: usize = 50;
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub const META_SHA256: &str = "mivark-sha256";
 #[allow(dead_code, reason = "Wired in M1-B")]
