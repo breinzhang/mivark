@@ -40,41 +40,45 @@ export function SyncSettings() {
         <SourceForm source={editing === 'new' ? null : editing} close={() => edit(null)} />
       ) : (
         <>
-          {config?.sources.map((source) => (
-            <div className="sync-source" key={source.id}>
-              <strong>{source.name}</strong> · {source.kind === 's3' ? t('syncS3') : source.kind} ·{' '}
-              {source.id === config.defaultSourceId && <>{t('syncDefault')} · </>}
-              {t(source.hasSecret ? 'syncStored' : 'syncMissing')}
-              {deleting === source.id ? (
-                <>
-                  <p>{t('syncDeleteHint')}</p>
+          {config?.sources
+            .filter((source) => source.kind !== 'gdrive')
+            .map((source) => (
+              <div className="sync-source" key={source.id}>
+                <strong>{source.name}</strong> · {t(source.kind === 's3' ? 'syncS3' : 'syncWebdav')}{' '}
+                · {source.id === config.defaultSourceId && <>{t('syncDefault')} · </>}
+                {t(source.hasSecret ? 'syncStored' : 'syncMissing')}
+                {deleting === source.id ? (
+                  <>
+                    <p>{t('syncDeleteHint')}</p>
+                    <div className="sync-actions">
+                      <button onClick={() => ask(null)}>{t('cancel')}</button>
+                      <button onClick={() => void change(() => syncApi.deleteSource(source.id))}>
+                        {t('syncDelete')}
+                      </button>
+                    </div>
+                  </>
+                ) : (
                   <div className="sync-actions">
-                    <button onClick={() => ask(null)}>{t('cancel')}</button>
-                    <button onClick={() => void change(() => syncApi.deleteSource(source.id))}>
-                      {t('syncDelete')}
+                    <button
+                      onClick={() => {
+                        ask(null);
+                        edit(source);
+                      }}
+                    >
+                      {t('edit')}
                     </button>
+                    {source.id !== config.defaultSourceId && (
+                      <button
+                        onClick={() => void change(() => syncApi.setDefaultSource(source.id))}
+                      >
+                        {t('syncSetDefault')}
+                      </button>
+                    )}
+                    <button onClick={() => ask(source.id)}>{t('delete')}</button>
                   </div>
-                </>
-              ) : (
-                <div className="sync-actions">
-                  <button
-                    onClick={() => {
-                      ask(null);
-                      edit(source);
-                    }}
-                  >
-                    {t('edit')}
-                  </button>
-                  {source.id !== config.defaultSourceId && (
-                    <button onClick={() => void change(() => syncApi.setDefaultSource(source.id))}>
-                      {t('syncSetDefault')}
-                    </button>
-                  )}
-                  <button onClick={() => ask(source.id)}>{t('delete')}</button>
-                </div>
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            ))}
           <button
             className="settings-control"
             disabled={!config}
