@@ -85,6 +85,39 @@ pub enum WebdavPreset {
     Nextcloud,
 }
 
+impl WebdavPreset {
+    pub fn settings(self) -> WebdavSettings {
+        let endpoint = match self {
+            Self::Nutstore => "https://dav.jianguoyun.com/dav/",
+            Self::Nextcloud => "https://HOST/remote.php/dav/files/USERNAME/",
+            Self::Generic => "",
+        };
+        WebdavSettings {
+            preset: self,
+            endpoint: endpoint.into(),
+            username: String::new(),
+            allow_insecure_http: false,
+            disable_depth_infinity: self == Self::Nutstore,
+            max_requests_per_minute: (self == Self::Nutstore).then_some(20),
+        }
+    }
+}
+
+impl SourceConfig {
+    pub fn concurrency(&self, limit: usize) -> usize {
+        if self.kind == SourceKind::Webdav
+            && self
+                .webdav
+                .as_ref()
+                .is_some_and(|w| w.preset == WebdavPreset::Nutstore)
+        {
+            limit.min(2)
+        } else {
+            limit
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GdriveSettings {
@@ -206,6 +239,19 @@ fn validate_source(source: &SourceConfig) -> Result<(), FileError> {
                 .webdav
                 .as_ref()
                 .ok_or_else(|| invalid("a webdav source requires webdav settings"))?;
+            if webdav.max_requests_per_minute == Some(0) || webdav.username.trim().is_empty() {
+                return Err(invalid(
+                    "webdav requires a username and a positive request limit when set",
+                ));
+            }
+            if webdav.endpoint == WebdavPreset::Nextcloud.settings().endpoint {
+                return Err(invalid("replace the Nextcloud endpoint template"));
+            }
+            if webdav.endpoint.contains(['?', '#']) {
+                return Err(invalid(
+                    "webdav endpoint cannot contain a query or fragment",
+                ));
+            }
             let plain = if webdav.allow_insecure_http {
                 PlainHttp::Allowed
             } else {
@@ -600,6 +646,31 @@ mod tests {
             }),
             gdrive: None,
             capabilities: None,
+        }
+    }
+
+    #[test]
+    fn webdav_limits_and_presets() {
+        let mut source = webdav_source(false);
+        let mut settings = WebdavPreset::Nutstore.settings();
+        assert_eq!(settings.endpoint, "https://dav.jianguoyun.com/dav/");
+        assert!(settings.disable_depth_infinity);
+        assert_eq!(settings.max_requests_per_minute, Some(20));
+        settings.username = "user".into();
+        source.webdav = Some(settings);
+        assert!(validate_source(&source).is_ok());
+        assert_eq!(source.concurrency(8), 2);
+        assert_eq!(source.concurrency(1), 1);
+        source.webdav.as_mut().unwrap().max_requests_per_minute = Some(0);
+        assert!(validate_source(&source).is_err());
+        source.webdav.as_mut().unwrap().max_requests_per_minute = None;
+        for endpoint in [
+            "https://user@dav.example.org",
+            "https://dav.example.org?",
+            "ftp://dav.example.org",
+        ] {
+            source.webdav.as_mut().unwrap().endpoint = endpoint.into();
+            assert!(validate_source(&source).is_err());
         }
     }
 

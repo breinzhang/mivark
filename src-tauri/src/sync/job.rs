@@ -302,11 +302,19 @@ where
         });
     }
     let rules = ignore::IgnoreRules::load(&paths.root);
-    let capabilities = source
+    let mut capabilities = source
         .capabilities
         .map(remote::Capabilities::from)
         .unwrap_or_default();
-    let op = remote::build_operator(&source, &remote_name, &secret, concurrency as usize)?;
+    if source
+        .webdav
+        .as_ref()
+        .is_some_and(|w| w.disable_depth_infinity)
+    {
+        capabilities.recursive_list = false;
+    }
+    let concurrency = source.concurrency(concurrency as usize);
+    let op = remote::build_operator(&source, &remote_name, &secret, concurrency)?;
     let listed = remote::list(&op, &rules, capabilities.recursive_list)
         .await?
         .unwrap_or_default();
@@ -375,7 +383,7 @@ where
             progress: &|done, total, bytes| {
                 events.progress(SyncProgress { done, total, bytes });
             },
-            concurrency: concurrency.max(1) as usize,
+            concurrency: concurrency.max(1),
             before_commit_hook,
         },
         &scanned.entries,
