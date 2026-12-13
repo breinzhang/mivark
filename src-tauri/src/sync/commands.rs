@@ -1,0 +1,781 @@
+use std::path::{Path, PathBuf};
+
+use opendal::Operator;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use super::config::{ProbedCapabilities, ProjectBinding, SourceConfig, SyncConfig};
+use super::ignore::IgnoreRules;
+use super::job::ProjectSyncStatus;
+use super::plan::SyncMode;
+use super::relpath::RelPath;
+use super::remote::{self, Capabilities, RemoteMeta, WriteCondition, WriteMeta};
+use super::service::SyncService;
+use crate::commands::AppState;
+use crate::error::{FileError, FileErrorCode, io_error};
+
+/// A source as the windows see it. It says whether a secret is stored, and
+/// never what the secret is.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceView {
+    #[serde(flatten)]
+    pub source: SourceConfig,
+    pub has_secret: bool,
+}
+
+/// Sent to every window after a change to the sources or the bindings.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConfigView {
+    pub schema: u8,
+    pub default_source_id: Option<String>,
+    pub sources: Vec<SourceView>,
+    pub projects: Vec<ProjectBinding>,
+    pub limits: super::config::SyncLimits,
+}
+
+/// A source as the interface sends it. The id is empty for a new one.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInput {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub kind: super::config::SourceKind,
+    pub root: String,
+    pub s3: Option<super::config::S3Settings>,
+    pub webdav: Option<super::config::WebdavSettings>,
+    pub gdrive: Option<super::config::GdriveSettings>,
+}
+
+/// One step of a connection test.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestStep {
+    pub name: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// What a connection test found. `ok` says the source can be synced with:
+/// every step a sync needs succeeded. The other steps report capabilities,
+/// so a source can be `ok` and lack some of them.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestReport {
+    pub ok: bool,
+    pub steps: Vec<TestStep>,
+    pub capabilities: ProbedCapabilities,
+}
+
+/// What a project would sync.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewResult {
+    pub file_count: usize,
+    pub total_bytes: u64,
+    /// At most 200, the ones the rules leave out.
+    pub ignored_paths: Vec<String>,
+}
+
+/// The configuration as the windows see it.
+pub fn config_view(config: &SyncConfig, secrets: &super::secret::SecretStore) -> SyncConfigView {
+    let sources = config
+        .sources
+        .iter()
+        .map(|source| SourceView {
+            // A secret that cannot be read is shown as absent, until the
+            // user enters it again.
+            has_secret: secrets.get(&source.id).is_ok_and(|secret| secret.is_some()),
+            source: source.clone(),
+        })
+        .collect();
+    SyncConfigView {
+        schema: config.schema,
+        default_source_id: config.default_source_id.clone(),
+        sources,
+        projects: config.projects.clone(),
+        limits: config.limits,
+    }
+}
+
+/// Reads the configuration, or the default one when none was saved.
+fn load_config(service: &SyncService) -> Result<SyncConfig, FileError> {
+    service.config()
+}
+
+/// Sends the configuration to every window.
+fn broadcast_config(app: &AppHandle, service: &SyncService) {
+    let (Ok(config), Ok(secrets)) = (load_config(service), service.secrets()) else {
+        return;
+    };
+    let _ = app.emit(super::service::CONFIG_EVENT, config_view(&config, secrets));
+}
+
+/// The sync service, or the error that says the application has none.
+fn service(app: &AppHandle) -> Result<std::sync::Arc<SyncService>, FileError> {
+    app.state::<AppState>()
+        .sync()
+        .ok_or_else(|| unavailable("the sync service is not running"))
+}
+
+/// An error that names a condition of this application, not of a file.
+fn unavailable(message: &str) -> FileError {
+    FileError::new(FileErrorCode::Unknown, message.to_owned(), false)
+}
+
+/// The error of a source that is missing after the configuration was
+/// validated, which cannot happen unless the list was emptied.
+fn empty_source() -> FileError {
+    unavailable("the configuration holds no sync source")
+}
+
+/// A project root the caller may sync with: bound in the configuration, or
+/// authorized in this session. Returns the normalized form.
+fn authorized_root(
+    state: &AppState,
+    service: &SyncService,
+    root: &str,
+) -> Result<String, FileError> {
+    let normalized = super::config::normalize_project_root(root)?;
+    let bound = service.config().ok().is_some_and(|config| {
+        config
+            .projects
+            .iter()
+            .any(|binding| binding.root == normalized)
+    });
+    if bound {
+        return Ok(normalized);
+    }
+    let canonical = state.paths.ensure_authorized(Path::new(root))?;
+    let canonical = canonical.to_string_lossy().into_owned();
+    super::config::normalize_project_root(&canonical)
+}
+
+#[tauri::command]
+pub fn sync_get_config(app: AppHandle) -> Result<SyncConfigView, FileError> {
+    let service = service(&app)?;
+    let config = load_config(&service)?;
+    let secrets = service.secrets()?;
+    Ok(config_view(&config, secrets))
+}
+
+#[tauri::command]
+pub fn sync_save_source(
+    app: AppHandle,
+    source: SourceInput,
+    secret: Option<String>,
+) -> Result<SourceView, FileError> {
+    let service = service(&app)?;
+    let secrets = service.secrets()?;
+    let mut config = load_config(&service)?;
+    let stored = if source.id.is_empty() {
+        None
+    } else {
+        Some(
+            config
+                .sources
+                .iter()
+                .position(|stored| stored.id == source.id)
+                .ok_or_else(|| unknown_source(&source.id))?,
+        )
+    };
+    // A probe describes the settings it measured; it is kept only when the
+    // connection settings did not change.
+    let capabilities = stored
+        .filter(|&index| same_settings(&config.sources[index], &source))
+        .and_then(|index| config.sources[index].capabilities);
+    let source = SourceConfig {
+        id: stored
+            .map(|index| config.sources[index].id.clone())
+            .unwrap_or_else(super::config::new_source_id),
+        name: source.name,
+        kind: source.kind,
+        root: source.root,
+        s3: source.s3,
+        webdav: source.webdav,
+        gdrive: source.gdrive,
+        capabilities,
+    };
+    // The old source leaves first, so an edit cannot collide with itself.
+    if let Some(index) = stored {
+        config.sources.remove(index);
+    }
+    config.sources.push(source);
+    let config = config.validated()?;
+    let saved = config.sources.last().cloned().ok_or_else(empty_source)?;
+    if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
+        secrets.set(&saved.id, &secret)?;
+    }
+    super::config::save(&service.dirs().config_dir, &config)?;
+    service.reload_config();
+    broadcast_config(&app, &service);
+    Ok(SourceView {
+        has_secret: secrets.get(&saved.id)?.is_some(),
+        source: saved,
+    })
+}
+
+#[tauri::command]
+pub fn sync_delete_source(app: AppHandle, id: String) -> Result<(), FileError> {
+    let service = service(&app)?;
+    let mut config = load_config(&service)?;
+    let index = config
+        .sources
+        .iter()
+        .position(|source| source.id == id)
+        .ok_or_else(|| unknown_source(&id))?;
+    config.sources.remove(index);
+    if config.default_source_id.as_deref() == Some(id.as_str()) {
+        config.default_source_id = None;
+    }
+    let config = config.validated()?;
+    service.secrets()?.delete(&id)?;
+    super::state::delete_all_for_source(&service.dirs().state_dir, &id)?;
+    super::config::save(&service.dirs().config_dir, &config)?;
+    service.reload_config();
+    broadcast_config(&app, &service);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_set_default_source(app: AppHandle, id: Option<String>) -> Result<(), FileError> {
+    let service = service(&app)?;
+    let mut config = load_config(&service)?;
+    if let Some(id) = &id
+        && !config.sources.iter().any(|source| &source.id == id)
+    {
+        return Err(unknown_source(id));
+    }
+    config.default_source_id = id;
+    let config = config.validated()?;
+    super::config::save(&service.dirs().config_dir, &config)?;
+    service.reload_config();
+    broadcast_config(&app, &service);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sync_test_source(
+    app: AppHandle,
+    source: SourceInput,
+    secret: Option<String>,
+) -> Result<TestReport, FileError> {
+    let service = service(&app)?;
+    // An existing source keeps its secret unless a new one is sent.
+    let secret = match secret.filter(|secret| !secret.is_empty()) {
+        Some(secret) => secret,
+        None if source.id.is_empty() => return Err(missing_secret()),
+        None => service
+            .secrets()?
+            .get(&source.id)?
+            .ok_or_else(missing_secret)?,
+    };
+    let source = SourceConfig {
+        id: match source.id.is_empty() {
+            true => super::config::new_source_id(),
+            false => source.id.clone(),
+        },
+        name: source.name,
+        kind: source.kind,
+        root: source.root,
+        s3: source.s3,
+        webdav: source.webdav,
+        gdrive: source.gdrive,
+        capabilities: None,
+    };
+    // The same rules as a saved source: the probe must not reach an address
+    // a sync could not.
+    let source = SyncConfig {
+        sources: vec![source],
+        ..SyncConfig::default()
+    }
+    .validated()?
+    .sources
+    .pop()
+    .ok_or_else(empty_source)?;
+    remote::init_opendal()?;
+    Ok(test_source(&source, &secret).await)
+}
+
+/// Turns a sync on or off for a project, and stores how it is named remotely
+/// and how often it syncs. Turning it on starts a run when a default source exists.
+#[tauri::command]
+pub fn sync_set_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root: String,
+    enabled: bool,
+    remote_name: String,
+    auto_interval_sec: u32,
+) -> Result<ProjectBinding, FileError> {
+    let service = service(&app)?;
+    let normalized = authorized_root(&state, &service, &root)?;
+    let binding = ProjectBinding {
+        root: normalized.clone(),
+        remote_name,
+        enabled,
+        auto_interval_sec,
+    };
+    let mut config = load_config(&service)?;
+    let was_enabled = config
+        .projects
+        .iter()
+        .position(|stored| stored.root == normalized)
+        .map(|index| {
+            let was_enabled = config.projects[index].enabled;
+            config.projects[index] = binding.clone();
+            was_enabled
+        })
+        .unwrap_or(false);
+    if !config
+        .projects
+        .iter()
+        .any(|stored| stored.root == normalized)
+    {
+        config.projects.push(binding.clone());
+    }
+    let config = config.validated()?;
+    if enabled {
+        super::ignore::ensure_template(Path::new(&normalized))?;
+    }
+    super::config::save(&service.dirs().config_dir, &config)?;
+    service.reload_config();
+    broadcast_config(&app, &service);
+    if enabled && !was_enabled && config.default_source_id.is_some() {
+        service.run_now(&normalized, None, SyncMode::TwoWay)?;
+    }
+    Ok(binding)
+}
+
+#[tauri::command]
+pub fn sync_project_opened(app: AppHandle, root: String) {
+    let Ok(service) = service(&app) else {
+        return;
+    };
+    service.on_project_opened(&root);
+}
+
+/// Starts a run and returns its id.
+#[tauri::command]
+pub fn sync_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root: String,
+    source_id: Option<String>,
+    mode: SyncMode,
+) -> Result<String, FileError> {
+    let service = service(&app)?;
+    let root = authorized_root(&state, &service, &root)?;
+    service.run_now(&root, source_id.as_deref(), mode)
+}
+
+#[tauri::command]
+pub fn sync_cancel(app: AppHandle, job_id: String) -> Result<(), FileError> {
+    let service = service(&app)?;
+    match service.cancel(&job_id) {
+        true => Ok(()),
+        false => Err(unknown_job(&job_id)),
+    }
+}
+
+#[tauri::command]
+pub fn sync_confirm(app: AppHandle, job_id: String, accept: bool) -> Result<(), FileError> {
+    let service = service(&app)?;
+    match service.confirm(&job_id, accept) {
+        true => Ok(()),
+        false => Err(unknown_job(&job_id)),
+    }
+}
+
+#[tauri::command]
+pub fn sync_status(app: AppHandle, root: String) -> Result<ProjectSyncStatus, FileError> {
+    let service = service(&app)?;
+    let root = super::config::normalize_project_root(&root)?;
+    Ok(service.status(&root))
+}
+
+/// How many ignored paths a preview lists.
+const PREVIEW_IGNORED: usize = 200;
+
+#[tauri::command]
+pub fn sync_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root: String,
+) -> Result<PreviewResult, FileError> {
+    let service = service(&app)?;
+    let root = authorized_root(&state, &service, &root)?;
+    let root = Path::new(&root);
+    let (file_count, total_bytes, ignored_paths) = preview(root)?;
+    Ok(PreviewResult {
+        file_count,
+        total_bytes,
+        ignored_paths,
+    })
+}
+
+/// Counts what a sync of the project would upload and lists what the rules
+/// leave out. A project without a rule file is judged by the default rules,
+/// which are what it receives when a sync is turned on.
+fn preview(root: &Path) -> Result<(usize, u64, Vec<String>), FileError> {
+    let rules = match root.join(super::ignore::IGNORE_FILE).is_file() {
+        true => super::ignore::IgnoreRules::load(root),
+        false => super::ignore::IgnoreRules::with_default_template(),
+    };
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+    let mut ignored_paths = Vec::new();
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder.standard_filters(false).follow_links(false);
+    for entry in builder.build() {
+        let entry = entry.map_err(|error| preview_failed(root, &error.to_string()))?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Some(rel) = super::relpath::RelPath::from_local(root, entry.path()).ok() else {
+            continue;
+        };
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        if rules.is_ignored_path(&rel, is_dir) {
+            if ignored_paths.len() < PREVIEW_IGNORED {
+                ignored_paths.push(rel.as_str().to_owned());
+            }
+            continue;
+        }
+        let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+        if is_file {
+            file_count += 1;
+            total_bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        }
+    }
+    Ok((file_count, total_bytes, ignored_paths))
+}
+
+fn preview_failed(root: &Path, detail: &str) -> FileError {
+    FileError::new(
+        FileErrorCode::Unknown,
+        format!("cannot walk {}: {detail}", root.display()),
+        true,
+    )
+}
+
+fn unknown_job(job_id: &str) -> FileError {
+    FileError::new(
+        FileErrorCode::NotFound,
+        format!("no sync job {job_id}"),
+        false,
+    )
+}
+
+/// Opens the file manager on the backups of a project, or on one backup of
+/// it. A backup is addressed by its path below the application's backup
+/// directory, which starts with the project's own folder; anything that
+/// leaves that folder is refused.
+#[tauri::command]
+pub fn sync_reveal_backups(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root: String,
+    backup_rel_path: Option<String>,
+) -> Result<(), FileError> {
+    let service = service(&app)?;
+    let root = authorized_root(&state, &service, &root)?;
+    let backup_root = &service.dirs().backup_root;
+    // The folder of a project starts with its hash, which is the first 16
+    // characters of the name every backup of it lies below.
+    let stem = super::state::snapshot_key(&root, "");
+    let prefix = format!("{}/", stem.trim_end_matches("__"));
+    let target = match backup_rel_path {
+        None => project_backup_dir(backup_root, &prefix),
+        Some(rel) => {
+            if rel.contains('\\') {
+                return Err(outside_backup());
+            }
+            if !rel.starts_with(&prefix) {
+                return Err(outside_backup());
+            }
+            inside(backup_root, &rel)?
+        }
+    };
+    let base = existing(backup_root)?;
+    let target = existing(&target)?;
+    if !target.starts_with(&base) {
+        return Err(outside_backup());
+    }
+    tauri_plugin_opener::reveal_item_in_dir(target)
+        .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))
+}
+
+/// The one folder of a project below the backup directory. A project synced
+/// with more than one source has one per source, in which case the backup
+/// directory itself is opened.
+fn project_backup_dir(backup_root: &Path, prefix: &str) -> PathBuf {
+    let Ok(entries) = std::fs::read_dir(backup_root) else {
+        return backup_root.to_path_buf();
+    };
+    let mut own: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .starts_with(prefix.trim_end_matches('/'))
+            })
+        })
+        .collect();
+    own.sort();
+    match own.len() {
+        1 => own.remove(0),
+        _ => backup_root.to_path_buf(),
+    }
+}
+
+/// Joins a path the interface sent below a base, refusing anything that is
+/// not a plain relative one.
+fn inside(base: &Path, rel: &str) -> Result<PathBuf, FileError> {
+    let rel = Path::new(rel);
+    if rel.is_absolute() {
+        return Err(outside_backup());
+    }
+    let mut target = base.to_path_buf();
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(part) => target.push(part),
+            std::path::Component::CurDir => {}
+            _ => return Err(outside_backup()),
+        }
+    }
+    Ok(target)
+}
+
+/// The path as the file system spells it, when it exists.
+fn existing(path: &Path) -> Result<PathBuf, FileError> {
+    std::fs::canonicalize(path)
+        .map_err(|error| crate::error::io_error(&path.to_string_lossy(), &error))
+}
+
+fn outside_backup() -> FileError {
+    FileError::new(
+        FileErrorCode::AssetOutsideRoot,
+        "the path is not inside the backup directory of this project",
+        false,
+    )
+}
+
+/// The remote folder a connection test writes its object into, and the
+/// object. Both are removed again when the test ends.
+const PROBE_FOLDER: &str = ".mivark-probe";
+const PROBE_FILE: &str = "probe.bin";
+const PROBE_BODY: &[u8] = b"mivark sync connection test\n";
+const PROBE_DEVICE: &str = "00000000000000000000000000000000";
+/// Any value the test can recognize when it reads the object back.
+const PROBE_MTIME_MS: i64 = 1_700_000_000_000;
+const EVERY_CAPABILITY: Capabilities = Capabilities {
+    user_metadata: true,
+    conditional_write: true,
+    recursive_list: true,
+};
+const NO_CONDITION: Capabilities = Capabilities {
+    conditional_write: false,
+    ..EVERY_CAPABILITY
+};
+
+/// A connection test in progress. Every step is recorded as it is run.
+#[derive(Default)]
+struct Test {
+    steps: Vec<TestStep>,
+    recursive_list: bool,
+    user_metadata: bool,
+    conditional_write: bool,
+}
+
+impl Test {
+    /// Runs a step a sync needs and records it. A failed step returns its
+    /// error, which ends the test.
+    fn step<T>(
+        &mut self,
+        name: &'static str,
+        outcome: Result<T, FileError>,
+    ) -> Result<T, FileError> {
+        let (ok, message) = match &outcome {
+            Ok(_) => (true, String::new()),
+            Err(error) => (false, error.message.clone()),
+        };
+        self.steps.push(TestStep {
+            name: name.to_owned(),
+            ok,
+            message,
+        });
+        outcome
+    }
+
+    /// Records what the test found about a capability. A missing one is no
+    /// failure of the test, so the step only says so.
+    fn capability(&mut self, name: &'static str, found: bool, missing: &'static str) {
+        self.steps.push(TestStep {
+            name: name.to_owned(),
+            ok: found,
+            message: if found {
+                String::new()
+            } else {
+                missing.to_owned()
+            },
+        });
+    }
+}
+
+/// Goes through the steps a connection test is made of, in order, and stops
+/// at the first that fails. `ok` says every step a sync needs succeeded.
+async fn test_source(source: &SourceConfig, secret: &str) -> TestReport {
+    let mut test = Test::default();
+    let run = async {
+        let dir = probe_dir()?;
+        let op = test.step(
+            "connect",
+            remote::build_operator(source, PROBE_FOLDER, secret, 1),
+        )?;
+        let rules = IgnoreRules::with_default_template();
+        let recursive = remote::list(&op, &rules, true).await;
+        test.recursive_list = recursive.is_ok();
+        let listed = match recursive {
+            listed @ Ok(_) => listed,
+            // A source that cannot list a tree at once is listed level by level.
+            Err(_) => remote::list(&op, &rules, false).await,
+        };
+        test.step("list", listed.map(|_| ()))?;
+        let probe = RelPath::from_remote(PROBE_FILE)?;
+        // A test that was interrupted may have left its object behind.
+        let _ = remote::delete(&op, &probe, None, NO_CONDITION).await;
+        let probed = probe_object(&mut test, &op, &probe, &dir).await;
+        let cleanup = remote::delete(&op, &probe, None, NO_CONDITION)
+            .await
+            .map(|_| ());
+        let _ = std::fs::remove_dir_all(&dir);
+        test.step("delete probe object", cleanup)?;
+        probed
+    }
+    .await;
+    TestReport {
+        ok: run.is_ok(),
+        steps: test.steps,
+        capabilities: ProbedCapabilities {
+            user_metadata: test.user_metadata,
+            conditional_write: test.conditional_write,
+            recursive_list: test.recursive_list,
+        },
+    }
+}
+
+/// A private directory for the files the test uploads and downloads.
+fn probe_dir() -> Result<PathBuf, FileError> {
+    let dir = std::env::temp_dir().join(format!("mivark-sync-test-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&dir).map_err(|error| io_error(&dir.to_string_lossy(), &error))?;
+    Ok(dir)
+}
+
+/// Writes an object with the sync metadata, reads its metadata and content
+/// back, and asks for a write the storage must refuse.
+async fn probe_object(
+    test: &mut Test,
+    op: &Operator,
+    probe: &RelPath,
+    dir: &Path,
+) -> Result<(), FileError> {
+    let upload = dir.join("upload");
+    std::fs::write(&upload, PROBE_BODY)
+        .map_err(|error| io_error(&upload.to_string_lossy(), &error))?;
+    let size = PROBE_BODY.len() as u64;
+    let sha256 = crate::files::sha256_hex(PROBE_BODY);
+    let meta = WriteMeta {
+        sha256: sha256.clone(),
+        mtime_ms: PROBE_MTIME_MS,
+        device: PROBE_DEVICE.to_owned(),
+    };
+    test.step(
+        "write probe object",
+        remote::write_from_file(
+            op,
+            probe,
+            &upload,
+            size,
+            &meta,
+            WriteCondition::CreateOnly,
+            EVERY_CAPABILITY,
+        )
+        .await,
+    )?;
+    let stored = test.step("stat probe object", remote::stat_meta(op, probe).await)?;
+    test.user_metadata = stored.is_some_and(|stored: RemoteMeta| {
+        stored.sha256.as_deref() == Some(sha256.as_str()) && stored.mtime_ms == Some(PROBE_MTIME_MS)
+    });
+    let found = test.user_metadata;
+    test.capability(
+        "user metadata",
+        found,
+        "the source does not keep the modification time and hash with a file",
+    );
+    // The object exists, so a storage that honours the condition refuses.
+    let again = remote::write_from_file(
+        op,
+        probe,
+        &upload,
+        size,
+        &meta,
+        WriteCondition::CreateOnly,
+        EVERY_CAPABILITY,
+    )
+    .await;
+    test.conditional_write = again.is_err_and(|error| error.code == FileErrorCode::ConditionFailed);
+    let found = test.conditional_write;
+    test.capability(
+        "conditional write",
+        found,
+        "the source overwrites without checking the condition",
+    );
+    let download = dir.join("download");
+    test.step(
+        "read probe object",
+        remote::read_to_file(op, probe, &download)
+            .await
+            .and_then(|hash| match hash {
+                Some(hash) if hash == sha256 => Ok(()),
+                Some(_) => Err(FileError::new(
+                    FileErrorCode::Unknown,
+                    "the probe object came back changed",
+                    true,
+                )),
+                None => Err(FileError::new(
+                    FileErrorCode::NotFound,
+                    "the probe object is gone",
+                    true,
+                )),
+            }),
+    )
+}
+
+fn same_settings(stored: &SourceConfig, input: &SourceInput) -> bool {
+    stored.name == input.name
+        && stored.kind == input.kind
+        && stored.root == input.root
+        && stored.s3 == input.s3
+        && stored.webdav == input.webdav
+        && stored.gdrive == input.gdrive
+}
+
+fn unknown_source(id: &str) -> FileError {
+    FileError::new(
+        FileErrorCode::NotFound,
+        format!("no sync source {id}"),
+        false,
+    )
+}
+
+fn missing_secret() -> FileError {
+    FileError::new(
+        FileErrorCode::AuthFailed,
+        "the secret of this source is missing",
+        true,
+    )
+}

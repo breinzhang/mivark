@@ -20,7 +20,6 @@ use super::plan::SyncMode;
 use super::secret::SecretStore;
 use crate::error::{FileError, FileErrorCode};
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Identifies the schedule of one project and source.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ScheduleKey {
@@ -28,7 +27,6 @@ pub struct ScheduleKey {
     pub source_id: String,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Why a project is waiting instead of running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
@@ -43,7 +41,6 @@ pub enum Wait {
 }
 
 impl Wait {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn instant(self) -> Instant {
         match self {
             Wait::Debounce(due) | Wait::Backoff(due) | Wait::Interval(due) | Wait::Gap(due) => due,
@@ -51,7 +48,6 @@ impl Wait {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     /// Due now.
@@ -67,7 +63,6 @@ enum Phase {
     AuthRequired,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// How a run ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -79,7 +74,6 @@ pub enum Outcome {
     Cancelled,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// The wait after this many failed runs in a row: it doubles each time, up
 /// to the cap.
 pub fn retry_delay(failures_in_a_row: u32) -> Duration {
@@ -90,15 +84,13 @@ pub fn retry_delay(failures_in_a_row: u32) -> Duration {
     Duration::from_secs(seconds.min(RETRY_BACKOFF_MAX.as_secs()))
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// The schedule of every project, without I/O. Every method takes the clock
 /// from the caller, so tests move time by hand.
 /// The events the service sends to every window.
 pub const STATUS_EVENT: &str = "mivark://sync-status";
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub const CONFIRM_EVENT: &str = "mivark://sync-confirm";
+pub const CONFIG_EVENT: &str = "mivark://sync-config";
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// A project the scheduler is waiting to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
@@ -106,7 +98,6 @@ pub struct Pending {
     pub wait: Wait,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Default)]
 pub struct Scheduler {
     phases: HashMap<ScheduleKey, Phase>,
@@ -118,14 +109,12 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// A run the user asked for. It starts at once, also after a refusal of
     /// the credentials, unless one is going; then it follows that one.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn request(&mut self, key: &ScheduleKey) {
         match self.phases.get(key) {
             Some(Phase::Running) | Some(Phase::RunningWithRerun) => {
@@ -140,7 +129,6 @@ impl Scheduler {
 
     /// Queues an automatic trigger. A run that is going takes note of it as
     /// the one rerun it owes, and an earlier wait is kept over a later one.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn queue(&mut self, key: &ScheduleKey, wait: Wait) {
         let takes_over = match self.phases.get(key) {
             Some(Phase::Running) => {
@@ -162,13 +150,11 @@ impl Scheduler {
     }
 
     /// A local file changed. The run starts once the change has settled.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn note_local_change(&mut self, key: &ScheduleKey, now: Instant) {
         self.queue(key, Wait::Debounce(now + SAVE_DEBOUNCE));
     }
 
     /// The project was opened or the window regained focus.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn request_after_gap(&mut self, key: &ScheduleKey, now: Instant) {
         match self.last_sync.get(key) {
             Some(last) if now.saturating_duration_since(*last) < FOCUS_MIN_GAP => {
@@ -179,7 +165,6 @@ impl Scheduler {
     }
 
     /// Arms the timed run of a project.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn set_interval(&mut self, key: &ScheduleKey, every: Duration, now: Instant) {
         self.intervals.insert(key.clone(), every);
         if !self.phases.contains_key(key) {
@@ -189,7 +174,6 @@ impl Scheduler {
     }
 
     /// Forgets a project that no longer syncs automatically.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn remove(&mut self, key: &ScheduleKey) {
         self.phases.remove(key);
         self.intervals.remove(key);
@@ -199,7 +183,6 @@ impl Scheduler {
 
     /// The project whose wait is over, marked as running. A project that is
     /// not due, or that only syncs on request, is never returned.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn take_due(&mut self, now: Instant) -> Option<ScheduleKey> {
         let due = self
             .phases
@@ -218,7 +201,6 @@ impl Scheduler {
     }
 
     /// When a project is due next, counting one that is due now.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn next_due(&self, now: Instant) -> Option<Instant> {
         self.phases
             .values()
@@ -231,7 +213,6 @@ impl Scheduler {
     }
 
     /// Every project that waits for something, with what it waits for.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn pending(&self) -> impl Iterator<Item = Pending> + '_ {
         self.phases.iter().filter_map(|(key, phase)| match phase {
             Phase::Waiting(wait) => Some(Pending {
@@ -244,7 +225,6 @@ impl Scheduler {
 
     /// A run could not start for a project the scheduler had called due,
     /// because a job already runs for it. The project is left to that job.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn abandon(&mut self, key: &ScheduleKey) {
         if matches!(self.phases.get(key), Some(Phase::Running)) {
             self.phases.insert(key.clone(), Phase::Due);
@@ -253,7 +233,6 @@ impl Scheduler {
 
     /// A run finished. A rerun asked for meanwhile is due at once, a failure
     /// waits for its backoff, and a success starts the interval again.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn finished(&mut self, key: &ScheduleKey, outcome: Outcome, now: Instant) {
         let rerun = matches!(self.phases.get(key), Some(Phase::RunningWithRerun));
         let interval = self.intervals.get(key).copied();
@@ -290,8 +269,6 @@ mod tests {
 
     use super::*;
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
-    const SECOND: Duration = Duration::from_secs(1);
     const MINUTE: Duration = Duration::from_secs(60);
 
     fn key() -> ScheduleKey {
@@ -485,7 +462,6 @@ mod tests {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Where the service keeps its files, resolved once from the application.
 #[derive(Clone)]
 pub struct SyncDirs {
@@ -496,7 +472,6 @@ pub struct SyncDirs {
 }
 
 impl SyncDirs {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn of(app: &AppHandle) -> Result<Self, FileError> {
         let base = app
             .path()
@@ -514,7 +489,6 @@ impl SyncDirs {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Drives automatic sync: it decides when a project runs and starts the job.
 #[derive(Clone)]
 pub struct SyncService {
@@ -522,7 +496,6 @@ pub struct SyncService {
     inner: Arc<Inner>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 struct Inner {
     dirs: SyncDirs,
     secrets: Result<SecretStore, FileError>,
@@ -542,7 +515,6 @@ struct Inner {
 }
 
 impl SyncService {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn new(app: AppHandle, workspace_files: Arc<std::sync::Mutex<()>>) -> Self {
         let (wake, wake_rx) = tokio::sync::mpsc::unbounded_channel();
         let dirs = SyncDirs::of(&app).unwrap_or_else(|_| SyncDirs::under(std::env::temp_dir()));
@@ -563,7 +535,6 @@ impl SyncService {
         }
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn scheduler(&self) -> std::sync::MutexGuard<'_, Scheduler> {
         self.inner
             .scheduler
@@ -571,7 +542,6 @@ impl SyncService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, ProjectSyncStatus>> {
         self.inner
             .statuses
@@ -579,7 +549,6 @@ impl SyncService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn running(&self) -> std::sync::MutexGuard<'_, HashMap<ScheduleKey, String>> {
         self.inner
             .running
@@ -587,18 +556,15 @@ impl SyncService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     /// The configuration file, with the bindings the service needs.
     pub fn config(&self) -> Result<SyncConfig, FileError> {
         config::load(&self.inner.dirs.config_dir)
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn dirs(&self) -> &SyncDirs {
         &self.inner.dirs
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn secrets(&self) -> Result<&SecretStore, FileError> {
         self.inner
             .secrets
@@ -608,7 +574,6 @@ impl SyncService {
 
     /// A local file changed. Returns at once; the run starts after the
     /// debounce, and only for a project that syncs automatically.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn note_local_change(&self, path: &Path) {
         let Ok(config) = self.config() else {
             return;
@@ -628,7 +593,6 @@ impl SyncService {
     }
 
     /// The window regained focus.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn on_focus(&self) {
         let Ok(config) = self.config() else {
             return;
@@ -652,7 +616,6 @@ impl SyncService {
     }
 
     /// The project was opened in a window.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn on_project_opened(&self, root: &str) {
         let Ok(config) = self.config() else {
             return;
@@ -678,7 +641,6 @@ impl SyncService {
     }
 
     /// A run the user asked for. Returns the id of the job, or an error.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn run_now(
         &self,
         root: &str,
@@ -701,17 +663,14 @@ impl SyncService {
         self.spawn(normalized, source_id, mode, Manual::Yes)
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn cancel(&self, job_id: &str) -> bool {
         self.inner.jobs.cancel(job_id)
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn confirm(&self, job_id: &str, accept: bool) -> bool {
         self.inner.jobs.confirm(job_id, accept)
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn status(&self, root: &str) -> ProjectSyncStatus {
         let root = normalize_root(root).unwrap_or_else(|_| root.to_owned());
         self.statuses()
@@ -722,7 +681,6 @@ impl SyncService {
 
     /// Whether a local change has not been uploaded yet: one is waiting for
     /// its debounce, or a run that carries one is still going.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn pending_uploads(&self) -> bool {
         self.scheduler()
             .pending()
@@ -731,7 +689,6 @@ impl SyncService {
 
     /// Lets the debounce of a pending change end and the run it asks for
     /// finish, for at most the timeout.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub async fn flush(&self, timeout: Duration) {
         // The debounce is cut short: the application is closing.
         let keys: Vec<ScheduleKey> = self
@@ -757,7 +714,6 @@ impl SyncService {
     }
 
     /// The configuration changed: projects read their settings again.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn reload_config(&self) {
         let Ok(config) = self.config() else {
             return;
@@ -811,7 +767,6 @@ impl SyncService {
 
     /// Arms every enabled project and runs each once, a little after the
     /// application started.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn start(&self) {
         self.reload_config();
         let wake_rx = self
@@ -834,7 +789,6 @@ impl SyncService {
         });
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn startup_runs(&self) {
         let Ok(config) = self.config() else {
             return;
@@ -855,7 +809,6 @@ impl SyncService {
 
     /// Starts the job unless one runs for the project and source. A request
     /// that finds one is remembered and runs after it.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn spawn(
         &self,
         root: String,
@@ -896,7 +849,6 @@ impl SyncService {
         Ok(job_id)
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     async fn drive(
         &self,
         job_id: String,
@@ -955,7 +907,6 @@ impl SyncService {
     }
 
     /// One job, from the registry to the status event.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     async fn run(
         &self,
         job_id: &str,
@@ -1011,7 +962,6 @@ impl SyncService {
     }
 
     /// Sends the status of a project as it stands, with the last run.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn publish(&self, root: &str) {
         let Some(status) = self.statuses().get(root).cloned() else {
             return;
@@ -1081,11 +1031,9 @@ impl SyncService {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// How long after the application started the first runs begin.
 pub const STARTUP_DELAY: Duration = Duration::from_secs(5);
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Whether a run comes from the user, who is told when it cannot start.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Manual {
@@ -1155,19 +1103,21 @@ impl RunEvents for AppEvents {
     }
 
     async fn confirm(&self, request: SyncConfirmRequest) -> bool {
+        // The channel comes first: an answer that reaches the registry
+        // before the job waits for it would otherwise be dropped.
+        let answer = self.registry.arm_confirm(&request.job_id);
         self.update(|status| status.state = SyncState::AwaitingConfirm);
+        let Ok(answer) = answer else {
+            return false;
+        };
         if self.app.emit(CONFIRM_EVENT, &request).is_err() {
             return false;
         }
-        let Ok(answer) = self.registry.arm_confirm(&request.job_id) else {
-            return false;
-        };
         // The job was cancelled, or the registry forgot it.
         answer.await.unwrap_or(false)
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn binding_of<'a>(config: &'a SyncConfig, path: &Path) -> Option<&'a ProjectBinding> {
     config
         .projects
@@ -1176,12 +1126,10 @@ fn binding_of<'a>(config: &'a SyncConfig, path: &Path) -> Option<&'a ProjectBind
         .find(|binding| path.starts_with(&binding.root))
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn normalize_root(root: &str) -> Result<String, FileError> {
     config::normalize_project_root(root)
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn no_default_source() -> FileError {
     FileError::new(
         FileErrorCode::InvalidPath,
@@ -1190,7 +1138,6 @@ fn no_default_source() -> FileError {
     )
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn unix_millis(now: SystemTime) -> i64 {
     match now.duration_since(std::time::UNIX_EPOCH) {
         Ok(after) => after.as_millis() as i64,

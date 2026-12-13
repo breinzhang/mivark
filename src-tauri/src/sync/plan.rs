@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub enum SyncMode {
     TwoWay,
     UploadOnly,
@@ -91,7 +90,6 @@ enum RemoteState {
 }
 
 /// A pure comparison of the two listings against the last synced state.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn plan(local: &[LocalEntry], remote: &[RemoteEntry], base: &Snapshot, mode: SyncMode) -> Plan {
     let locals: BTreeMap<&RelPath, &LocalEntry> =
         local.iter().map(|entry| (&entry.path, entry)).collect();
@@ -144,7 +142,6 @@ fn listing_conflicts(
 /// A file the scan skipped is missing from the local listing, and a file the
 /// remote listing skipped is missing from that one. Planned without this, the
 /// first looks deleted locally and the second looks deleted remotely.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn withhold(mut plan: Plan, skipped: impl IntoIterator<Item = Skipped>) -> Plan {
     let mut withheld: BTreeMap<String, Vec<Skipped>> = BTreeMap::new();
     for skipped in skipped {

@@ -25,7 +25,6 @@ use crate::error::{FileError, FileErrorCode, io_error};
 use crate::files::{self, AtomicWrite};
 
 /// A path whose conflict this run decided.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverwrittenEntry {
@@ -36,7 +35,6 @@ pub struct OverwrittenEntry {
     pub backup_rel_path: Option<String>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunError {
@@ -45,7 +43,6 @@ pub struct RunError {
 }
 
 /// What a run did, in the shape the status event carries.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunOutcome {
@@ -64,7 +61,6 @@ pub struct RunOutcome {
 }
 
 /// An item the run left for the next one, with the reason.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkippedRun {
@@ -72,7 +68,6 @@ pub struct SkippedRun {
     pub reason: SkipReasonRun,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkipReasonRun {
@@ -88,7 +83,6 @@ pub enum SkipReasonRun {
 
 /// The version of a local file as the scan saw it, compared again under the
 /// workspace lock before anything is replaced or removed.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalVersion {
     pub size: u64,
@@ -98,15 +92,12 @@ pub struct LocalVersion {
 /// Called with the workspace lock held, right before a downloaded file is
 /// moved into place. It lets a test rewrite the local file at the last
 /// moment without a mock.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub type BeforeCommit = Arc<dyn Fn(&Path) + Send + Sync>;
 
 /// Reports finished items as the run goes. It is called on the loop that
 /// applies them, so it borrows what it reports to instead of owning it.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Send + Sync);
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub struct ExecContext<'a> {
     pub op: &'a Operator,
     pub capabilities: Capabilities,
@@ -125,41 +116,27 @@ pub struct ExecContext<'a> {
     pub before_commit_hook: Option<BeforeCommit>,
 }
 
-/// Where the scan found the local side of a path.
-#[allow(dead_code, reason = "Wired in M1-B")]
-#[derive(Clone, Debug)]
-pub enum LocalSide {
-    Present(LocalEntry),
-    #[allow(dead_code, reason = "Wired in M1-B")]
-    Absent,
-}
-
-/// The local listings the plan was made from, by path.
-#[allow(dead_code, reason = "Wired in M1-B")]
-pub type LocalIndex = BTreeMap<RelPath, LocalSide>;
+/// The local listing the plan was made from, by path.
+pub type LocalIndex = BTreeMap<RelPath, LocalEntry>;
 
 /// Builds the index the executor compares against under the lock.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn local_index(local: &[LocalEntry]) -> LocalIndex {
     local
         .iter()
-        .map(|entry| (entry.path.clone(), LocalSide::Present(entry.clone())))
+        .map(|entry| (entry.path.clone(), entry.clone()))
         .collect()
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn random_hex() -> String {
     format!("{:016x}", rand::random::<u64>())
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn temp_path(root: &Path, rel: &RelPath) -> PathBuf {
     let parent = rel.parent().to_local(root);
     parent.join(format!("{SYNC_TEMP_PREFIX}{}", random_hex()))
 }
 
 /// The version of a local file right now, or `None` when it is absent.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn local_version(path: &Path) -> io::Result<Option<LocalVersion>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(Some(LocalVersion {
@@ -172,7 +149,6 @@ fn local_version(path: &Path) -> io::Result<Option<LocalVersion>> {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn modified_ms(meta: &fs::Metadata) -> i64 {
     let Ok(modified) = meta.modified() else {
         return 0;
@@ -183,25 +159,19 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn io_failed(path: &Path, error: &io::Error) -> FileError {
     io_error(&path.to_string_lossy(), error)
 }
 
 /// The scan's version of a local file, or `None` when the scan did not see it.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn scanned_version(local: &LocalIndex, path: &RelPath) -> Option<LocalVersion> {
-    match local.get(path) {
-        Some(LocalSide::Present(entry)) => Some(LocalVersion {
-            size: entry.size,
-            mtime_ms: entry.mtime_ms,
-        }),
-        _ => None,
-    }
+    local.get(path).map(|entry| LocalVersion {
+        size: entry.size,
+        mtime_ms: entry.mtime_ms,
+    })
 }
 
 /// Whether the local file is still the version the scan saw.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn still_scanned(local: &LocalIndex, path: &RelPath, abs: &Path) -> bool {
     match (scanned_version(local, path), local_version(abs)) {
         (Some(scanned), Ok(Some(now))) => scanned == now,
@@ -213,7 +183,6 @@ fn still_scanned(local: &LocalIndex, path: &RelPath, abs: &Path) -> bool {
 /// Removes temporary files a crashed or killed run left behind. They sit in
 /// the project tree under the built-in exclusions, so the walk that finds
 /// them applies no rules: it only looks for the prefix.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn cleanup_stale_temps(root: &Path) -> Result<(), FileError> {
     let cutoff = SystemTime::now()
         .checked_sub(STALE_TEMP_AGE)
@@ -225,7 +194,6 @@ pub fn cleanup_stale_temps(root: &Path) -> Result<(), FileError> {
     Ok(())
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn stale_temps(root: &Path, cutoff: SystemTime) -> Result<Vec<PathBuf>, FileError> {
     let mut builder = WalkBuilder::new(root);
     builder.standard_filters(false).follow_links(false);
@@ -253,12 +221,10 @@ fn stale_temps(root: &Path, cutoff: SystemTime) -> Result<Vec<PathBuf>, FileErro
     Ok(stale)
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn is_temp_name(name: &str) -> bool {
     name.starts_with(SYNC_TEMP_PREFIX)
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn scan_walk_failed(root: &Path, detail: &str) -> FileError {
     FileError::new(
         FileErrorCode::Unknown,
@@ -269,32 +235,26 @@ fn scan_walk_failed(root: &Path, detail: &str) -> FileError {
 
 /// What one action came to. The snapshot is only changed by the loop that
 /// collects these, never by a task that is still transferring.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Debug)]
 enum ItemResult {
     /// Both sides now hold this content, which the record describes.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     InSync(BaseRecord),
     /// The content already matches; only the local version in the record is stale.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     Adopt(LocalVersion),
     /// The path no longer has a snapshot record.
     Removed,
     /// The action was left for a later run.
     Deferred(Deferred),
     /// The action could not be done.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     Failed(RunError),
 }
 
 /// Why an action was left for a later run.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Debug)]
 enum Deferred {
     /// The local file changed after the scan, so replacing it would undo a save.
     LocalChanged,
     /// Another device wrote the remote object first.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     RemoteChanged,
     /// The run was cancelled before the item was reached.
     Cancelled,
@@ -302,7 +262,6 @@ enum Deferred {
 
 /// Everything a task needs while it transfers. It owns its data, so a task
 /// can outlive the borrow of the plan item it was started from.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Clone)]
 struct Transfer {
     commit: Arc<Commit>,
@@ -317,7 +276,6 @@ struct Transfer {
 }
 
 /// The state a task may touch only under the workspace lock.
-#[allow(dead_code, reason = "Wired in M1-B")]
 struct Commit {
     workspace_files: Arc<std::sync::Mutex<()>>,
     before_commit_hook: Option<BeforeCommit>,
@@ -325,7 +283,6 @@ struct Commit {
 }
 
 /// What a transfer did, besides the snapshot record.
-#[allow(dead_code, reason = "Wired in M1-B")]
 #[derive(Debug, Default)]
 struct Tally {
     uploaded: bool,
@@ -339,7 +296,6 @@ struct Tally {
 }
 
 /// The outcome of an item, paired with the path it belongs to.
-#[allow(dead_code, reason = "Wired in M1-B")]
 struct Done {
     path: RelPath,
     result: ItemResult,
@@ -347,7 +303,6 @@ struct Done {
 }
 
 impl Done {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     fn new(path: RelPath, result: ItemResult) -> Self {
         Self {
             path,
@@ -357,12 +312,10 @@ impl Done {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn is_snapshot_only(action: &&Action) -> bool {
     matches!(action, Action::Adopt { .. } | Action::Forget { .. })
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn is_transfer(action: &&Action) -> bool {
     matches!(
         action,
@@ -370,7 +323,6 @@ fn is_transfer(action: &&Action) -> bool {
     )
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn is_deletion(action: &&Action) -> bool {
     matches!(
         action,
@@ -380,7 +332,6 @@ fn is_deletion(action: &&Action) -> bool {
 
 /// Runs the plan. Transfers run with bounded concurrency while the snapshot
 /// is only touched between items, so a cancelled run keeps what finished.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub async fn execute(
     ctx: ExecContext<'_>,
     local: &[LocalEntry],
@@ -489,7 +440,6 @@ pub async fn execute(
 
 /// Reports a task that panicked, so the run ends with an error instead of
 /// hanging on a result that never comes.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn run_failed(message: &str) -> FileError {
     FileError::new(
         FileErrorCode::Unknown,
@@ -500,12 +450,11 @@ fn run_failed(message: &str) -> FileError {
 
 /// `Adopt` keeps the content and refreshes the local version in the record.
 /// `Forget` drops a record whose file is gone from both sides.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn snapshot_action(action: &Action, local: &LocalIndex) -> Done {
     let path = action.path().clone();
     match action {
         Action::Adopt { .. } => match local.get(&path) {
-            Some(LocalSide::Present(entry)) => Done {
+            Some(entry) => Done {
                 path,
                 result: ItemResult::Adopt(LocalVersion {
                     size: entry.size,
@@ -521,7 +470,6 @@ fn snapshot_action(action: &Action, local: &LocalIndex) -> Done {
 
 /// Folds one finished item into the snapshot and the counters. The only
 /// place the snapshot changes during a run.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn apply(snapshot: &mut Snapshot, outcome: &mut RunOutcome, item: Done) {
     let Done {
         path,
@@ -561,7 +509,6 @@ fn apply(snapshot: &mut Snapshot, outcome: &mut RunOutcome, item: Done) {
 
 /// The body of one transfer task. It owns the permit until it returns, so
 /// no more than `concurrency` transfers are ever in flight.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn run_transfer(
     transfer: Arc<Transfer>,
     commit: Arc<Commit>,
@@ -614,7 +561,6 @@ async fn run_transfer(
 }
 
 /// A failure of one item, recorded with the path it concerns.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn run_error(path: &RelPath, message: &str) -> RunError {
     RunError {
         path: path.as_str().to_owned(),
@@ -624,7 +570,6 @@ fn run_error(path: &RelPath, message: &str) -> RunError {
 
 /// Turns a remote error into the item result the plan needs: a condition
 /// failure is not an error, it asks for another run.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn item_failed(path: &RelPath, error: FileError) -> ItemResult {
     if error.code == FileErrorCode::ConditionFailed {
         return ItemResult::Deferred(Deferred::RemoteChanged);
@@ -635,7 +580,6 @@ fn item_failed(path: &RelPath, error: FileError) -> ItemResult {
     })
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn upload(
     transfer: &Transfer,
     path: &RelPath,
@@ -697,7 +641,6 @@ async fn upload(
 }
 
 /// The item could not be done; the run goes on with the others.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn failed(path: &RelPath, error: &FileError) -> ItemResult {
     ItemResult::Failed(RunError {
         path: path.as_str().to_owned(),
@@ -706,13 +649,11 @@ fn failed(path: &RelPath, error: &FileError) -> ItemResult {
 }
 
 /// The item is left for the next run.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn deferred(reason: Deferred) -> ItemResult {
     ItemResult::Deferred(reason)
 }
 
 /// The content hash of a local file, streamed.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn hash_local(local: &Path) -> Result<String, FileError> {
     let mut file = fs::File::open(local).map_err(|error| io_failed(local, &error))?;
     let mut hasher = Sha256::new();
@@ -728,7 +669,6 @@ fn hash_local(local: &Path) -> Result<String, FileError> {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn download(transfer: &Transfer, commit: &Arc<Commit>, path: &RelPath) -> ItemResult {
     let target = path.to_local(&transfer.root);
     let tmp = temp_path(&transfer.root, path);
@@ -764,7 +704,6 @@ async fn download(transfer: &Transfer, commit: &Arc<Commit>, path: &RelPath) -> 
 
 /// Moves a downloaded file into place. Runs under the workspace lock, which
 /// is only held for this step and never while the network is in flight.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn commit_download(
     commit: &Arc<Commit>,
     path: &RelPath,
@@ -842,16 +781,13 @@ async fn commit_download(
 
 /// The remote side of a conflict: what a stat read, and the content hash if
 /// it is known without a download.
-#[allow(dead_code, reason = "Wired in M1-B")]
 struct RemoteSide {
     meta: remote::RemoteMeta,
     sha256: Option<String>,
     /// Set when the content was downloaded to learn its hash.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     tmp: Option<PathBuf>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn stat_remote(transfer: &Transfer, path: &RelPath) -> Result<RemoteSide, ItemResult> {
     let meta = match remote::stat_meta(&transfer.op, path).await {
         Ok(Some(meta)) => meta,
@@ -866,7 +802,6 @@ async fn stat_remote(transfer: &Transfer, path: &RelPath) -> Result<RemoteSide, 
 }
 
 /// Time the LWW rule compares, or `None` when the remote states none.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn remote_time(meta: &remote::RemoteMeta) -> Option<i64> {
     meta.mtime_ms.or(meta.modified_ms)
 }
@@ -874,7 +809,6 @@ fn remote_time(meta: &remote::RemoteMeta) -> Option<i64> {
 /// The side whose content survives. Modification times decide when both are
 /// known and far enough apart; otherwise the larger hash wins, so every
 /// device picks the same side without a clock to agree on.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn lww_winner(local_ms: i64, local_sha256: &str, remote: &RemoteSide) -> Side {
     let Some(remote_ms) = remote_time(&remote.meta) else {
         return by_hash(local_sha256, remote);
@@ -890,7 +824,6 @@ fn lww_winner(local_ms: i64, local_sha256: &str, remote: &RemoteSide) -> Side {
 }
 
 /// The larger hash wins, which every device agrees on without a clock.
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn by_hash(local_sha256: &str, remote: &RemoteSide) -> Side {
     if local_sha256 > remote.sha256.as_deref().unwrap_or("") {
         Side::Local
@@ -901,7 +834,6 @@ fn by_hash(local_sha256: &str, remote: &RemoteSide) -> Side {
 
 /// Decides a path both sides changed. The losing content is copied to the
 /// backup directory before it is replaced.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn resolve(
     transfer: &Transfer,
     commit: &Arc<Commit>,
@@ -954,7 +886,6 @@ async fn resolve(
 
 /// Copies the losing content to the backup directory. A file the run already
 /// downloaded is moved there; one it has not is fetched first.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn backup_remote(
     transfer: &Transfer,
     path: &RelPath,
@@ -996,7 +927,6 @@ async fn backup_remote(
 
 /// The local version wins: the remote content is backed up, then replaced
 /// under the tag the stat read, so a write that landed in between is seen.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn overwrite_remote(transfer: &Transfer, path: &RelPath, remote: &RemoteSide) -> Done {
     let overwritten = match backup_remote(transfer, path, remote).await {
         Ok(entry) => entry,
@@ -1018,7 +948,6 @@ async fn overwrite_remote(transfer: &Transfer, path: &RelPath, remote: &RemoteSi
 
 /// The remote version wins: the local file is backed up, then replaced by
 /// the downloaded content under the workspace lock.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn overwrite_local(
     transfer: &Transfer,
     commit: &Arc<Commit>,
@@ -1088,7 +1017,6 @@ async fn overwrite_local(
 }
 
 /// One deletion. Deletions run one after another, after every transfer.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn run_deletion(transfer: &Transfer, action: &Action) -> Done {
     let path = action.path().clone();
     let result = match action {
@@ -1115,7 +1043,6 @@ async fn run_deletion(transfer: &Transfer, action: &Action) -> Done {
 
 /// Moves the local file to the trash, but only if it is still the version
 /// the scan saw. The workspace lock is held for the check and the removal.
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn delete_local(transfer: &Transfer, path: &RelPath) -> ItemResult {
     let commit = transfer.commit.clone();
     let path_in_job = path.clone();
@@ -1144,7 +1071,6 @@ async fn delete_local(transfer: &Transfer, path: &RelPath) -> ItemResult {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 async fn delete_remote(
     transfer: &Transfer,
     path: &RelPath,

@@ -30,19 +30,16 @@ impl SecretStore {
 
     /// Builds the store for the current platform, or reports that the
     /// platform has no secure credential store.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn platform() -> Result<Self, FileError> {
         platform_store().map(Self::new)
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn set(&self, source_id: &str, secret: &str) -> Result<(), FileError> {
         self.locked(source_id, |entry| {
             entry.set_password(secret).map_err(keychain_error)
         })
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn get(&self, source_id: &str) -> Result<Option<String>, FileError> {
         self.locked(source_id, |entry| match entry.get_password() {
             Ok(secret) => Ok(Some(secret)),
@@ -51,7 +48,6 @@ impl SecretStore {
         })
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn delete(&self, source_id: &str) -> Result<(), FileError> {
         self.locked(source_id, |entry| match entry.delete_credential() {
             Ok(()) => Ok(()),

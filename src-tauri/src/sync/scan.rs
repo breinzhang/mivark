@@ -54,7 +54,6 @@ struct Found {
 
 /// A cancelled scan is not an error: it returns early with `cancelled` set
 /// and no entries, and the next run scans again.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn scan(
     root: &Path,
     snapshot: &Snapshot,
@@ -137,7 +136,6 @@ pub fn scan(
 
 /// Case keys that belong to more than one distinct path, including directory
 /// prefixes, because a case-insensitive file system would merge them.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn case_keys_in_conflict(paths: &[RelPath]) -> BTreeSet<String> {
     let mut first_seen = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
@@ -162,7 +160,6 @@ pub fn case_keys_in_conflict(paths: &[RelPath]) -> BTreeSet<String> {
     conflicts
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn in_case_conflict(path: &RelPath, conflicts: &BTreeSet<String>) -> bool {
     path.ancestors()
         .take_while(|prefix| !prefix.is_root())

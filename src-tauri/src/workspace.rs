@@ -198,11 +198,19 @@ pub async fn workspace_file_action(
 ) -> Result<Option<String>, FileError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let _workspace_files = state
-            .workspace_files
-            .lock()
-            .expect("workspace files poisoned");
-        apply_action(&state.paths, &root, action)
+        let result = {
+            let _workspace_files = state
+                .workspace_files
+                .lock()
+                .expect("workspace files poisoned");
+            apply_action(&state.paths, &root, action)
+        };
+        // The root stands for every entry under it, which also covers the
+        // folder a move or a removal left behind.
+        if result.is_ok() {
+            state.note_local_change(Path::new(&root));
+        }
+        result
     })
     .await
     .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?

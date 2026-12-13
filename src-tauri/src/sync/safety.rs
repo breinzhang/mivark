@@ -35,7 +35,6 @@ pub enum AbortReason {
 
 /// Guards against a plan that would wipe a side because the view of the
 /// other one was wrong: an unmounted disk, a wrong prefix or a broken listing.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn check(plan: &Plan, snapshot: &Snapshot, local_root: LocalRootState) -> SafetyVerdict {
     let root = match local_root {
         LocalRootState::Populated => None,
@@ -89,7 +88,6 @@ fn deletions(plan: &Plan) -> (Vec<RelPath>, Vec<RelPath>) {
 
 /// Whether the project folder can be scanned at all, looking only at its own
 /// entries so that a folder of nothing but ignored files still counts.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn local_root_state(root: &std::path::Path) -> Result<LocalRootState, crate::error::FileError> {
     let mut entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,

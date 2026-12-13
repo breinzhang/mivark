@@ -139,7 +139,6 @@ enum PlainHttp {
 
 impl SyncConfig {
     /// Normalizes remote paths and project roots, then checks every rule.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn validated(mut self) -> Result<Self, FileError> {
         if self.schema != CONFIG_SCHEMA {
             return Err(invalid(format!(
@@ -262,7 +261,6 @@ fn invalid(message: impl Into<String>) -> FileError {
     FileError::new(FileErrorCode::InvalidPath, message, false)
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn new_source_id() -> String {
     let mut bytes = [0u8; 6];
     rand::rng().fill_bytes(&mut bytes);
@@ -287,7 +285,6 @@ fn is_lower_hex(value: &str) -> bool {
         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn device_id(dir: &Path) -> Result<String, FileError> {
     let path = dir.join(DEVICE_ID_FILE);
     match fs::read_to_string(&path) {
@@ -329,7 +326,6 @@ fn create_device_id(path: &Path) -> Result<String, FileError> {
 
 /// A missing file yields the default config. An unreadable or invalid one is
 /// reported and left untouched.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn load(dir: &Path) -> Result<SyncConfig, FileError> {
     let path = dir.join(CONFIG_FILE);
     let bytes = match fs::read(&path) {
@@ -355,7 +351,6 @@ fn unreadable(path: &Path, detail: impl std::fmt::Display) -> FileError {
     )
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn save(dir: &Path, config: &SyncConfig) -> Result<(), FileError> {
     let path = dir.join(CONFIG_FILE);
     fs::create_dir_all(dir).map_err(|err| io_error(&dir.to_string_lossy(), &err))?;
@@ -413,7 +408,7 @@ mod tests {
             root: root.into(),
             remote_name: "notes".into(),
             enabled: true,
-            auto_interval_sec: 300,
+            auto_interval_sec: AUTO_INTERVAL_MIN,
         }
     }
 

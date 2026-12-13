@@ -58,7 +58,6 @@ impl From<ProbedCapabilities> for Capabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub enum WriteCondition {
     CreateOnly,
     Replace { if_match: String },
@@ -152,7 +151,6 @@ pub fn wrap_operator(op: Operator, concurrency: usize) -> Operator {
 
 /// Joins the remote root and the project name into the prefix every call
 /// addresses, so no caller can reach another project's files.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn remote_prefix(source_root: &str, project_remote_name: &str) -> String {
     let project = project_remote_name.trim_matches('/');
     match source_root.trim_matches('/') {
@@ -161,7 +159,6 @@ pub fn remote_prefix(source_root: &str, project_remote_name: &str) -> String {
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn build_operator(
     source: &SourceConfig,
     project_remote_name: &str,
@@ -236,7 +233,6 @@ fn io_failed(path: &Path, error: &std::io::Error) -> FileError {
     crate::error::io_error(&path.to_string_lossy(), error)
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> RemoteResult<RemoteList> {
     let mut list = RemoteList::default();
     let mut found = Vec::new();
@@ -317,7 +313,6 @@ fn push_skipped(list: &mut RemoteList, path: &str, reason: SkipReason) {
     });
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub async fn stat_meta(op: &Operator, path: &RelPath) -> RemoteResult<RemoteMeta> {
     let Some(meta) = stat(op, path).await? else {
         return Ok(None);
@@ -334,7 +329,6 @@ pub async fn stat_meta(op: &Operator, path: &RelPath) -> RemoteResult<RemoteMeta
     }))
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub async fn read_to_file(op: &Operator, path: &RelPath, tmp_path: &Path) -> RemoteResult<String> {
     // The listing is only a snapshot, so the object is checked again before a
     // temporary file is created for it.
@@ -411,7 +405,6 @@ async fn stat(op: &Operator, path: &RelPath) -> Result<Option<opendal::Metadata>
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub async fn write_from_file(
     op: &Operator,
     path: &RelPath,
@@ -535,7 +528,6 @@ fn user_metadata(meta: &WriteMeta) -> Vec<(String, String)> {
     ]
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub async fn delete(
     op: &Operator,
     path: &RelPath,

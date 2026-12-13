@@ -31,7 +31,6 @@ pub struct BaseRecord {
 
 impl Snapshot {
     /// The snapshot of a project that has never synced with a source.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn new(normalized_root: &str, source_id: &str) -> Self {
         Self {
             schema: CONFIG_SCHEMA,
@@ -43,7 +42,6 @@ impl Snapshot {
 }
 
 /// Also names the backup directory of the project and source pair.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn snapshot_key(normalized_root: &str, source_id: &str) -> String {
     format!(
         "{}__{source_id}",
@@ -52,7 +50,6 @@ pub fn snapshot_key(normalized_root: &str, source_id: &str) -> String {
 }
 
 /// `None` means the project has never synced with the source.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn load(
     state_dir: &Path,
     normalized_root: &str,
@@ -69,7 +66,6 @@ pub fn load(
     Ok(Some(snapshot))
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn save(state_dir: &Path, snapshot: &Snapshot) -> Result<(), FileError> {
     let path = state_dir.join(file_name(&snapshot.root, &snapshot.source_id));
     // The snapshot is the only record of what was synced, and its contents
@@ -91,7 +87,6 @@ pub fn save(state_dir: &Path, snapshot: &Snapshot) -> Result<(), FileError> {
 }
 
 /// Runs when the user deletes a source, so its unreadable snapshots go too.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn delete_all_for_source(state_dir: &Path, source_id: &str) -> Result<(), FileError> {
     let entries = match std::fs::read_dir(state_dir) {
         Ok(entries) => entries,

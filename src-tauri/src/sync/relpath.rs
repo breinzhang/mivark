@@ -55,7 +55,6 @@ pub fn is_valid_windows_name(name: &str) -> bool {
 pub struct RelPath(String);
 
 impl RelPath {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn from_local(root: &Path, abs: &Path) -> Result<Self, FileError> {
         let rel = abs
             .strip_prefix(root)
@@ -63,7 +62,6 @@ impl RelPath {
         Self::from_components(rel.components())
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn from_remote(key: &str) -> Result<Self, FileError> {
         if key.is_empty()
             || key.contains(['\\', '\0'])
@@ -112,7 +110,6 @@ impl RelPath {
         Ok(())
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn to_local(&self, root: &Path) -> PathBuf {
         let mut path = root.to_path_buf();
         for segment in self.0.split('/') {
@@ -121,7 +118,6 @@ impl RelPath {
         path
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn case_key(&self) -> String {
         self.0
             .nfd()
@@ -131,14 +127,12 @@ impl RelPath {
             .collect()
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// The project root, which is not a synced path itself. It names the
     /// directory that holds the root-level rule files.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn root() -> Self {
         Self(String::new())
     }
@@ -147,12 +141,10 @@ impl RelPath {
         self.0.is_empty()
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn file_name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn parent(&self) -> Self {
         match self.0.rsplit_once('/') {
             Some((parent, _)) => Self(parent.to_string()),
@@ -161,7 +153,6 @@ impl RelPath {
     }
 
     /// This path and every directory above it, ending with the project root.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn ancestors(&self) -> impl Iterator<Item = Self> {
         let mut current = Some(self.clone());
         std::iter::from_fn(move || {

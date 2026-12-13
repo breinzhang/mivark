@@ -127,6 +127,9 @@ fn dispatch_cli_paths(app: &tauri::AppHandle, state: &AppState, paths: Vec<PathB
     );
 }
 
+/// Set once the exit has started waiting for pending uploads.
+static FLUSHING_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -241,6 +244,19 @@ pub fn run() {
             folder_search::scan_folder_search,
             folder_search::cancel_folder_search,
             workspace::workspace_file_action,
+            sync::commands::sync_get_config,
+            sync::commands::sync_save_source,
+            sync::commands::sync_delete_source,
+            sync::commands::sync_set_default_source,
+            sync::commands::sync_test_source,
+            sync::commands::sync_set_project,
+            sync::commands::sync_project_opened,
+            sync::commands::sync_run,
+            sync::commands::sync_cancel,
+            sync::commands::sync_confirm,
+            sync::commands::sync_status,
+            sync::commands::sync_preview,
+            sync::commands::sync_reveal_backups,
             updater::get_update_state,
             updater::initialize_update_config,
             updater::get_update_config,
@@ -265,6 +281,12 @@ pub fn run() {
                 }
                 Err(e) => eprintln!("watcher unavailable: {e}"),
             }
+            let sync = std::sync::Arc::new(sync::SyncService::new(
+                handle.clone(),
+                state.workspace_files.clone(),
+            ));
+            let _ = state.sync.set(sync.clone());
+            sync.start();
             let paths = collect_cli_paths();
             if !paths.is_empty() {
                 dispatch_cli_paths(&handle, &state, paths);
@@ -305,6 +327,15 @@ pub fn run() {
                         watcher.remove_window(&label);
                     }
                 }
+                RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::Focused(true),
+                    ..
+                } => {
+                    let state: State<AppState> = app.state();
+                    if let Some(sync) = state.sync() {
+                        sync.on_focus();
+                    }
+                }
                 RunEvent::ExitRequested { api, code, .. } => {
                     let updater = app.state::<updater::UpdaterManager>();
                     if updater.installing() && code == Some(tauri::RESTART_EXIT_CODE) {
@@ -335,7 +366,32 @@ pub fn run() {
                                 serde_json::json!({ "label": win.label() }),
                             );
                         }
+                        return;
                     }
+                    // Every window agreed to close. A change that was saved
+                    // shortly before is still waiting for its debounce, so
+                    // the uploads get one bounded chance to finish.
+                    let Some(sync) = state.sync() else {
+                        return;
+                    };
+                    if !sync.pending_uploads()
+                        || !FLUSHING_EXIT
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                            )
+                            .is_ok()
+                    {
+                        return;
+                    }
+                    api.prevent_exit();
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        sync.flush(sync::params::EXIT_FLUSH_TIMEOUT).await;
+                        app.exit(0);
+                    });
                 }
                 _ => {}
             }
