@@ -27,6 +27,7 @@ pub const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(30 * 60);
 pub const DELETE_ABS_THRESHOLD: usize = 20;
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub const DELETE_RATIO_THRESHOLD: f64 = 0.30;
+pub const CANCEL_CHECK_FILES: usize = 200;
 #[allow(dead_code, reason = "Wired in M1-B")]
 pub const MAX_FILE_BYTES_DEFAULT: u64 = 256 * 1024 * 1024;
 #[allow(dead_code, reason = "Wired in M1-B")]
