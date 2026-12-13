@@ -73,4 +73,4 @@ for _ in $(seq 1 30); do
 done
 [ "$ready" = 1 ] || { echo "s3 service did not accept CreateBucket" >&2; exit 1; }
 
-cargo test --manifest-path "$ROOT/src-tauri/Cargo.toml" sync:: -- --ignored --test-threads=1
+cargo test --manifest-path "$ROOT/src-tauri/Cargo.toml" sync:: -- --ignored --test-threads=1 --nocapture
