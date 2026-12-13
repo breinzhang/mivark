@@ -18,7 +18,6 @@ use super::safety::SafetyVerdict;
 use super::scan::SkipReason;
 use super::{backup, exec, ignore, plan, remote, safety, scan, state};
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Where a project stands with one source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +31,6 @@ pub enum SyncState {
     AuthRequired,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// How far a run has got.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +40,6 @@ pub struct SyncProgress {
     pub bytes: u64,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// One item the run left undone, with the reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +48,6 @@ pub struct SyncSkipped {
     pub reason: SyncSkipReason,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// A file the run overwrote, and where its former content was kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +57,6 @@ pub struct SyncOverwritten {
     pub backup_rel_path: Option<String>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// The result of one finished run, as the status event reports it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,7 +76,6 @@ pub struct SyncRunSummary {
     pub retry_next_run: bool,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Why one item failed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,7 +84,6 @@ pub struct SyncError {
     pub message: String,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// A deletion the run will not do without the user's consent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +95,6 @@ pub struct SyncConfirmRequest {
     pub delete_remote: Vec<String>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// What the interface shows for one project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,7 +110,6 @@ pub struct ProjectSyncStatus {
     pub last_run: Option<SyncRunSummary>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// One running job.
 struct Job {
     root: String,
@@ -128,7 +119,6 @@ struct Job {
     confirm: Option<oneshot::Sender<bool>>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Keeps one job per project and source, and routes cancel and confirm
 /// requests to it.
 #[derive(Default)]
@@ -137,7 +127,6 @@ pub struct JobRegistry {
 }
 
 impl JobRegistry {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn new() -> Self {
         Self::default()
     }
@@ -150,7 +139,6 @@ impl JobRegistry {
 
     /// Starts a job unless one already runs for this project and source.
     /// Returns its id, and the cancel flag the caller hands to the run.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn begin(&self, root: &str, source_id: &str) -> Option<(String, Arc<AtomicBool>)> {
         let mut jobs = self.lock();
         if jobs
@@ -174,17 +162,23 @@ impl JobRegistry {
     }
 
     /// Arms the confirmation channel of a job and returns the side the job
-    /// waits on.
+    /// waits on. The channel is in place before this returns, so an answer
+    /// that arrives right after can no longer be lost. A job that was
+    /// cancelled while it was on its way here gets a channel that is already
+    /// closed, which reads as a refusal.
     pub fn arm_confirm(&self, job_id: &str) -> Result<oneshot::Receiver<bool>, FileError> {
         let mut jobs = self.lock();
         let job = jobs.get_mut(job_id).ok_or_else(|| unknown_job(job_id))?;
         let (sender, answer) = oneshot::channel();
         job.confirm = Some(sender);
+        // Dropping the sender closes the channel without an answer.
+        if job.cancel.load(Ordering::Relaxed) {
+            drop(job.confirm.take());
+        }
         Ok(answer)
     }
 
     /// Answers a confirmation request. `false` when no job waits for one.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn confirm(&self, job_id: &str, accept: bool) -> bool {
         let mut jobs = self.lock();
         let Some(job) = jobs.get_mut(job_id) else {
@@ -195,7 +189,6 @@ impl JobRegistry {
             .is_some_and(|sender| sender.send(accept).is_ok())
     }
 
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn cancel(&self, job_id: &str) -> bool {
         let sender = {
             let mut jobs = self.lock();
@@ -209,13 +202,11 @@ impl JobRegistry {
     }
 
     /// Forgets a finished job.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn finish(&self, job_id: &str) {
         self.lock().remove(job_id);
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn new_job_id() -> String {
     format!(
         "job_{:016x}{:08x}",
@@ -227,7 +218,6 @@ fn new_job_id() -> String {
     )
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn unknown_job(job_id: &str) -> FileError {
     FileError::new(
         FileErrorCode::NotFound,
@@ -236,7 +226,6 @@ fn unknown_job(job_id: &str) -> FileError {
     )
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Where a run keeps its state, all resolved by the caller.
 #[derive(Clone)]
 pub struct SyncPaths {
@@ -247,7 +236,6 @@ pub struct SyncPaths {
     pub device_id: String,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// What a run works with, resolved by the caller so the pipeline needs no
 /// application handle: configuration, secret and capability are known here.
 pub struct RunSpec {
@@ -263,7 +251,6 @@ pub struct RunSpec {
     pub cancel: Arc<AtomicBool>,
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Everything the pipeline reports while it runs, in order.
 pub trait RunEvents: Send + Sync {
     fn state(&self, state: SyncState);
@@ -272,7 +259,6 @@ pub trait RunEvents: Send + Sync {
     fn confirm(&self, request: SyncConfirmRequest) -> impl Future<Output = bool> + Send;
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Runs one sync of one project against one source, from scan to backup
 /// pruning. The snapshot is saved when the run ends, whatever it came to.
 pub async fn run_sync_once<F>(
@@ -400,7 +386,6 @@ where
     Ok(outcome)
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn load_snapshot(
     state_dir: &Path,
     normalized_root: &str,
@@ -410,7 +395,6 @@ fn load_snapshot(
         .unwrap_or_else(|| state::Snapshot::new(normalized_root, source_id)))
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 fn confirm_request(
     job_id: &str,
     root: &str,
@@ -433,7 +417,6 @@ fn confirm_request(
     }
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// The message names the reason by its wire name, which the interface can
 /// look up in its catalogs.
 fn abort_error(reason: safety::AbortReason) -> FileError {
@@ -451,7 +434,6 @@ fn abort_error(reason: safety::AbortReason) -> FileError {
     )
 }
 
-#[allow(dead_code, reason = "Wired in M1-B")]
 /// Why a run left an item undone, across the scanner and the executor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -488,7 +470,6 @@ impl From<SkipReasonRun> for SyncSkipReason {
 
 impl SyncRunSummary {
     /// The summary of a run, with every item it left undone.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn new(outcome: &RunOutcome, finished_at_ms: i64) -> Self {
         Self {
             finished_at_ms,
@@ -557,6 +538,18 @@ mod tests {
         assert_eq!(answer.blocking_recv(), Ok(true));
         // The channel is spent, so a second answer has nowhere to go.
         assert!(!registry.confirm(&job, false));
+    }
+
+    #[test]
+    fn a_job_cancelled_before_it_asks_is_refused_without_waiting() {
+        let registry = JobRegistry::new();
+        let (job, cancel) = registry.begin("/notes", "src_a").unwrap();
+        cancel.store(true, Ordering::Relaxed);
+
+        let answer = registry.arm_confirm(&job).unwrap();
+
+        // The sender is gone, so the job does not hang until it is answered.
+        assert!(answer.blocking_recv().is_err());
     }
 
     #[test]

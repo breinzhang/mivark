@@ -31,7 +31,6 @@ pub struct IgnoreRules {
 }
 
 impl IgnoreRules {
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn load(root: &Path) -> Self {
         let mut layers = BTreeMap::from([(RelPath::root(), layer(root, &RelPath::root()))]);
         let directories = |entry: &DirEntry| entry.depth() == 0 || is_directory(entry);
@@ -50,7 +49,6 @@ impl IgnoreRules {
     }
 
     /// Built-in exclusions are decided first, so no `!` rule can cancel them.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn is_ignored(&self, rel: &RelPath, is_dir: bool) -> bool {
         if rel.is_root() {
             return false;
@@ -63,7 +61,6 @@ impl IgnoreRules {
 
     /// Judges a path the way the walk does: the walk never descends into an
     /// ignored directory, so a `!` rule cannot bring back what lies below one.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn is_ignored_path(&self, rel: &RelPath, is_dir: bool) -> bool {
         let below_ignored_dir = rel
             .ancestors()
@@ -92,7 +89,6 @@ impl IgnoreRules {
 
     /// Rules for a project that has no rule file yet but is about to receive
     /// the default template, so a preview can estimate what it would exclude.
-    #[allow(dead_code, reason = "Wired in M1-B")]
     pub fn with_default_template() -> Self {
         let mut builder = GitignoreBuilder::new("");
         for line in IGNORE_TEMPLATE.lines() {
@@ -147,7 +143,6 @@ fn layer(root: &Path, dir: &RelPath) -> Gitignore {
 
 /// Walker for the local scan. The rule files are applied by the crate; the
 /// built-in exclusions are layered on top and cannot be cancelled.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn walker(root: &Path) -> Walk {
     walk(root)
         .filter_entry(|entry| !is_builtin(&name_of(entry)))
@@ -159,7 +154,6 @@ fn name_of(entry: &DirEntry) -> String {
 }
 
 /// Writes the default template when the project has no rule file yet.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn ensure_template(root: &Path) -> Result<bool, FileError> {
     let path = root.join(IGNORE_FILE);
     if path.exists() {

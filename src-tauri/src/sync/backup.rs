@@ -17,7 +17,6 @@ pub enum BackupOutcome {
 }
 
 /// Copies the file a run is about to replace, so the user can get it back.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn backup_local(
     source: &Path,
     backup_root: &Path,
@@ -67,31 +66,8 @@ pub fn backup_local(
     Ok(BackupOutcome::Saved(target))
 }
 
-/// Backs up content a run already holds, such as the temporary file a
-/// conflict was decided from.
-#[allow(dead_code, reason = "Wired in M1-B")]
-pub fn backup_bytes(
-    bytes: &[u8],
-    backup_root: &Path,
-    snapshot_stem: &str,
-    rel: &RelPath,
-    side: Side,
-    now: SystemTime,
-) -> Result<BackupOutcome, FileError> {
-    if bytes.len() as u64 > BACKUP_FILE_CAP {
-        return Ok(BackupOutcome::SkippedTooLarge);
-    }
-    let target = target_path(backup_root, snapshot_stem, rel, side, now)?;
-    let directory = target.parent().unwrap_or(backup_root);
-    fs::create_dir_all(directory)
-        .map_err(|error| io_error(&directory.to_string_lossy(), &error))?;
-    fs::write(&target, bytes).map_err(|error| io_error(&target.to_string_lossy(), &error))?;
-    Ok(BackupOutcome::Saved(target))
-}
-
 /// Removes the batches older than the retention, then the oldest ones until
 /// the backups fit the size cap.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn prune(backup_root: &Path, now: SystemTime) -> Result<(), FileError> {
     let projects = match fs::read_dir(backup_root) {
         Ok(entries) => entries,
@@ -221,7 +197,6 @@ fn remove_dir_all(path: &Path) -> Result<(), FileError> {
 }
 
 /// Where the interface reveals a copy, relative to the backup directory.
-#[allow(dead_code, reason = "Wired in M1-B")]
 pub fn relative_to_backup(backup_root: &Path, saved: &Path) -> Option<PathBuf> {
     saved.strip_prefix(backup_root).ok().map(Into::into)
 }
@@ -282,33 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn bytes_are_written_with_the_remote_suffix_in_a_nested_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("backups");
-
-        let outcome =
-            backup_bytes(b"remote", &root, STEM, &rel("a/b.md"), Side::Remote, at(0)).unwrap();
-
-        assert_eq!(
-            outcome,
-            BackupOutcome::Saved(
-                root.join(STEM)
-                    .join("19700101-000000")
-                    .join("a/b.md.remote")
-            )
-        );
-        assert_eq!(
-            fs::read_to_string(
-                root.join(STEM)
-                    .join("19700101-000000")
-                    .join("a/b.md.remote")
-            )
-            .unwrap(),
-            "remote"
-        );
-    }
-
-    #[test]
     fn the_stamp_covers_a_leap_day_and_the_end_of_a_year() {
         // 2024-02-29 23:59:59 UTC, then one second later.
         assert_eq!(stamp(at(1_709_251_199)), "20240229-235959");
@@ -347,19 +295,6 @@ mod tests {
             backup_local(&source, &root, STEM, &rel("edge.bin"), Side::Local, at(0)).unwrap();
 
         assert!(matches!(outcome, BackupOutcome::Saved(_)));
-    }
-
-    #[test]
-    fn bytes_over_the_cap_are_not_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("backups");
-        let bytes = vec![0u8; BACKUP_FILE_CAP as usize + 1];
-
-        let outcome =
-            backup_bytes(&bytes, &root, STEM, &rel("big.bin"), Side::Remote, at(0)).unwrap();
-
-        assert_eq!(outcome, BackupOutcome::SkippedTooLarge);
-        assert!(!root.exists());
     }
 
     #[test]

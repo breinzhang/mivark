@@ -1,9 +1,10 @@
 mod backup;
+pub mod commands;
 mod config;
 mod exec;
 mod ignore;
 mod job;
-mod params;
+pub mod params;
 mod plan;
 mod relpath;
 mod remote;
@@ -12,6 +13,8 @@ mod scan;
 mod secret;
 mod service;
 mod state;
+
+pub use service::SyncService;
 
 #[cfg(test)]
 mod tests_it;
