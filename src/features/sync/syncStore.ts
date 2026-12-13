@@ -63,7 +63,7 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
         ...state.statuses,
         [status.root]: {
           ...status,
-          lastRun: status.lastRun ?? null,
+          lastRun: status.lastRun ?? state.statuses[status.root]?.lastRun ?? null,
           lastError: status.lastError ?? null,
           rerun: false,
         },

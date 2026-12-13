@@ -228,6 +228,7 @@ pub fn sync_delete_source(app: AppHandle, id: String) -> Result<(), FileError> {
         config.default_source_id = None;
     }
     let config = config.validated()?;
+    service.cancel_source(&id);
     service.secrets()?.delete(&id)?;
     super::state::delete_all_for_source(&service.dirs().state_dir, &id)?;
     super::config::save(&service.dirs().config_dir, &config)?;
@@ -334,12 +335,21 @@ pub fn sync_set_project(
         config.projects.push(binding.clone());
     }
     let config = config.validated()?;
+    let binding = config
+        .projects
+        .iter()
+        .find(|b| b.root == normalized)
+        .cloned()
+        .ok_or_else(|| unavailable("missing project binding"))?;
     if enabled {
         super::ignore::ensure_template(Path::new(&normalized))?;
     }
     super::config::save(&service.dirs().config_dir, &config)?;
     service.reload_config();
     broadcast_config(&app, &service);
+    if !enabled {
+        service.cancel_project(&normalized);
+    }
     if enabled && !was_enabled && config.default_source_id.is_some() {
         // A run already going takes the request as its rerun, which is
         // the outcome wanted; it is no failure of turning the sync on.
@@ -411,7 +421,8 @@ pub fn sync_preview(
     let service = service(&app)?;
     let root = authorized_root(&state, &service, &root)?;
     let root = Path::new(&root);
-    let (file_count, total_bytes, ignored_paths) = preview(root)?;
+    let (file_count, total_bytes, ignored_paths) =
+        preview(root, service.config()?.limits.max_file_bytes)?;
     Ok(PreviewResult {
         file_count,
         total_bytes,
@@ -422,7 +433,7 @@ pub fn sync_preview(
 /// Counts what a sync of the project would upload and lists what the rules
 /// leave out. A project without a rule file is judged by the default rules,
 /// which are what it receives when a sync is turned on.
-fn preview(root: &Path) -> Result<(usize, u64, Vec<String>), FileError> {
+fn preview(root: &Path, max_file_bytes: u64) -> Result<(usize, u64, Vec<String>), FileError> {
     let rules = match root.join(super::ignore::IGNORE_FILE).is_file() {
         true => super::ignore::IgnoreRules::load(root),
         false => super::ignore::IgnoreRules::with_default_template(),
@@ -448,9 +459,12 @@ fn preview(root: &Path) -> Result<(usize, u64, Vec<String>), FileError> {
             continue;
         }
         let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
-        if is_file {
+        if is_file
+            && let Ok(meta) = entry.metadata()
+            && meta.len() <= max_file_bytes
+        {
             file_count += 1;
-            total_bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            total_bytes += meta.len();
         }
     }
     Ok((file_count, total_bytes, ignored_paths))
@@ -832,6 +846,15 @@ mod tests {
     const ROOT: &str = "/notes/project";
     const OTHER_ROOT: &str = "/elsewhere";
     const ENDPOINT: &str = "https://s3.example.com";
+
+    #[test]
+    fn preview_respects_file_limit() {
+        let dir = temp_dir();
+        std::fs::write(dir.join("small.md"), "12").unwrap();
+        std::fs::write(dir.join("large.md"), "123").unwrap();
+        assert_eq!(preview(&dir, 2).unwrap(), (1, 2, vec![]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn prefix() -> String {
         super::super::state::snapshot_key(ROOT, "")
