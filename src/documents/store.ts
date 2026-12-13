@@ -1,3 +1,5 @@
+import { syncApi } from '../features/sync/syncApi';
+import { shouldShowConfirm, useSyncStore } from '../features/sync/syncStore';
 import { t } from '../shared/i18n/locale';
 import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
@@ -438,9 +440,14 @@ export interface AppStore {
 }
 
 export function hasBlockingDialog(
-  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'markdownPrint'>,
+  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'markdownPrint' | 'workspaceDir'>,
 ): boolean {
-  return Boolean(state.modal || state.settingsOpen || state.markdownPrint);
+  return Boolean(
+    state.modal ||
+    state.settingsOpen ||
+    state.markdownPrint ||
+    shouldShowConfirm(useSyncStore.getState().pendingConfirm, state.workspaceDir),
+  );
 }
 
 function normalizeSplit(docs: DocRecord[], split: DocumentSplit | null): DocumentSplit | null {
@@ -744,6 +751,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   const sessionTabs = new Set<string>();
   api.subscribe((state, previous) => {
     const { docs, activeId, workspaceDir, split } = state;
+    if (workspaceDir && workspaceDir !== previous.workspaceDir) {
+      void syncApi.projectOpened(workspaceDir).catch(() => useSyncStore.setState({ error: true }));
+      void useSyncStore.getState().refreshStatus(workspaceDir);
+    }
     if (activeId !== previous.activeId) activationEpoch++;
     if (
       docs === previous.docs &&
@@ -979,12 +990,15 @@ export const useAppStore = create<AppStore>((set, get, api) => {
   const waitUntilModalCloses = () => {
     if (!hasBlockingDialog(get())) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      const off = api.subscribe((state) => {
-        if (!hasBlockingDialog(state)) {
+      const check = () => {
+        if (!hasBlockingDialog(get())) {
           off();
+          stop();
           resolve();
         }
-      });
+      };
+      const off = api.subscribe(check);
+      const stop = useSyncStore.subscribe(check);
     });
   };
 
@@ -1519,7 +1533,15 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const paths = loadProjects();
       if (!paths.includes(path)) storeProjects([...paths, path]);
     },
-    removeProject: (path) => storeProjects(loadProjects().filter((project) => project !== path)),
+    removeProject: (path) => {
+      const remove = () => storeProjects(loadProjects().filter((project) => project !== path));
+      const binding = useSyncStore.getState().config?.projects.find((p) => p.root === path);
+      if (!binding?.enabled) return remove();
+      void syncApi
+        .setProject(path, false, binding.remoteName, binding.autoIntervalSec)
+        .then(remove)
+        .catch(() => get().pushToast(t('errorUnknown')));
+    },
     syncProjects: () => set({ projects: loadProjects() }),
     workspaceDir: null,
     explorerReveal: null,
