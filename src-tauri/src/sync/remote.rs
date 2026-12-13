@@ -1,27 +1,13 @@
-use std::time::Duration;
-
 use opendal::Operator;
 use opendal_http_transport_reqwest::ReqwestTransport;
 use reqwest::Client;
 use rustls::crypto::CryptoProvider;
 
+use super::params::{
+    CONNECT_TIMEOUT, OPERATION_TIMEOUT, READ_TIMEOUT, RETRY_FACTOR, RETRY_MAX_DELAY,
+    RETRY_MIN_DELAY, RETRY_TIMES,
+};
 use crate::error::{FileError, FileErrorCode};
-
-// Wired into the application in M1 (T1.7); M0 only verifies it.
-#[allow(dead_code)]
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-#[allow(dead_code)]
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
-#[allow(dead_code)]
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(600);
-#[allow(dead_code)]
-const RETRY_TIMES: usize = 3;
-#[allow(dead_code)]
-const RETRY_MIN_DELAY: Duration = Duration::from_millis(500);
-#[allow(dead_code)]
-const RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
-#[allow(dead_code)]
-const RETRY_FACTOR: f32 = 2.0;
 
 fn install_ring_provider() -> Result<(), FileError> {
     #[allow(
