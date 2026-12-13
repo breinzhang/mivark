@@ -1,3 +1,4 @@
+import { ProjectSyncMenu } from '../features/sync/ProjectSyncMenu';
 import { useTranslation } from '../shared/i18n/react';
 import { useAppStore } from '../documents/store';
 import { invoke } from '../shared/ipc';
@@ -93,6 +94,7 @@ export function Projects({
                     <small>{path}</small>
                   </span>
                 </button>
+                <ProjectSyncMenu root={path} name={name} />
                 <button
                   className="welcome-project-remove"
                   type="button"

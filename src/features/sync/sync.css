@@ -42,3 +42,56 @@
 .sync-form input[type='checkbox'] {
   justify-self: start;
 }
+.welcome-project-row:has(.sync-menu) {
+  flex-wrap: wrap;
+}
+.sync-menu {
+  flex: 1 0 100%;
+  order: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+}
+.sync-menu :is(section, p, details) {
+  width: 100%;
+  margin: 4px 0;
+}
+.sync-panel {
+  min-width: 0;
+  max-block-size: 45vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  color: var(--fg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 0.82rem;
+  text-align: start;
+  white-space: normal;
+}
+.sync-trigger {
+  display: inline-flex;
+  align-items: center;
+  background: none;
+  border: 0;
+  padding: 4px;
+  color: inherit;
+  font: inherit;
+}
+.sync-trigger:hover,
+.sync-trigger[aria-expanded='true'],
+.sync-indicator[data-state='transferring'],
+.sync-indicator[data-state='scanning'] {
+  color: var(--accent);
+}
+.sync-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+}
+.sync-indicator :first-child {
+  font-size: 1rem;
+}
