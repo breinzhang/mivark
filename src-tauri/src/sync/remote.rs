@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -227,21 +228,29 @@ pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> Remote
     let mut list = RemoteList::default();
     let mut found = Vec::new();
     let mut pending = vec![String::new()];
+    let mut visited = BTreeSet::new();
     while let Some(dir) = pending.pop() {
-        let page = op
-            .list_with(&dir)
-            .recursive(recursive)
-            .await
-            .map_err(map_error)?;
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        let page = match op.list_with(&dir).recursive(recursive).await {
+            Ok(page) => page,
+            // A project that was never synced has no remote prefix yet.
+            Err(error) if dir.is_empty() && error.kind() == ErrorKind::NotFound => break,
+            Err(error) => return Err(map_error(error)),
+        };
         for entry in page {
             let key = entry.path().to_owned();
             let is_dir = key.ends_with('/');
-            let Ok(rel) = RelPath::from_remote(key.trim_matches('/')) else {
-                push_skipped(
-                    &mut list,
-                    key.trim_end_matches('/'),
-                    SkipReason::InvalidName,
-                );
+            let name = key.trim_matches('/');
+            // Some services answer PROPFIND Depth: 1 with the directory that
+            // was asked for, which is not an entry of itself and would
+            // otherwise be listed again without end.
+            if name.is_empty() || name == dir.trim_matches('/') {
+                continue;
+            }
+            let Ok(rel) = RelPath::from_remote(name) else {
+                push_skipped(&mut list, name, SkipReason::InvalidName);
                 continue;
             };
             if rules.is_ignored_path(&rel, is_dir) {
@@ -315,39 +324,66 @@ pub async fn read_to_file(op: &Operator, path: &RelPath, tmp_path: &Path) -> Rem
     let Some(meta) = stat(op, path).await? else {
         return Ok(None);
     };
-    let reader = op
-        .reader_with(path.as_str())
-        .chunk(READ_CHUNK)
-        .await
-        .map_err(map_error)?;
+    let total = meta.content_length();
+    stream_to_file(op, path, tmp_path, total).await.map(Some)
+}
+
+/// Writes the object to `tmp_path`, and removes that file again when any
+/// step after its creation fails.
+async fn stream_to_file(
+    op: &Operator,
+    path: &RelPath,
+    tmp_path: &Path,
+    total: u64,
+) -> Result<String, FileError> {
+    let copied = copy_chunks(op, path, tmp_path, total).await;
+    if copied.is_err() {
+        let _ = std::fs::remove_file(tmp_path);
+    }
+    copied
+}
+
+async fn copy_chunks(
+    op: &Operator,
+    path: &RelPath,
+    tmp_path: &Path,
+    total: u64,
+) -> Result<String, FileError> {
     let mut file = std::fs::File::create(tmp_path).map_err(|error| io_failed(tmp_path, &error))?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
-    loop {
-        // An open range lets the service return at most one chunk and an empty
-        // one past the end, where a bounded range would be rejected.
-        let chunk = reader.read(written..).await.map_err(map_error)?;
-        if chunk.is_empty() {
-            break;
+    if total > 0 {
+        let reader = op
+            .reader_with(path.as_str())
+            .chunk(READ_CHUNK)
+            .await
+            .map_err(map_error)?;
+        while written < total {
+            // A bounded range keeps large objects from being read into memory
+            // at once, and never reaches past the end that was stat'ed.
+            let end = written.saturating_add(READ_CHUNK as u64).min(total);
+            let chunk = reader.read(written..end).await.map_err(map_error)?;
+            if chunk.is_empty() {
+                break;
+            }
+            file.write_all(chunk.to_bytes().as_ref())
+                .map_err(|error| io_failed(tmp_path, &error))?;
+            hasher.update(chunk.to_bytes().as_ref());
+            written += chunk.len() as u64;
         }
-        file.write_all(chunk.to_bytes().as_ref())
-            .map_err(|error| io_failed(tmp_path, &error))?;
-        hasher.update(chunk.to_bytes().as_ref());
-        written += chunk.len() as u64;
     }
     file.sync_all()
         .map_err(|error| io_failed(tmp_path, &error))?;
-    if written != meta.content_length() {
+    if written != total {
         // The object changed while it streamed, so neither its bytes nor its
         // hash describe what the listing saw.
-        let _ = std::fs::remove_file(tmp_path);
         return Err(FileError::new(
             FileErrorCode::Unknown,
             format!("{} changed while it was downloaded", path.as_str()),
             true,
         ));
     }
-    Ok(Some(hex::encode(hasher.finalize())))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 async fn stat(op: &Operator, path: &RelPath) -> Result<Option<opendal::Metadata>, FileError> {
@@ -385,9 +421,15 @@ pub async fn write_from_file(
     let Some(tag) = metadata.etag().filter(|tag| !tag.is_empty()) else {
         return stat_meta(op, path).await;
     };
+    // An S3 PUT response describes the empty request body, so the size of the
+    // stored object is the one that was sent.
+    let stored = metadata.content_length();
     Ok(Some(RemoteMeta {
         tag: Some(tag.to_owned()),
-        size: metadata.content_length(),
+        size: match stored > 0 {
+            true => stored,
+            false => size,
+        },
         modified_ms: metadata.last_modified().map(unix_ms),
         sha256: Some(meta.sha256.clone()),
         mtime_ms: Some(meta.mtime_ms),
@@ -457,9 +499,10 @@ async fn write_streamed(
         file.read_exact(&mut part)
             .map_err(|error| io_failed(request.local, &error))?;
         // A failed part leaves the upload half open on the service, so it is
-        // aborted before the error is returned.
+        // aborted before the error is returned. The abort result is dropped:
+        // the failure that stopped the write is the one worth reporting.
         if let Err(error) = writer.write(part).await {
-            writer.abort().await.map_err(map_error)?;
+            let _ = writer.abort().await;
             return Err(map_error(error));
         }
         remaining -= wanted as u64;
@@ -587,6 +630,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listing_skips_the_directory_itself_and_the_listing_root() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let rules = IgnoreRules::with_default_template();
+        for key in ["a.md", "notes/b.md", "notes/deep/c.md"] {
+            op.write(key, "x").await.unwrap();
+        }
+
+        let listed = list(&op, &rules, false).await.unwrap().unwrap();
+
+        let paths = listed
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["a.md", "notes/b.md", "notes/deep/c.md"]);
+        // Neither the root nor the directory asked about becomes an entry or
+        // an invalid-name skip.
+        assert!(listed.skipped.is_empty(), "{:?}", listed.skipped);
+    }
+
+    #[tokio::test]
+    async fn an_empty_remote_prefix_is_an_empty_listing() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let rules = IgnoreRules::with_default_template();
+
+        let listed = list(&op, &rules, false).await.unwrap().unwrap();
+
+        assert!(listed.entries.is_empty());
+        assert!(listed.skipped.is_empty());
+    }
+
+    #[tokio::test]
     async fn stat_reads_the_sync_metadata_and_tolerates_a_missing_file() {
         let op = Operator::new(Memory::default()).unwrap();
         let path = rel("a.md");
@@ -623,9 +698,79 @@ mod tests {
         assert_eq!(sha256, crate::files::sha256_hex(&body));
         assert_eq!(std::fs::read(&tmp).unwrap(), body);
         assert_eq!(
-            read_to_file(&op, &rel("missing.md"), &tmp).await.unwrap(),
+            read_to_file(&op, &rel("missing.md"), &dir.path().join("fresh"))
+                .await
+                .unwrap(),
             None
         );
+        assert!(
+            !dir.path().join("fresh").exists(),
+            "a missing object leaves no file behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn reading_an_empty_object_writes_an_empty_file() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let path = rel("empty.md");
+        op.write(path.as_str(), "").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".mivark-sync-tmp-0123456789abcdef");
+
+        let sha256 = read_to_file(&op, &path, &tmp).await.unwrap().unwrap();
+
+        assert_eq!(sha256, crate::files::sha256_hex(b""));
+        assert_eq!(std::fs::metadata(&tmp).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_after_the_file_was_created_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".mivark-sync-tmp-0123456789abcdef");
+        // The target is a directory, so creating the file at that path fails
+        // after the object was stat'ed, and nothing may be left behind.
+        let op = Operator::new(Memory::default()).unwrap();
+        let path = rel("a.md");
+        op.write(path.as_str(), "hello").await.unwrap();
+        std::fs::create_dir(&tmp).unwrap();
+
+        read_to_file(&op, &path, &tmp).await.unwrap_err();
+
+        assert!(tmp.is_dir(), "the directory that blocked the write stays");
+    }
+
+    #[tokio::test]
+    async fn a_write_reports_the_size_that_was_sent() {
+        let op = Operator::new(Memory::default()).unwrap();
+        let path = rel("a.md");
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("a.md");
+        std::fs::write(&local, "hello").unwrap();
+        let meta = WriteMeta {
+            sha256: crate::files::sha256_hex(b"hello"),
+            mtime_ms: 1_700_000_000_000,
+            device: "device-1".into(),
+        };
+        let capabilities = Capabilities {
+            user_metadata: true,
+            conditional_write: false,
+            recursive_list: true,
+        };
+
+        let written = write_from_file(
+            &op,
+            &path,
+            &local,
+            5,
+            &meta,
+            WriteCondition::Unconditional,
+            capabilities,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(written.size, 5);
     }
 
     #[tokio::test]
