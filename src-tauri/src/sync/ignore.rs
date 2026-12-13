@@ -1,0 +1,425 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{DirEntry, Match, Walk, WalkBuilder};
+
+use super::relpath::RelPath;
+use crate::error::FileError;
+use crate::files::{AtomicWrite, atomic_write};
+
+pub const IGNORE_FILE: &str = ".mivarkignore";
+
+pub const IGNORE_TEMPLATE: &str =
+    "# Mivark sync ignore rules (gitignore syntax)\n.git/\nnode_modules/\n";
+
+const BUILTIN_NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+const BUILTIN_PREFIXES: &[&str] = &["._", ".mivark-sync-tmp-", ".mivark-tmp-"];
+
+fn is_builtin(name: &str) -> bool {
+    BUILTIN_NAMES.contains(&name)
+        || BUILTIN_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The `.mivarkignore` layers of one project, judged the way the `ignore`
+/// crate judges a walk: the deepest rule file that mentions a path decides.
+pub struct IgnoreRules {
+    layers: BTreeMap<RelPath, Gitignore>,
+}
+
+impl IgnoreRules {
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn load(root: &Path) -> Self {
+        let mut layers = BTreeMap::from([(RelPath::root(), layer(root, &RelPath::root()))]);
+        let directories = |entry: &DirEntry| entry.depth() == 0 || is_directory(entry);
+        for entry in walk(root).filter_entry(directories).build() {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Some(dir) = rule_dir(root, &entry) else {
+                continue;
+            };
+            layers
+                .entry(dir.clone())
+                .or_insert_with(|| layer(root, &dir));
+        }
+        Self { layers }
+    }
+
+    /// Built-in exclusions are decided first, so no `!` rule can cancel them.
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn is_ignored(&self, rel: &RelPath, is_dir: bool) -> bool {
+        if rel.is_root() {
+            return false;
+        }
+        if is_builtin(rel.file_name()) {
+            return true;
+        }
+        self.matched(rel, is_dir).is_ignore()
+    }
+
+    /// Judges a path the way the walk does: the walk never descends into an
+    /// ignored directory, so a `!` rule cannot bring back what lies below one.
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn is_ignored_path(&self, rel: &RelPath, is_dir: bool) -> bool {
+        let below_ignored_dir = rel
+            .ancestors()
+            .skip(1)
+            .any(|dir| self.is_ignored(&dir, true));
+        below_ignored_dir || self.is_ignored(rel, is_dir)
+    }
+
+    /// The first match wins, and the rule files are asked from the deepest
+    /// directory upwards. A directory is never judged by the rule file it
+    /// contains itself, exactly as the crate walks.
+    fn matched(&self, rel: &RelPath, is_dir: bool) -> Match<()> {
+        let path = rel.as_str();
+        let scope = if is_dir { rel.parent() } else { rel.clone() };
+        for dir in scope.ancestors() {
+            let Some(rules) = self.layers.get(&dir) else {
+                continue;
+            };
+            let matched = rules.matched(path, is_dir);
+            if !matched.is_none() {
+                return matched.map(|_| ());
+            }
+        }
+        Match::None
+    }
+
+    /// Rules for a project that has no rule file yet but is about to receive
+    /// the default template, so a preview can estimate what it would exclude.
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn with_default_template() -> Self {
+        let mut builder = GitignoreBuilder::new("");
+        for line in IGNORE_TEMPLATE.lines() {
+            let _ = builder.add_line(None, line);
+        }
+        let rules = builder.build().unwrap_or_else(|_| Gitignore::empty());
+        Self {
+            layers: BTreeMap::from([(RelPath::root(), rules)]),
+        }
+    }
+}
+
+fn walk(root: &Path) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .add_custom_ignore_filename(IGNORE_FILE)
+        .hidden(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .ignore(false)
+        .parents(false)
+        .follow_links(false);
+    builder
+}
+
+fn is_directory(entry: &DirEntry) -> bool {
+    entry.file_type().is_some_and(|ft| ft.is_dir())
+}
+
+/// The directory a nested rule file applies to. The crate reads the rule file
+/// of every directory it descends into, whether or not a rule ignores that
+/// file, so discovery follows the directories rather than the rule files.
+fn rule_dir(root: &Path, entry: &DirEntry) -> Option<RelPath> {
+    if entry.depth() == 0 || !is_directory(entry) {
+        return None;
+    }
+    if !entry.path().join(IGNORE_FILE).is_file() {
+        return None;
+    }
+    RelPath::from_local(root, entry.path()).ok()
+}
+
+fn layer(root: &Path, dir: &RelPath) -> Gitignore {
+    let file = dir.to_local(root).join(IGNORE_FILE);
+    let mut builder = GitignoreBuilder::new(dir.as_str());
+    // The crate skips lines it cannot parse and keeps the valid rules, so the
+    // remote filter has to do the same to stay equivalent to the walk.
+    let _ = builder.add(&file);
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// Walker for the local scan. The rule files are applied by the crate; the
+/// built-in exclusions are layered on top and cannot be cancelled.
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub fn walker(root: &Path) -> Walk {
+    walk(root)
+        .filter_entry(|entry| !is_builtin(&name_of(entry)))
+        .build()
+}
+
+fn name_of(entry: &DirEntry) -> String {
+    entry.file_name().to_string_lossy().into_owned()
+}
+
+/// Writes the default template when the project has no rule file yet.
+#[allow(dead_code, reason = "Wired in M1-B")]
+pub fn ensure_template(root: &Path) -> Result<bool, FileError> {
+    let path = root.join(IGNORE_FILE);
+    if path.exists() {
+        return Ok(false);
+    }
+    atomic_write(
+        &path,
+        IGNORE_TEMPLATE.as_bytes(),
+        AtomicWrite::CreateNew,
+        || Ok(()),
+    )?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::*;
+
+    fn project(rules: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(IGNORE_FILE), rules).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, rel: &str, body: &str) {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    fn rel(key: &str) -> RelPath {
+        RelPath::from_remote(key).unwrap()
+    }
+
+    fn local_files(dir: &Path) -> Vec<String> {
+        let mut paths: Vec<String> = walker(dir)
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
+            .map(|entry| {
+                RelPath::from_local(dir, entry.path())
+                    .unwrap()
+                    .as_str()
+                    .to_owned()
+            })
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn root_rules_ignore_matching_files_at_any_depth() {
+        let dir = project("*.log\n");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("a.log"), false));
+        assert!(rules.is_ignored(&rel("notes/a.log"), false));
+        assert!(!rules.is_ignored(&rel("a.md"), false));
+    }
+
+    #[test]
+    fn anchored_rules_only_match_at_the_root() {
+        let dir = project("/*.log\n");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("a.log"), false));
+        assert!(!rules.is_ignored(&rel("notes/a.log"), false));
+    }
+
+    #[test]
+    fn nested_rules_only_apply_below_their_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".mivarkignore", "");
+        write(dir.path(), "sub/.mivarkignore", "dist/\n");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("sub/dist"), true));
+        assert!(!rules.is_ignored(&rel("dist"), true));
+        assert!(rules.is_ignored_path(&rel("sub/dist/app.js"), false));
+        assert!(!rules.is_ignored_path(&rel("dist/app.js"), false));
+    }
+
+    #[test]
+    fn nested_rules_override_root_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".mivarkignore", "*.log\n");
+        write(dir.path(), "sub/.mivarkignore", "!*.log\n");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("x.log"), false));
+        assert!(!rules.is_ignored(&rel("sub/x.log"), false));
+    }
+
+    #[test]
+    fn nested_rules_apply_even_when_they_ignore_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".mivarkignore", "");
+        write(dir.path(), "sub/.mivarkignore", "*\n");
+        write(dir.path(), "sub/x.md", "x");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(!rules.is_ignored(&rel("sub"), true));
+        assert!(rules.is_ignored_path(&rel("sub/.mivarkignore"), false));
+        assert!(rules.is_ignored_path(&rel("sub/x.md"), false));
+        assert_eq!(local_files(dir.path()), [".mivarkignore"]);
+    }
+
+    #[test]
+    fn negation_reincludes_files() {
+        let dir = project("*.log\n!keep.log\n");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("drop.log"), false));
+        assert!(!rules.is_ignored(&rel("keep.log"), false));
+    }
+
+    #[test]
+    fn negation_cannot_reinclude_files_below_an_ignored_directory() {
+        let dir = project("build/\n!build/keep.txt\n");
+        write(dir.path(), "build/keep.txt", "x");
+        write(dir.path(), "build/drop.txt", "x");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored_path(&rel("build/keep.txt"), false));
+        assert!(rules.is_ignored_path(&rel("build/drop.txt"), false));
+        assert_eq!(local_files(dir.path()), [".mivarkignore"]);
+    }
+
+    #[test]
+    fn trailing_slash_only_ignores_directories() {
+        let dir = project("secret/\n");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("secret"), true));
+        assert!(!rules.is_ignored(&rel("secret"), false));
+        assert!(rules.is_ignored(&rel("docs/secret"), true));
+        assert!(rules.is_ignored_path(&rel("secret/plan.md"), false));
+        assert!(!rules.is_ignored_path(&rel("secret"), false));
+        assert!(rules.is_ignored_path(&rel("secret"), true));
+    }
+
+    #[test]
+    fn builtin_rules_cannot_be_cancelled() {
+        let dir =
+            project("!*\n!.DS_Store\n!Thumbs.db\n!._*\n!.mivark-sync-tmp-*\n!.mivark-tmp-*\n");
+        let rules = IgnoreRules::load(dir.path());
+        for name in [
+            ".DS_Store",
+            "Thumbs.db",
+            "desktop.ini",
+            "._notes.md",
+            ".mivark-sync-tmp-0123456789abcdef",
+            ".mivark-tmp-0123456789abcdef",
+        ] {
+            assert!(rules.is_ignored(&rel(name), false), "{name}");
+            assert!(
+                rules.is_ignored(&rel(&format!("docs/{name}")), false),
+                "{name}"
+            );
+        }
+        assert!(!rules.is_ignored(&rel("notes.md"), false));
+    }
+
+    #[test]
+    fn builtin_rules_are_excluded_from_the_local_walk() {
+        let dir = project("!*\n");
+        write(dir.path(), "a.md", "kept");
+        write(dir.path(), ".DS_Store", "");
+        write(dir.path(), ".mivark-tmp-0123456789abcdef", "");
+        write(dir.path(), "docs/._a.md", "");
+        write(dir.path(), "docs/.mivark-sync-tmp-0123456789abcdef", "");
+        assert_eq!(local_files(dir.path()), [".mivarkignore", "a.md"]);
+    }
+
+    #[test]
+    fn remote_filter_matches_the_local_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".mivarkignore", "*.log\nbuild/\n!keep.log\n");
+        write(
+            dir.path(),
+            "sub/.mivarkignore",
+            "*.tmp\n!special.tmp\ndist/\n",
+        );
+        let files = [
+            ".mivarkignore",
+            "a.md",
+            "a.log",
+            "keep.log",
+            "build/out.txt",
+            "dist/app.js",
+            "sub/.mivarkignore",
+            "sub/b.md",
+            "sub/b.tmp",
+            "sub/special.tmp",
+            "sub/build/out.txt",
+            "sub/dist/app.js",
+            "sub/keep.log",
+            ".DS_Store",
+            "docs/._a.md",
+            ".mivark-tmp-0123456789abcdef",
+            "docs/.mivark-sync-tmp-0123456789abcdef",
+        ];
+        for file in files.iter().filter(|file| !file.ends_with(IGNORE_FILE)) {
+            write(dir.path(), file, "x");
+        }
+        let rules = IgnoreRules::load(dir.path());
+        let mut remote: Vec<String> = files
+            .iter()
+            .filter(|file| !rules.is_ignored_path(&rel(file), false))
+            .map(|file| file.to_string())
+            .collect();
+        remote.sort();
+        assert_eq!(
+            remote,
+            [
+                ".mivarkignore",
+                "a.md",
+                "dist/app.js",
+                "keep.log",
+                "sub/.mivarkignore",
+                "sub/b.md",
+                "sub/keep.log",
+                "sub/special.tmp",
+            ]
+        );
+        assert_eq!(local_files(dir.path()), remote);
+    }
+
+    #[test]
+    fn default_template_rules_exclude_git_and_node_modules() {
+        let rules = IgnoreRules::with_default_template();
+        assert!(rules.is_ignored_path(&rel(".git/config"), false));
+        assert!(rules.is_ignored_path(&rel("node_modules/pkg/index.js"), false));
+        assert!(!rules.is_ignored_path(&rel(".github/workflows/ci.yml"), false));
+        assert!(!rules.is_ignored_path(&rel("notes.md"), false));
+        assert!(rules.is_ignored(&rel(".git"), true));
+        assert!(rules.is_ignored_path(&rel(".git"), true));
+    }
+
+    #[test]
+    fn ensure_template_writes_once_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ensure_template(dir.path()).unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(IGNORE_FILE)).unwrap(),
+            IGNORE_TEMPLATE
+        );
+        fs::write(dir.path().join(IGNORE_FILE), "*.log\n").unwrap();
+        assert!(!ensure_template(dir.path()).unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(IGNORE_FILE)).unwrap(),
+            "*.log\n"
+        );
+    }
+
+    #[test]
+    fn invalid_lines_are_skipped_like_the_walk_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rules = b"*.log\n".to_vec();
+        rules.extend_from_slice(b"\xff\xfe\n");
+        fs::write(dir.path().join(IGNORE_FILE), rules).unwrap();
+        write(dir.path(), "a.log", "");
+        write(dir.path(), "a.md", "");
+        let rules = IgnoreRules::load(dir.path());
+        assert!(rules.is_ignored(&rel("a.log"), false));
+        assert!(!rules.is_ignored(&rel("a.md"), false));
+        assert_eq!(local_files(dir.path()), [".mivarkignore", "a.md"]);
+    }
+}
