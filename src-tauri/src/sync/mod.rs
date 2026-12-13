@@ -1,5 +1,6 @@
 mod config;
 mod params;
+mod relpath;
 mod remote;
 mod secret;
 
