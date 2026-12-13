@@ -135,6 +135,43 @@ impl RelPath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The project root, which is not a synced path itself. It names the
+    /// directory that holds the root-level rule files.
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn root() -> Self {
+        Self(String::new())
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn file_name(&self) -> &str {
+        self.0.rsplit('/').next().unwrap_or_default()
+    }
+
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn parent(&self) -> Self {
+        match self.0.rsplit_once('/') {
+            Some((parent, _)) => Self(parent.to_string()),
+            None => Self::root(),
+        }
+    }
+
+    /// This path and every directory above it, ending with the project root.
+    #[allow(dead_code, reason = "Wired in M1-B")]
+    pub fn ancestors(&self) -> impl Iterator<Item = Self> {
+        let mut current = Some(self.clone());
+        std::iter::from_fn(move || {
+            let path = current.take()?;
+            if !path.is_root() {
+                current = Some(path.parent());
+            }
+            Some(path)
+        })
+    }
 }
 
 impl fmt::Debug for RelPath {
@@ -287,5 +324,31 @@ mod tests {
     fn deserialization_of_the_nfd_form_yields_nfc() {
         let rel: RelPath = serde_json::from_str("\"cafe\u{301}.md\"").unwrap();
         assert_eq!(rel.as_str(), "café.md");
+    }
+
+    #[test]
+    fn root_is_empty_and_has_no_parent() {
+        let root = RelPath::root();
+        assert!(root.is_root());
+        assert_eq!(root.as_str(), "");
+        assert_eq!(root.file_name(), "");
+        assert!(root.parent().is_root());
+        assert_eq!(root.ancestors().count(), 1);
+    }
+
+    #[test]
+    fn file_name_and_parent_follow_the_segments() {
+        let rel = RelPath::from_remote("docs/guide/intro.md").unwrap();
+        assert_eq!(rel.file_name(), "intro.md");
+        assert_eq!(rel.parent().as_str(), "docs/guide");
+        let top = RelPath::from_remote("a.md").unwrap();
+        assert_eq!(top.parent(), RelPath::root());
+    }
+
+    #[test]
+    fn ancestors_start_at_the_path_and_end_at_the_root() {
+        let rel = RelPath::from_remote("a/b/c.md").unwrap();
+        let paths: Vec<String> = rel.ancestors().map(|p| p.as_str().to_owned()).collect();
+        assert_eq!(paths, ["a/b/c.md", "a/b", "a", ""]);
     }
 }

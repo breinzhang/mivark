@@ -1,4 +1,5 @@
 mod config;
+mod ignore;
 mod params;
 mod relpath;
 mod remote;
