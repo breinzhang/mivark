@@ -4,6 +4,7 @@ mod params;
 mod plan;
 mod relpath;
 mod remote;
+mod safety;
 mod scan;
 mod secret;
 mod state;
