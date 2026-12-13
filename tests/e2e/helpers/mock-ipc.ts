@@ -564,6 +564,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         limits: { maxFileBytes: 268435456, concurrency: 4 },
       }),
       sync_status: async ({ root }: { root: string }) => ({
+        jobId: null,
         root,
         sourceId: '',
         state: 'idle',

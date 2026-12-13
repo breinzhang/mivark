@@ -1,3 +1,4 @@
+import { SyncConfirmDialog } from '../features/sync/SyncConfirmDialog';
 import { isUpdateState, type UpdateState } from '../shared/types';
 import { describeGuardBanner } from '../documents/model';
 import { describeGuardReasons } from '../features/markdown/guard';
@@ -198,6 +199,7 @@ export default function App(): React.ReactElement {
         <StatusBar />
         <Modals />
         <Settings />
+        <SyncConfirmDialog />
         <Toasts />
       </div>
       {markdownPrint && !updateLocked && (

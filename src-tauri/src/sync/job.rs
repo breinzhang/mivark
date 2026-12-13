@@ -99,6 +99,7 @@ pub struct SyncConfirmRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSyncStatus {
+    pub job_id: Option<String>,
     pub root: String,
     pub source_id: String,
     pub state: SyncState,
@@ -641,6 +642,7 @@ mod tests {
             "\"authRequired\""
         );
         let status = ProjectSyncStatus {
+            job_id: Some("job".into()),
             root: "/notes".into(),
             source_id: "src_a".into(),
             state: SyncState::Transferring,
@@ -662,6 +664,7 @@ mod tests {
             "lastError",
             "lastRun",
             "rerun",
+            "jobId",
         ] {
             assert!(value.get(key).is_some(), "{key}");
         }
