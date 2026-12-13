@@ -29,7 +29,10 @@ fn install_ring_provider() -> Result<(), FileError> {
         reason = "Match the ring provider used by update_download.rs."
     )]
     let ring = rustls::crypto::ring::default_provider();
-    if CryptoProvider::get_default().is_none() && ring.install_default().is_err() {
+    if CryptoProvider::get_default().is_none()
+        && ring.install_default().is_err()
+        && CryptoProvider::get_default().is_none()
+    {
         return Err(FileError::new(
             FileErrorCode::Unknown,
             "Unable to initialize sync TLS.",
