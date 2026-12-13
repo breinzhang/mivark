@@ -249,6 +249,10 @@ pub struct RunSpec {
     pub concurrency: u8,
     pub workspace_files: Arc<std::sync::Mutex<()>>,
     pub cancel: Arc<AtomicBool>,
+    /// Called with the workspace lock held right before a downloaded file is
+    /// moved into place. The application leaves it unset; the integration
+    /// tests use it to save a file at that moment.
+    pub before_commit_hook: Option<exec::BeforeCommit>,
 }
 
 /// Everything the pipeline reports while it runs, in order.
@@ -279,6 +283,7 @@ where
         concurrency,
         workspace_files,
         cancel,
+        before_commit_hook,
     } = spec;
     let normalized_root = paths.root.to_string_lossy().into_owned();
     exec::cleanup_stale_temps(&paths.root)?;
@@ -366,15 +371,11 @@ where
             snapshot_stem: &snapshot_stem,
             device_id: &paths.device_id,
             cancel: cancel.clone(),
-            progress: &|done, total| {
-                events.progress(SyncProgress {
-                    done,
-                    total,
-                    bytes: 0,
-                });
+            progress: &|done, total, bytes| {
+                events.progress(SyncProgress { done, total, bytes });
             },
             concurrency: concurrency.max(1) as usize,
-            before_commit_hook: None,
+            before_commit_hook,
         },
         &scanned.entries,
         &plan.actions,

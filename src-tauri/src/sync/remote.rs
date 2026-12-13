@@ -244,14 +244,22 @@ pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> Remote
         }
         let page = match op.list_with(&dir).recursive(recursive).await {
             Ok(page) => page,
-            // A project that was never synced has no remote prefix yet. The
-            // caller tells that apart from a listing by `absent`.
+            // Some services report a prefix that does not exist as an error.
             Err(error) if dir.is_empty() && error.kind() == ErrorKind::NotFound => {
                 list.absent = true;
                 break;
             }
             Err(error) => return Err(map_error(error)),
         };
+        // Others, such as WebDAV services, answer the listing of a folder
+        // that does not exist with an empty page, which is also what an
+        // existing empty folder gives. Only a stat of the prefix tells them
+        // apart, and the caller needs to: a missing folder next to files the
+        // snapshot remembers must not become a deletion of every local file.
+        if dir.is_empty() && page.is_empty() && stat(op, &RelPath::root()).await?.is_none() {
+            list.absent = true;
+            break;
+        }
         for entry in page {
             let key = entry.path().to_owned();
             let is_dir = key.ends_with('/');

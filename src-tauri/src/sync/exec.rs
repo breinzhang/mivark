@@ -96,7 +96,7 @@ pub type BeforeCommit = Arc<dyn Fn(&Path) + Send + Sync>;
 
 /// Reports finished items as the run goes. It is called on the loop that
 /// applies them, so it borrows what it reports to instead of owning it.
-pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Send + Sync);
+pub type Progress<'a> = &'a (dyn Fn(usize, usize, u64) + Send + Sync);
 
 pub struct ExecContext<'a> {
     pub op: &'a Operator,
@@ -249,8 +249,18 @@ enum ItemResult {
     Failed(RunError),
 }
 
+impl ItemResult {
+    /// The size of the object an item that reached the storage leaves behind.
+    fn remote_size(&self) -> u64 {
+        match self {
+            ItemResult::InSync(record) => record.remote_size,
+            _ => 0,
+        }
+    }
+}
+
 /// Why an action was left for a later run.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Deferred {
     /// The local file changed after the scan, so replacing it would undo a save.
     LocalChanged,
@@ -293,6 +303,8 @@ struct Tally {
     ignore_file: bool,
     /// Set when a conflict decided against one side, which was backed up.
     overwritten: Option<OverwrittenEntry>,
+    /// How much this item moved over the network.
+    bytes: u64,
 }
 
 /// The outcome of an item, paired with the path it belongs to.
@@ -371,6 +383,7 @@ pub async fn execute(
         now: SystemTime::now(),
     });
     let total = plan.len();
+    let mut moved = 0u64;
     let mut outcome = RunOutcome {
         plan_skipped: plan_skipped.to_vec(),
         ..RunOutcome::default()
@@ -387,7 +400,7 @@ pub async fn execute(
             snapshot_action(action, &commit.local),
         );
         done += 1;
-        progress(done, total);
+        progress(done, total, moved);
         if done.is_multiple_of(SNAPSHOT_EVERY) {
             state::save(state_dir, snapshot)?;
         }
@@ -396,27 +409,56 @@ pub async fn execute(
     let semaphore = Arc::new(Semaphore::new(concurrency));
     let mut running: JoinSet<Done> = JoinSet::new();
     let mut pending = plan.iter().filter(is_transfer).peekable();
-    while pending.peek().is_some() && !cancel.load(Ordering::Relaxed) {
-        let permit = semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|error| run_failed(&error.to_string()))?;
-        let action = pending.next().unwrap();
-        running.spawn(run_transfer(
-            transfer.clone(),
-            commit.clone(),
-            action.clone(),
-            permit,
-        ));
+    // Feeding and collecting alternate: a finished item reaches the snapshot
+    // and the progress at once, and a cancel stops the feeding while the
+    // items in flight still finish and are kept.
+    loop {
+        let stopped = cancel.load(Ordering::Relaxed);
+        if running.is_empty() && (stopped || pending.peek().is_none()) {
+            break;
+        }
+        tokio::select! {
+            biased;
+            joined = running.join_next(), if !running.is_empty() => {
+                let Some(joined) = joined else {
+                    continue;
+                };
+                let item = joined.map_err(|error| run_failed(&error.to_string()))?;
+                moved += item.tally.bytes;
+                apply(snapshot, &mut outcome, item);
+                done += 1;
+                progress(done, total, moved);
+                if done.is_multiple_of(SNAPSHOT_EVERY) {
+                    state::save(state_dir, snapshot)?;
+                }
+            }
+            permit = semaphore.clone().acquire_owned(), if !stopped && pending.peek().is_some() => {
+                let permit = permit.map_err(|error| run_failed(&error.to_string()))?;
+                let action = pending.next().unwrap();
+                running.spawn(run_transfer(
+                    transfer.clone(),
+                    commit.clone(),
+                    action.clone(),
+                    permit,
+                ));
+            }
+        }
     }
-    while let Some(joined) = running.join_next().await {
-        let item = joined.map_err(|error| run_failed(&error.to_string()))?;
-        apply(snapshot, &mut outcome, item);
-        done += 1;
-        progress(done, total);
-        if done.is_multiple_of(SNAPSHOT_EVERY) {
-            state::save(state_dir, snapshot)?;
+    // A cancelled run reports every item it did not reach, so its items add
+    // up to the plan and the next run can be compared with it.
+    if cancel.load(Ordering::Relaxed) {
+        outcome.cancelled = true;
+        for action in pending {
+            apply(
+                snapshot,
+                &mut outcome,
+                Done::new(
+                    action.path().clone(),
+                    ItemResult::Deferred(Deferred::Cancelled),
+                ),
+            );
+            done += 1;
+            progress(done, total, moved);
         }
     }
     for action in plan.iter().filter(is_deletion) {
@@ -430,7 +472,7 @@ pub async fn execute(
             run_deletion(&transfer, action).await,
         );
         done += 1;
-        progress(done, total);
+        progress(done, total, moved);
         if done.is_multiple_of(SNAPSHOT_EVERY) {
             state::save(state_dir, snapshot)?;
         }
@@ -495,14 +537,19 @@ fn apply(snapshot: &mut Snapshot, outcome: &mut RunOutcome, item: Done) {
         ItemResult::Removed => {
             snapshot.files.remove(&path);
         }
-        ItemResult::Deferred(reason) => outcome.skipped.push(SkippedRun {
-            path: path.as_str().to_owned(),
-            reason: match reason {
-                Deferred::LocalChanged => SkipReasonRun::LocalChanged,
-                Deferred::RemoteChanged => SkipReasonRun::RemoteChanged,
-                Deferred::Cancelled => SkipReasonRun::Cancelled,
-            },
-        }),
+        ItemResult::Deferred(reason) => {
+            if reason == Deferred::RemoteChanged {
+                outcome.retry_next_run = true;
+            }
+            outcome.skipped.push(SkippedRun {
+                path: path.as_str().to_owned(),
+                reason: match reason {
+                    Deferred::LocalChanged => SkipReasonRun::LocalChanged,
+                    Deferred::RemoteChanged => SkipReasonRun::RemoteChanged,
+                    Deferred::Cancelled => SkipReasonRun::Cancelled,
+                },
+            });
+        }
         ItemResult::Failed(error) => outcome.errors.push(error),
     }
 }
@@ -528,6 +575,7 @@ async fn run_transfer(
             let result = upload(&transfer, &path, if_match, create_only).await;
             let tally = Tally {
                 uploaded: matches!(result, ItemResult::InSync(_)),
+                bytes: result.remote_size(),
                 ..Tally::default()
             };
             Done {
@@ -542,6 +590,7 @@ async fn run_transfer(
             let tally = Tally {
                 downloaded: synced,
                 ignore_file: synced && path.file_name() == IGNORE_FILE,
+                bytes: if synced { result.remote_size() } else { 0 },
                 ..Tally::default()
             };
             Done {
@@ -937,6 +986,7 @@ async fn overwrite_remote(transfer: &Transfer, path: &RelPath, remote: &RemoteSi
     let tally = Tally {
         uploaded: matches!(uploaded, ItemResult::InSync(_)),
         overwritten,
+        bytes: uploaded.remote_size(),
         ..Tally::default()
     };
     Done {
@@ -1011,6 +1061,7 @@ async fn overwrite_local(
                 winner: Side::Remote,
                 backup_rel_path: backup,
             }),
+            bytes: remote_meta.size,
             ..Tally::default()
         },
     }
@@ -1041,6 +1092,26 @@ async fn run_deletion(transfer: &Transfer, action: &Action) -> Done {
     }
 }
 
+/// Moves a file to the trash the way a sync needs it: without a window, a
+/// sound, or a running Finder. On macOS the crate's default asks Finder over
+/// Apple Events, which times out when Finder does not answer and leaves the
+/// file in place; a sync runs unattended, so it calls the file manager
+/// directly. The trash keeps the file, but some systems then offer no
+/// "Put Back" entry for it, and it is restored by dragging it out instead.
+#[cfg(target_os = "macos")]
+fn move_to_trash(target: &Path) -> Result<(), trash::Error> {
+    use trash::macos::TrashContextExtMacos;
+
+    let mut context = trash::TrashContext::new();
+    context.set_delete_method(trash::macos::DeleteMethod::NsFileManager);
+    context.delete(target)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_to_trash(target: &Path) -> Result<(), trash::Error> {
+    trash::delete(target)
+}
+
 /// Moves the local file to the trash, but only if it is still the version
 /// the scan saw. The workspace lock is held for the check and the removal.
 async fn delete_local(transfer: &Transfer, path: &RelPath) -> ItemResult {
@@ -1056,7 +1127,7 @@ async fn delete_local(transfer: &Transfer, path: &RelPath) -> ItemResult {
         if !still_scanned(&commit.local, &path, &target) {
             return Ok(ItemResult::Deferred(Deferred::LocalChanged));
         }
-        match trash::delete(&target) {
+        match move_to_trash(&target) {
             Ok(()) => Ok(ItemResult::Removed),
             Err(error) => Err(io_error(
                 &target.to_string_lossy(),
