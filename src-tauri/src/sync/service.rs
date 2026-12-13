@@ -212,6 +212,18 @@ impl Scheduler {
             .min()
     }
 
+    /// Every project the scheduler knows that is not among the live ones,
+    /// except one whose job is going: that reports when it ends and must
+    /// find its place.
+    pub fn stale(&self, live: &[ScheduleKey]) -> Vec<ScheduleKey> {
+        self.phases
+            .iter()
+            .filter(|(key, _)| !live.contains(key))
+            .filter(|(_, phase)| !matches!(phase, Phase::Running | Phase::RunningWithRerun))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// Every project that waits for something, with what it waits for.
     pub fn pending(&self) -> impl Iterator<Item = Pending> + '_ {
         self.phases.iter().filter_map(|(key, phase)| match phase {
@@ -460,6 +472,64 @@ mod tests {
 
         assert_eq!(scheduler.next_due(later(1000)), None);
     }
+
+    /// The key of the same project under a source that stopped being the
+    /// default.
+    fn old_key() -> ScheduleKey {
+        ScheduleKey {
+            root: "/notes".into(),
+            source_id: "src_old".into(),
+        }
+    }
+
+    #[test]
+    fn a_source_that_stopped_being_the_default_is_stale_in_every_waiting_phase() {
+        for wait in [
+            Wait::Debounce(later(0)),
+            Wait::Backoff(later(0)),
+            Wait::Interval(later(0)),
+            Wait::Gap(later(0)),
+        ] {
+            let mut scheduler = Scheduler::new();
+            scheduler.phases.insert(old_key(), Phase::Waiting(wait));
+
+            assert_eq!(scheduler.stale(&[key()]), vec![old_key()]);
+            assert!(scheduler.stale(&[key(), old_key()]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_source_that_stopped_being_the_default_is_stale_when_due_or_resting_or_refused() {
+        for phase in [Phase::Due, Phase::Resting, Phase::AuthRequired] {
+            let mut scheduler = Scheduler::new();
+            scheduler.phases.insert(old_key(), phase);
+
+            assert_eq!(scheduler.stale(&[key()]), vec![old_key()]);
+        }
+    }
+
+    #[test]
+    fn a_project_whose_job_is_going_is_not_stale() {
+        for phase in [Phase::Running, Phase::RunningWithRerun] {
+            let mut scheduler = Scheduler::new();
+            scheduler.phases.insert(old_key(), phase);
+
+            assert!(scheduler.stale(&[key()]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_folder_name_is_the_remote_name_of_a_project_without_a_binding() {
+        assert_eq!(
+            default_remote_name("/notes/Project A").unwrap(),
+            "Project A"
+        );
+        assert_eq!(default_remote_name("/notes//drafts/").unwrap(), "drafts");
+        assert_eq!(
+            default_remote_name("/").unwrap_err().code,
+            FileErrorCode::InvalidPath
+        );
+    }
 }
 
 /// Where the service keeps its files, resolved once from the application.
@@ -653,13 +723,6 @@ impl SyncService {
             .or(config.default_source_id.clone())
             .ok_or_else(no_default_source)?;
         let normalized = normalize_root(root)?;
-        if !config
-            .projects
-            .iter()
-            .any(|binding| binding.root == normalized)
-        {
-            return Err(FileError::not_authorized(root));
-        }
         self.spawn(normalized, source_id, mode, Manual::Yes)
     }
 
@@ -682,9 +745,11 @@ impl SyncService {
     /// Whether a local change has not been uploaded yet: one is waiting for
     /// its debounce, or a run that carries one is still going.
     pub fn pending_uploads(&self) -> bool {
-        self.scheduler()
+        let has_debounce = self
+            .scheduler()
             .pending()
-            .any(|entry| matches!(entry.wait, Wait::Debounce(_)))
+            .any(|entry| matches!(entry.wait, Wait::Debounce(_)));
+        has_debounce || !self.running().is_empty()
     }
 
     /// Lets the debounce of a pending change end and the run it asks for
@@ -753,11 +818,8 @@ impl SyncService {
             );
         }
         // A source that stopped being the default leaves its schedule behind.
-        let stale: Vec<ScheduleKey> = scheduler
-            .pending()
-            .map(|entry| entry.key)
-            .filter(|key| !live.contains(key))
-            .collect();
+        // A project that runs now is left alone: its job reports when it ends.
+        let stale = scheduler.stale(&live);
         for key in stale {
             scheduler.remove(&key);
         }
@@ -916,15 +978,18 @@ impl SyncService {
         cancel: Arc<AtomicBool>,
     ) -> Result<RunOutcome, FileError> {
         let config = self.config()?;
-        let (Some(source), Some(binding)) = (
-            config.sources.iter().find(|source| source.id == source_id),
-            config.projects.iter().find(|binding| binding.root == root),
-        ) else {
+        let Some(source) = config.sources.iter().find(|source| source.id == source_id) else {
             return Err(FileError::new(
                 FileErrorCode::NotFound,
-                "the source or the project of this sync no longer exists",
+                "the source of this sync no longer exists",
                 false,
             ));
+        };
+        // A project without a binding is a manual run of one that does not
+        // sync automatically; it is stored under the name of its folder.
+        let remote_name = match config.projects.iter().find(|binding| binding.root == root) {
+            Some(binding) => binding.remote_name.clone(),
+            None => default_remote_name(root)?,
         };
         let secret = self.secrets()?.get(source_id)?.ok_or_else(|| {
             FileError::new(
@@ -942,7 +1007,7 @@ impl SyncService {
                 device_id,
             },
             source: source.clone(),
-            remote_name: binding.remote_name.clone(),
+            remote_name,
             secret,
             mode,
             max_file_bytes: config.limits.max_file_bytes,
@@ -1125,6 +1190,22 @@ fn binding_of<'a>(config: &'a SyncConfig, path: &Path) -> Option<&'a ProjectBind
         .iter()
         .filter(|binding| binding.enabled)
         .find(|binding| path.starts_with(&binding.root))
+}
+
+/// The name a project is stored under remotely when it has no binding: the
+/// name of its folder, in the form a remote path takes.
+fn default_remote_name(root: &str) -> Result<String, FileError> {
+    Path::new(root)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(config::normalize_remote_path)
+        .unwrap_or_else(|| {
+            Err(FileError::new(
+                FileErrorCode::InvalidPath,
+                "project root has no folder name",
+                false,
+            ))
+        })
 }
 
 fn normalize_root(root: &str) -> Result<String, FileError> {

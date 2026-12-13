@@ -235,7 +235,7 @@ fn validate_endpoint(endpoint: &str, plain: PlainHttp) -> Result<(), FileError> 
     Ok(())
 }
 
-fn normalize_remote_path(value: &str) -> Result<String, FileError> {
+pub fn normalize_remote_path(value: &str) -> Result<String, FileError> {
     let trimmed = value.trim_matches('/');
     if value.contains('\\') || trimmed.split('/').any(|part| part == "..") {
         return Err(invalid(
