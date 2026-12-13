@@ -604,7 +604,7 @@ fn outside_backup() -> FileError {
 /// The remote folder a connection test writes its object into, and the
 /// object. Both are removed again when the test ends.
 const PROBE_FOLDER: &str = ".mivark-probe";
-const PROBE_FILE: &str = "probe.bin";
+
 const PROBE_BODY: &[u8] = b"mivark sync connection test\n";
 const PROBE_DEVICE: &str = "00000000000000000000000000000000";
 /// Any value the test can recognize when it reads the object back.
@@ -665,31 +665,46 @@ impl Test {
 
 /// Goes through the steps a connection test is made of, in order, and stops
 /// at the first that fails. `ok` says every step a sync needs succeeded.
-async fn test_source(source: &SourceConfig, secret: &str) -> TestReport {
+pub(super) async fn test_source(source: &SourceConfig, secret: &str) -> TestReport {
     let mut test = Test::default();
     let run = async {
-        let dir = probe_dir()?;
-        let op = test.step(
-            "connect",
-            remote::build_operator(source, PROBE_FOLDER, secret, 1),
-        )?;
+        let op = test.step("connect", remote::build_operator(source, "", secret, 1))?;
         let rules = IgnoreRules::with_default_template();
-        let recursive = remote::list(&op, &rules, true).await;
-        test.recursive_list = recursive.is_ok();
-        let listed = match recursive {
-            listed @ Ok(_) => listed,
-            // A source that cannot list a tree at once is listed level by level.
-            Err(_) => remote::list(&op, &rules, false).await,
+        let disabled = source
+            .webdav
+            .as_ref()
+            .is_some_and(|w| w.disable_depth_infinity);
+        let listed = if disabled {
+            remote::list(&op, &rules, false).await
+        } else {
+            match remote::list(&op, &rules, true).await {
+                Ok(page) => {
+                    test.recursive_list = true;
+                    Ok(page)
+                }
+                Err(_) => remote::list(&op, &rules, false).await,
+            }
         };
         test.step("list", listed.map(|_| ()))?;
-        let probe = RelPath::from_remote(PROBE_FILE)?;
-        // A test that was interrupted may have left its object behind.
-        let _ = remote::delete(&op, &probe, None, NO_CONDITION).await;
-        let probed = probe_object(&mut test, &op, &probe, &dir).await;
+        let dir = tempfile::tempdir().map_err(|e| io_error("sync probe", &e))?;
+        let probe = RelPath::from_remote(&format!(
+            "{PROBE_FOLDER}/{:032x}.bin",
+            rand::random::<u128>()
+        ))?;
+        let probed = probe_object(&mut test, &op, &probe, dir.path()).await;
         let cleanup = remote::delete(&op, &probe, None, NO_CONDITION)
             .await
             .map(|_| ());
-        let _ = std::fs::remove_dir_all(&dir);
+        if source.kind == super::config::SourceKind::Webdav {
+            let folder = format!("{PROBE_FOLDER}/");
+            if op.list(&folder).await.is_ok_and(|entries| {
+                entries
+                    .iter()
+                    .all(|e| e.path().trim_matches('/') == PROBE_FOLDER)
+            }) {
+                let _ = op.delete(&folder).await;
+            }
+        }
         test.step("delete probe object", cleanup)?;
         probed
     }
@@ -703,13 +718,6 @@ async fn test_source(source: &SourceConfig, secret: &str) -> TestReport {
             recursive_list: test.recursive_list,
         },
     }
-}
-
-/// A private directory for the files the test uploads and downloads.
-fn probe_dir() -> Result<PathBuf, FileError> {
-    let dir = std::env::temp_dir().join(format!("mivark-sync-test-{:016x}", rand::random::<u64>()));
-    std::fs::create_dir(&dir).map_err(|error| io_error(&dir.to_string_lossy(), &error))?;
-    Ok(dir)
 }
 
 /// Writes an object with the sync metadata, reads its metadata and content
@@ -730,23 +738,36 @@ async fn probe_object(
         mtime_ms: PROBE_MTIME_MS,
         device: PROBE_DEVICE.to_owned(),
     };
-    test.step(
-        "write probe object",
-        remote::write_from_file(
+    let mut write = remote::write_from_file(
+        op,
+        probe,
+        &upload,
+        size,
+        &meta,
+        WriteCondition::Unconditional,
+        NO_CONDITION,
+    )
+    .await;
+    let retried = write.is_err();
+    if retried {
+        write = remote::write_from_file(
             op,
             probe,
             &upload,
             size,
             &meta,
-            WriteCondition::CreateOnly,
-            EVERY_CAPABILITY,
+            WriteCondition::Unconditional,
+            Capabilities::default(),
         )
-        .await,
-    )?;
+        .await;
+    }
+    test.step("write probe object", write)?;
     let stored = test.step("stat probe object", remote::stat_meta(op, probe).await)?;
-    test.user_metadata = stored.is_some_and(|stored: RemoteMeta| {
-        stored.sha256.as_deref() == Some(sha256.as_str()) && stored.mtime_ms == Some(PROBE_MTIME_MS)
-    });
+    test.user_metadata = !retried
+        && stored.is_some_and(|stored: RemoteMeta| {
+            stored.sha256.as_deref() == Some(sha256.as_str())
+                && stored.mtime_ms == Some(PROBE_MTIME_MS)
+        });
     let found = test.user_metadata;
     test.capability(
         "user metadata",
@@ -761,7 +782,10 @@ async fn probe_object(
         size,
         &meta,
         WriteCondition::CreateOnly,
-        EVERY_CAPABILITY,
+        Capabilities {
+            user_metadata: false,
+            ..EVERY_CAPABILITY
+        },
     )
     .await;
     test.conditional_write = again.is_err_and(|error| error.code == FileErrorCode::ConditionFailed);

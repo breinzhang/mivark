@@ -250,6 +250,40 @@ async fn probe_webdav() {
     );
 }
 
+fn dav_source() -> SourceConfig {
+    SourceConfig {
+        id: SCENARIO_SOURCE.into(),
+        name: "dav".into(),
+        kind: SourceKind::Webdav,
+        root: "mivark-it-scenario".into(),
+        s3: None,
+        gdrive: None,
+        capabilities: None,
+        webdav: Some(super::config::WebdavSettings {
+            endpoint: env("MIVARK_IT_DAV_ENDPOINT"),
+            username: env("MIVARK_IT_DAV_USER"),
+            allow_insecure_http: true,
+            ..super::config::WebdavPreset::Generic.settings()
+        }),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs scripts/sync-it.sh"]
+async fn webdav_connection_test() {
+    let mut source = dav_source();
+    source.root.clear();
+    for disabled in [false, true] {
+        source.webdav.as_mut().unwrap().disable_depth_infinity = disabled;
+        let report = super::commands::test_source(&source, &env("MIVARK_IT_DAV_PASS")).await;
+        assert!(report.ok, "{:?}", report.steps);
+        assert!(!report.capabilities.user_metadata);
+        assert!(!report.capabilities.conditional_write);
+        assert_eq!(report.capabilities.recursive_list, !disabled);
+        assert!(!webdav_operator().exists(".mivark-probe/").await.unwrap());
+    }
+}
+
 const IT_DEVICE: &str = "0123456789abcdef0123456789abcdef";
 
 struct Layer {
