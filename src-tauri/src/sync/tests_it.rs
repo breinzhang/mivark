@@ -544,6 +544,7 @@ const SCENARIO_SOURCE: &str = "src_0123456789ab";
 
 /// A device: a project directory and the state a device keeps for it.
 struct Device {
+    _base: tempfile::TempDir,
     root: PathBuf,
     state_dir: PathBuf,
     backup_root: PathBuf,
@@ -567,21 +568,28 @@ struct Scenario {
 
 impl Scenario {
     /// A prefix of its own, so runs do not see each other's objects.
-    fn new(label: &str) -> Self {
+    fn new(label: &str, kind: SourceKind) -> Self {
         init_opendal().unwrap();
-        // One segment: the remote name is a directory, not a path.
         let remote_name = format!("scenario-{label}-{}", unique_nanos());
+        let (source, secret) = match kind {
+            SourceKind::S3 => (scenario_source(), env("MIVARK_IT_S3_SECRET")),
+            SourceKind::Webdav => {
+                let mut source = dav_source();
+                source.capabilities = Some(ProbedCapabilities {
+                    user_metadata: false,
+                    conditional_write: false,
+                    recursive_list: true,
+                });
+                (source, env("MIVARK_IT_DAV_PASS"))
+            }
+            SourceKind::Gdrive => unreachable!(),
+        };
+        let op = build_operator(&source, &remote_name, &secret, CONCURRENCY).unwrap();
         Self {
-            source: scenario_source(),
-            secret: env("MIVARK_IT_S3_SECRET"),
-            remote_name: remote_name.clone(),
-            op: build_operator(
-                &scenario_source(),
-                &remote_name,
-                &env("MIVARK_IT_S3_SECRET"),
-                CONCURRENCY,
-            )
-            .unwrap(),
+            source,
+            secret,
+            remote_name,
+            op,
             devices: Vec::new(),
         }
     }
@@ -590,8 +598,10 @@ impl Scenario {
     /// a directory with many siblings on a case-insensitive disk, so the
     /// name of the device alone keeps the two apart.
     fn device(&mut self, name: &str) -> usize {
-        let base = tempfile::tempdir().unwrap().keep();
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_owned();
         self.devices.push(Device {
+            _base: temp,
             root: base.join("project"),
             state_dir: base.join("state"),
             backup_root: base.join("backups"),
@@ -725,28 +735,17 @@ impl Scenario {
         std::fs::read_to_string(self.devices[device].root.join(rel)).unwrap()
     }
 
-    /// Deletes the remote prefix and the directories of the devices, so a
-    /// run of the suite leaves nothing behind.
     async fn cleanup(&self) {
-        let rules = IgnoreRules::with_default_template();
-        loop {
-            let Ok(Some(listed)) = list(&self.op, &rules, true).await else {
-                break;
-            };
-            if listed.entries.is_empty() {
-                break;
-            }
-            for entry in listed.entries {
-                let _ = self.op.delete(entry.path.as_str()).await;
+        let parent = build_operator(&self.source, "", &self.secret, CONCURRENCY).unwrap();
+        let prefix = format!("{}/", self.remote_name);
+        if self.source.kind == SourceKind::Webdav {
+            parent.delete_with(&prefix).recursive(true).await.unwrap();
+        } else {
+            for entry in parent.list_with(&prefix).recursive(true).await.unwrap() {
+                parent.delete(entry.path()).await.unwrap();
             }
         }
-        for device in &self.devices {
-            // The project, state and backup directories are siblings under
-            // the directory the device was created in.
-            if let Some(base) = device.root.parent() {
-                let _ = std::fs::remove_dir_all(base);
-            }
-        }
+        assert!(parent.list(&prefix).await.unwrap().is_empty());
     }
 }
 
@@ -839,10 +838,40 @@ fn assert_no_change(outcome: &RunOutcome) {
     assert!(outcome.errors.is_empty(), "errors: {:?}", outcome.errors);
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s1_a_first_sync_takes_the_union_and_deletes_nothing() {
-    let mut s = Scenario::new("s1");
+macro_rules! scenarios {
+    ($($name:ident),+) => {
+        $(
+            mod $name {
+                use super::*;
+                #[tokio::test(flavor="multi_thread",worker_threads=2)]
+                #[ignore = "needs scripts/sync-it.sh"]
+                async fn s3() { super::$name(SourceKind::S3).await; }
+                #[tokio::test(flavor="multi_thread",worker_threads=2)]
+                #[ignore = "needs scripts/sync-it.sh"]
+                async fn webdav() { super::$name(SourceKind::Webdav).await; }
+            }
+        )+
+    };
+}
+scenarios!(
+    s1_a_first_sync_takes_the_union_and_deletes_nothing,
+    s2_a_change_on_one_side_reaches_the_other,
+    s3_a_deletion_on_one_side_reaches_the_other,
+    s4_a_new_file_in_a_new_directory_reaches_the_other_side,
+    s5_the_newer_local_version_wins_and_the_older_remote_one_is_backed_up,
+    s6_the_newer_remote_version_wins_and_the_older_local_one_is_backed_up,
+    s7_the_same_change_on_both_sides_moves_nothing,
+    s8_a_change_outlives_a_deletion_on_the_other_side,
+    s9_an_ignored_directory_is_left_alone_until_its_rule_goes,
+    s10_many_deletions_wait_for_a_confirmation_that_can_be_refused,
+    s11_a_file_saved_while_it_was_downloaded_waits_for_the_next_run,
+    s12_an_object_replaced_after_the_listing_makes_the_upload_wait,
+    s13_a_cancelled_run_keeps_what_finished_and_the_next_one_does_the_rest,
+    s14_remote_paths_that_differ_only_by_case_are_all_skipped
+);
+
+async fn s1_a_first_sync_takes_the_union_and_deletes_nothing(kind: SourceKind) {
+    let mut s = Scenario::new("s1", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "from a\n");
@@ -862,10 +891,8 @@ async fn s1_a_first_sync_takes_the_union_and_deletes_nothing() {
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s2_a_change_on_one_side_reaches_the_other() {
-    let mut s = Scenario::new("s2");
+async fn s2_a_change_on_one_side_reaches_the_other(kind: SourceKind) {
+    let mut s = Scenario::new("s2", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "one\n");
@@ -880,10 +907,8 @@ async fn s2_a_change_on_one_side_reaches_the_other() {
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s3_a_deletion_on_one_side_reaches_the_other() {
-    let mut s = Scenario::new("s3");
+async fn s3_a_deletion_on_one_side_reaches_the_other(kind: SourceKind) {
+    let mut s = Scenario::new("s3", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "gone\n");
@@ -901,10 +926,8 @@ async fn s3_a_deletion_on_one_side_reaches_the_other() {
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s4_a_new_file_in_a_new_directory_reaches_the_other_side() {
-    let mut s = Scenario::new("s4");
+async fn s4_a_new_file_in_a_new_directory_reaches_the_other_side(kind: SourceKind) {
+    let mut s = Scenario::new("s4", kind);
     let a = s.device("a");
     let b = s.device("b");
     s.sync(a).await;
@@ -943,46 +966,41 @@ fn backup_files(s: &Scenario, device: usize, suffix: &str) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s5_the_newer_local_version_wins_and_the_older_remote_one_is_backed_up() {
-    let mut s = Scenario::new("s5");
+async fn s5_the_newer_local_version_wins_and_the_older_remote_one_is_backed_up(kind: SourceKind) {
+    let mut s = Scenario::new("s5", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "the start\n");
     s.sync(a).await;
     s.sync(b).await;
-    put(&s.devices[a].root, "a.md", "changed on a, later\n");
     put(&s.devices[b].root, "a.md", "changed on b, earlier\n");
-    set_mtime(&s.devices[a].root, "a.md", 1_700_000_010_000);
-    set_mtime(&s.devices[b].root, "a.md", 1_700_000_000_000);
+    s.sync(b).await;
+    let remote_time = stat_meta(&s.op, &RelPath::from_remote("a.md").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .modified_ms
+        .unwrap();
+    put(&s.devices[a].root, "a.md", "changed on a, later\n");
+    set_mtime(&s.devices[a].root, "a.md", remote_time + 10_000);
     let on_a = s.sync(a).await;
     assert_eq!(on_a.uploaded, 1, "{on_a:?}");
-    let on_b = s.sync(b).await;
-    assert_eq!(s.read(b, "a.md"), "changed on a, later\n");
-    assert_eq!(s.read(a, "a.md"), "changed on a, later\n");
-    let entry = on_b
-        .overwritten
-        .iter()
-        .find(|entry| entry.path == "a.md")
-        .expect("a.md was decided");
-    assert_eq!(entry.winner, Side::Remote);
-    // The version B lost is the one B wrote.
-    let backups = backup_files(&s, b, ".local");
-    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(on_a.overwritten[0].winner, Side::Local);
+    let backups = backup_files(&s, a, ".remote");
+    assert_eq!(backups.len(), 1);
     assert_eq!(
         std::fs::read_to_string(&backups[0]).unwrap(),
         "changed on b, earlier\n"
     );
-    s.sync(a).await;
+    s.sync(b).await;
+    assert_eq!(s.read(b, "a.md"), "changed on a, later\n");
+    assert_no_change(&s.sync(a).await);
     assert_no_change(&s.sync(b).await);
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s6_the_newer_remote_version_wins_and_the_older_local_one_is_backed_up() {
-    let mut s = Scenario::new("s6");
+async fn s6_the_newer_remote_version_wins_and_the_older_local_one_is_backed_up(kind: SourceKind) {
+    let mut s = Scenario::new("s6", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "the start\n");
@@ -990,10 +1008,16 @@ async fn s6_the_newer_remote_version_wins_and_the_older_local_one_is_backed_up()
     s.sync(b).await;
     // B changes first and uploads; A's change is older and comes later.
     put(&s.devices[b].root, "a.md", "changed on b, later\n");
-    set_mtime(&s.devices[b].root, "a.md", 1_700_000_010_000);
+
     s.sync(b).await;
     put(&s.devices[a].root, "a.md", "changed on a, earlier\n");
-    set_mtime(&s.devices[a].root, "a.md", 1_700_000_000_000);
+    let remote_time = stat_meta(&s.op, &RelPath::from_remote("a.md").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .modified_ms
+        .unwrap();
+    set_mtime(&s.devices[a].root, "a.md", remote_time - 10_000);
     let on_a = s.sync(a).await;
     assert_eq!(s.read(a, "a.md"), "changed on b, later\n");
     let entry = on_a
@@ -1011,10 +1035,8 @@ async fn s6_the_newer_remote_version_wins_and_the_older_local_one_is_backed_up()
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s7_the_same_change_on_both_sides_moves_nothing() {
-    let mut s = Scenario::new("s7");
+async fn s7_the_same_change_on_both_sides_moves_nothing(kind: SourceKind) {
+    let mut s = Scenario::new("s7", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "the start\n");
@@ -1034,10 +1056,8 @@ async fn s7_the_same_change_on_both_sides_moves_nothing() {
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s8_a_change_outlives_a_deletion_on_the_other_side() {
-    let mut s = Scenario::new("s8");
+async fn s8_a_change_outlives_a_deletion_on_the_other_side(kind: SourceKind) {
+    let mut s = Scenario::new("s8", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "the start\n");
@@ -1059,10 +1079,8 @@ async fn s8_a_change_outlives_a_deletion_on_the_other_side() {
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s9_an_ignored_directory_is_left_alone_until_its_rule_goes() {
-    let mut s = Scenario::new("s9");
+async fn s9_an_ignored_directory_is_left_alone_until_its_rule_goes(kind: SourceKind) {
+    let mut s = Scenario::new("s9", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "secret/x.md", "not for the remote\n");
@@ -1137,10 +1155,8 @@ impl std::fmt::Debug for Logged {
     }
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s10_many_deletions_wait_for_a_confirmation_that_can_be_refused() {
-    let mut s = Scenario::new("s10");
+async fn s10_many_deletions_wait_for_a_confirmation_that_can_be_refused(kind: SourceKind) {
+    let mut s = Scenario::new("s10", kind);
     let a = s.device("a");
     let b = s.device("b");
     for index in 0..25 {
@@ -1186,10 +1202,8 @@ async fn s10_many_deletions_wait_for_a_confirmation_that_can_be_refused() {
     s.cleanup().await;
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s11_a_file_saved_while_it_was_downloaded_waits_for_the_next_run() {
-    let mut s = Scenario::new("s11");
+async fn s11_a_file_saved_while_it_was_downloaded_waits_for_the_next_run(kind: SourceKind) {
+    let mut s = Scenario::new("s11", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "the start\n");
@@ -1241,9 +1255,11 @@ async fn s11_a_file_saved_while_it_was_downloaded_waits_for_the_next_run() {
         .find(|entry| entry.path == "a.md")
         .expect("a.md was decided");
     assert_eq!(entry.winner, Side::Remote);
-    let backups = backup_files(&s, a, ".local");
+    let backup = s.devices[a]
+        .backup_root
+        .join(entry.backup_rel_path.as_ref().unwrap());
     assert_eq!(
-        std::fs::read_to_string(&backups[0]).unwrap(),
+        std::fs::read_to_string(backup).unwrap(),
         "saved by the user meanwhile\n"
     );
     s.sync(b).await;
@@ -1269,7 +1285,7 @@ async fn replace_object(op: &Operator, key: &str, body: &str) {
         },
         WriteCondition::Unconditional,
         Capabilities {
-            user_metadata: true,
+            user_metadata: op.info().capability().write_with_user_metadata(),
             conditional_write: true,
             recursive_list: true,
         },
@@ -1279,10 +1295,8 @@ async fn replace_object(op: &Operator, key: &str, body: &str) {
     .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s12_an_object_replaced_after_the_listing_makes_the_upload_wait() {
-    let mut s = Scenario::new("s12");
+async fn s12_an_object_replaced_after_the_listing_makes_the_upload_wait(kind: SourceKind) {
+    let mut s = Scenario::new("s12", kind);
     let a = s.device("a");
     let b = s.device("b");
     put(&s.devices[a].root, "a.md", "the start\n");
@@ -1316,6 +1330,14 @@ async fn s12_an_object_replaced_after_the_listing_makes_the_upload_wait() {
         )
         .await
         .unwrap();
+    if !s.source.capabilities.unwrap().conditional_write {
+        assert!(on_b.errors.is_empty(), "{on_b:?}");
+        assert_eq!(on_b.uploaded, 1, "{on_b:?}");
+        assert_eq!(s.op.read("a.md").await.unwrap().to_vec(), b"changed on b\n");
+        assert_no_change(&s.sync(b).await);
+        s.cleanup().await;
+        return;
+    }
     assert_eq!(on_b.uploaded, 0, "{on_b:?}");
     assert!(on_b.retry_next_run, "{on_b:?}");
     assert!(on_b.errors.is_empty(), "{on_b:?}");
@@ -1366,10 +1388,8 @@ fn tracked(s: &Scenario, device: usize) -> Vec<String> {
     files
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s13_a_cancelled_run_keeps_what_finished_and_the_next_one_does_the_rest() {
-    let mut s = Scenario::new("s13");
+async fn s13_a_cancelled_run_keeps_what_finished_and_the_next_one_does_the_rest(kind: SourceKind) {
+    let mut s = Scenario::new("s13", kind);
     let a = s.device("a");
     for index in 0..60 {
         put(
@@ -1419,10 +1439,8 @@ async fn put_object(op: &Operator, key: &str, body: &str) {
     replace_object(op, key, body).await
 }
 
-#[tokio::test]
-#[ignore = "needs scripts/sync-it.sh"]
-async fn s14_remote_paths_that_differ_only_by_case_are_all_skipped() {
-    let mut s = Scenario::new("s14");
+async fn s14_remote_paths_that_differ_only_by_case_are_all_skipped(kind: SourceKind) {
+    let mut s = Scenario::new("s14", kind);
     let a = s.device("a");
     // The project is known to the sync, so that nothing is refused as a
     // first sync against a missing remote.
