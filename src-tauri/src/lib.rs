@@ -13,6 +13,7 @@ mod paths;
 mod printing;
 mod quick_open;
 mod session;
+mod sync;
 mod types;
 mod update_config;
 mod update_download;
