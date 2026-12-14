@@ -1,4 +1,5 @@
 import { SyncConfirmDialog } from '../features/sync/SyncConfirmDialog';
+import { useSyncConfirmVisible } from '../features/sync/syncStore';
 import { isUpdateState, type UpdateState } from '../shared/types';
 import { describeGuardBanner } from '../documents/model';
 import { describeGuardReasons } from '../features/markdown/guard';
@@ -36,7 +37,9 @@ export default function App(): React.ReactElement {
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
   const [productName, setProductName] = useState('Mivark');
 
-  const dialogOpen = useAppStore(hasBlockingDialog);
+  const appDialogOpen = useAppStore(hasBlockingDialog);
+  const syncDialogOpen = useSyncConfirmVisible(useAppStore((s) => s.workspaceDir));
+  const dialogOpen = appDialogOpen || syncDialogOpen;
   const update = useAppStore((state) => state.appUpdate);
   const updateLocked = updateLocksEditing(update);
   const markdownPrint = useAppStore((s) => s.markdownPrint);

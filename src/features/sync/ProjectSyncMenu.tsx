@@ -64,7 +64,9 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
   const t = useTranslation();
   const config = useSyncStore((s) => s.config);
   const binding = config?.projects.find((p) => p.root === root);
-  const others = config?.sources.filter((s) => s.id !== config.defaultSourceId) ?? [];
+  const others =
+    config?.sources.filter((s) => s.kind !== 'gdrive' && s.id !== config.defaultSourceId) ?? [];
+  const status = useSyncStore((s) => s.statuses[root]);
   const [open, toggle] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
@@ -72,12 +74,12 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
   useEffect(() => {
     if (!useSyncStore.getState().statuses[root]) void useSyncStore.getState().refreshStatus(root);
   }, [root]);
-  async function act(action: () => Promise<unknown>) {
+  async function act(action: () => Promise<unknown>, authorize = true) {
     setBusy(true);
     setError(null);
     setPreview(null);
     try {
-      await invoke('authorize_paths', { paths: [root] });
+      if (authorize) await invoke('authorize_paths', { paths: [root] });
       await action();
     } catch {
       setError(t('syncFailed'));
@@ -86,6 +88,7 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
     }
   }
   function run(mode: SyncMode, id: string | null = null) {
+    if (status?.jobId) return;
     void act(() => syncApi.run(root, id, mode));
   }
   async function editIgnore() {
@@ -118,32 +121,47 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
           <button
             disabled={!binding?.enabled && !config?.defaultSourceId}
             onClick={() =>
-              void act(() =>
-                syncApi.setProject(
-                  root,
-                  !binding?.enabled,
-                  binding?.remoteName ?? name,
-                  binding?.autoIntervalSec ?? 300,
-                ),
+              void act(
+                () =>
+                  syncApi.setProject(
+                    root,
+                    !binding?.enabled,
+                    binding?.remoteName ?? name,
+                    binding?.autoIntervalSec ?? 300,
+                  ),
+                !binding?.enabled,
               )
             }
           >
             {t(binding?.enabled ? 'syncDisable' : 'syncEnable')}
           </button>
-          <button disabled={!config?.defaultSourceId} onClick={() => run('twoWay')}>
+          <button
+            disabled={!config?.defaultSourceId || !!status?.jobId}
+            onClick={() => run('twoWay')}
+          >
             {t('syncNow')}
           </button>
-          <button disabled={!config?.defaultSourceId} onClick={() => run('uploadOnly')}>
+          <button
+            disabled={!config?.defaultSourceId || !!status?.jobId}
+            onClick={() => run('uploadOnly')}
+          >
             {t('syncUpload')}
           </button>
-          <button disabled={!config?.defaultSourceId} onClick={() => run('downloadOnly')}>
+          <button
+            disabled={!config?.defaultSourceId || !!status?.jobId}
+            onClick={() => run('downloadOnly')}
+          >
             {t('syncDownload')}
           </button>
           {others.length > 0 && (
             <details>
               <summary>{t('syncTo')}</summary>
               {others.map((source) => (
-                <button key={source.id} onClick={() => run('twoWay', source.id)}>
+                <button
+                  key={source.id}
+                  disabled={!!status?.jobId}
+                  onClick={() => run('twoWay', source.id)}
+                >
                   {source.name}
                 </button>
               ))}
@@ -153,7 +171,7 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
             {t('syncPreview')}
           </button>
           <button onClick={() => void act(editIgnore)}>{t('syncIgnore')}</button>
-          <button onClick={() => void act(() => syncApi.revealBackups(root))}>
+          <button onClick={() => void act(() => syncApi.revealBackups(root), false)}>
             {t('syncBackups')}
           </button>
           {error && <p role="alert">{error}</p>}

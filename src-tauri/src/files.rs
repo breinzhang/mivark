@@ -565,13 +565,12 @@ pub fn atomic_write(
         .create_new(true)
         .open(&temp)
         .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
-    file.write_all(bytes)
-        .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
-    file.sync_all()
-        .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
-    // Close the handle before moving or deleting the temp file on Windows.
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(io_error(&temp.to_string_lossy(), &error));
+    }
     commit_temp_file(&temp, path, mode, before_commit)
 }
 

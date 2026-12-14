@@ -235,9 +235,6 @@ name = "asyncband"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f8bb6c71aaeab1228c642815ce997b9a9a6ae8fe37f774afcf22361acbd349e"
-dependencies = [
- "hashbrown 0.17.1",
-]
 
 [[package]]
 name = "atk"
@@ -2827,6 +2824,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "flate2",
+ "futures-util",
  "hex",
  "ignore",
  "keyring-core",
@@ -2859,6 +2857,7 @@ dependencies = [
  "tokio",
  "trash",
  "unicode-normalization",
+ "walkdir",
  "windows",
  "windows-native-keyring-store",
  "winreg",
@@ -3246,7 +3245,6 @@ dependencies = [
  "opendal-layer-concurrent-limit",
  "opendal-layer-retry",
  "opendal-layer-timeout",
- "opendal-service-gdrive",
  "opendal-service-s3",
  "opendal-service-webdav",
 ]
@@ -3334,25 +3332,6 @@ dependencies = [
  "futures",
  "opendal-core",
  "tokio",
-]
-
-[[package]]
-name = "opendal-service-gdrive"
-version = "0.60.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d7ca8064fa6061a69a009fb86e3077b453c365aa77fc896a4a3e7c7dc5233af"
-dependencies = [
- "asyncband",
- "bytes",
- "http",
- "log",
- "opendal-core",
- "reqsign-command-execute-tokio",
- "reqsign-core",
- "reqsign-file-read-tokio",
- "reqsign-google",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3920,7 +3899,6 @@ checksum = "973cb8c06065ae231a314dc288cc0db85eed2bc7ae65b51c85b7548a709a279e"
 dependencies = [
  "reqsign-core",
  "reqsign-crypto-rustcrypto",
- "reqsign-google",
 ]
 
 [[package]]
@@ -4013,27 +3991,6 @@ checksum = "b03a6c8744287e22a6e6ccec9d5a6279ecf19dc82b390b02567b2d8ce6b9243d"
 dependencies = [
  "anyhow",
  "reqsign-core",
- "tokio",
-]
-
-[[package]]
-name = "reqsign-google"
-version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "770d3f8627dfb8a5dc4f46711d48c3fb73fe099e0f48e8652cf450af0e7bf4e0"
-dependencies = [
- "asyncband",
- "base64 0.23.1",
- "bytes",
- "form_urlencoded",
- "hex",
- "http",
- "log",
- "percent-encoding",
- "reqsign-aws-v4",
- "reqsign-core",
- "serde",
- "serde_json",
  "tokio",
 ]
 

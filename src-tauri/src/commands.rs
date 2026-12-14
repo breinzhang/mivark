@@ -581,6 +581,7 @@ pub fn save_text_document(
     })?;
     let token = files::token_for_written(&canonical, &bytes)?;
     let identity = files::file_identity(&canonical, kind, token)?;
+    drop(_lock);
     state.note_local_change(&canonical);
     Ok(SaveResult { identity })
 }

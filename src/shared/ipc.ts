@@ -121,6 +121,7 @@ export interface SyncIpcBackend {
   sync_run(args: { root: string; sourceId: string | null; mode: SyncMode }): Promise<string>;
   sync_cancel(args: { jobId: string }): Promise<void>;
   sync_confirm(args: { jobId: string; accept: boolean }): Promise<void>;
+  sync_pending_confirms(): Promise<import('../features/sync/syncApi').SyncConfirmRequest[]>;
   sync_status(args: { root: string }): Promise<ProjectSyncStatus>;
   sync_preview(args: { root: string }): Promise<PreviewResult>;
   sync_reveal_backups(args: { root: string; backupRelPath: string | null }): Promise<void>;

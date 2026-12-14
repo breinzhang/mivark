@@ -101,6 +101,7 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Scheduler {
     phases: HashMap<ScheduleKey, Phase>,
+    modes: HashMap<ScheduleKey, SyncMode>,
     /// How long each project waits between timed runs; absent when the
     /// project only syncs on request.
     intervals: HashMap<ScheduleKey, Duration>,
@@ -135,7 +136,7 @@ impl Scheduler {
                 self.phases.insert(key.clone(), Phase::RunningWithRerun);
                 return;
             }
-            Some(Phase::RunningWithRerun) | Some(Phase::AuthRequired) => return,
+            Some(Phase::Due | Phase::RunningWithRerun | Phase::AuthRequired) => return,
             // Each change restarts the settle time; any other trigger only
             // brings a run forward, never postpones it.
             Some(Phase::Waiting(current)) => match (current, wait) {
@@ -188,6 +189,7 @@ impl Scheduler {
     /// Forgets a project that no longer syncs automatically.
     pub fn remove(&mut self, key: &ScheduleKey) {
         self.phases.remove(key);
+        self.modes.remove(key);
         self.intervals.remove(key);
         self.failures.remove(key);
         self.last_sync.remove(key);
@@ -247,11 +249,30 @@ impl Scheduler {
         })
     }
 
+    pub fn has_due_or_rerun(&self) -> bool {
+        self.phases
+            .values()
+            .any(|phase| matches!(phase, Phase::Due | Phase::RunningWithRerun))
+    }
+
+    pub fn running(&mut self, key: &ScheduleKey) {
+        if !matches!(self.phases.get(key), Some(Phase::RunningWithRerun)) {
+            self.phases.insert(key.clone(), Phase::Running);
+        }
+    }
+
     /// A run could not start for a project the scheduler had called due,
     /// because a job already runs for it. The project is left to that job.
-    pub fn abandon(&mut self, key: &ScheduleKey) {
+    pub fn abandon(&mut self, key: &ScheduleKey, same_key_running: bool, now: Instant) {
         if matches!(self.phases.get(key), Some(Phase::Running)) {
-            self.phases.insert(key.clone(), Phase::Due);
+            self.phases.insert(
+                key.clone(),
+                if same_key_running {
+                    Phase::RunningWithRerun
+                } else {
+                    Phase::Waiting(Wait::Backoff(now + RETRY_BACKOFF_BASE))
+                },
+            );
         }
     }
 
@@ -274,11 +295,20 @@ impl Scheduler {
             }
             // The user stopped the run, which ends what was asked meanwhile.
             Outcome::Cancelled => rest(),
-            Outcome::Done | Outcome::Rerun if rerun || outcome == Outcome::Rerun => {
+            Outcome::Rerun => {
+                let failures = self.failures.entry(key.clone()).or_insert(0);
+                *failures += 1;
+                match *failures {
+                    1 => Phase::Due,
+                    2 | 3 => Phase::Waiting(Wait::Backoff(now + retry_delay(*failures))),
+                    _ => rest(),
+                }
+            }
+            Outcome::Done if rerun => {
                 self.failures.remove(key);
                 Phase::Due
             }
-            Outcome::Done | Outcome::Rerun => {
+            Outcome::Done => {
                 self.failures.remove(key);
                 rest()
             }
@@ -448,6 +478,36 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_run_remains_running_when_another_trigger_arrives() {
+        let mut scheduler = Scheduler::new();
+        scheduler.running(&key());
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), None);
+        assert!(scheduler.has_due_or_rerun());
+        scheduler.finished(&key(), Outcome::Done, later(0));
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+    }
+
+    #[test]
+    fn due_upload_is_not_postponed_by_an_automatic_trigger() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        scheduler.note_local_change(&key(), later(0));
+        assert!(scheduler.has_due_or_rerun());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+    }
+
+    #[test]
+    fn a_colliding_run_does_not_spin_as_due() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+        scheduler.abandon(&key(), false, later(0));
+        assert_eq!(scheduler.take_due(later(0)), None);
+        assert_eq!(scheduler.take_due(later(30)), Some(key()));
+    }
+
+    #[test]
     fn a_project_without_an_interval_only_syncs_when_asked() {
         let mut scheduler = Scheduler::new();
         scheduler.request(&key());
@@ -604,19 +664,19 @@ struct Inner {
     statuses: Arc<Mutex<HashMap<String, ProjectSyncStatus>>>,
     /// The job of each project and source that is running.
     running: Mutex<HashMap<ScheduleKey, String>>,
-    /// The mode the next run of a project uses, when a manual run found
-    /// one already going.
-    modes: Mutex<HashMap<ScheduleKey, SyncMode>>,
     /// Wakes the schedule loop when a trigger moves a due time.
     wake: tokio::sync::mpsc::UnboundedSender<()>,
     wake_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
 }
 
 impl SyncService {
-    pub fn new(app: AppHandle, workspace_files: Arc<std::sync::Mutex<()>>) -> Self {
+    pub fn new(
+        app: AppHandle,
+        workspace_files: Arc<std::sync::Mutex<()>>,
+    ) -> Result<Self, FileError> {
         let (wake, wake_rx) = tokio::sync::mpsc::unbounded_channel();
-        let dirs = SyncDirs::of(&app).unwrap_or_else(|_| SyncDirs::under(std::env::temp_dir()));
-        Self {
+        let dirs = SyncDirs::of(&app)?;
+        Ok(Self {
             app,
             inner: Arc::new(Inner {
                 dirs,
@@ -626,11 +686,10 @@ impl SyncService {
                 jobs: Arc::new(JobRegistry::new()),
                 statuses: Arc::new(Mutex::new(HashMap::new())),
                 running: Mutex::new(HashMap::new()),
-                modes: Mutex::new(HashMap::new()),
                 wake,
                 wake_rx: Mutex::new(Some(wake_rx)),
             }),
-        }
+        })
     }
 
     fn scheduler(&self) -> std::sync::MutexGuard<'_, Scheduler> {
@@ -751,7 +810,13 @@ impl SyncService {
             .or(config.default_source_id.clone())
             .ok_or_else(no_default_source)?;
         let normalized = normalize_root(root)?;
-        self.spawn(normalized, source_id, mode, Manual::Yes)
+        self.spawn(
+            &mut self.scheduler(),
+            normalized,
+            source_id,
+            mode,
+            Manual::Yes,
+        )
     }
 
     pub fn cancel(&self, job_id: &str) -> bool {
@@ -769,11 +834,6 @@ impl SyncService {
     fn cancel_matching(&self, matches: impl Fn(&ScheduleKey) -> bool) {
         let mut scheduler = self.scheduler();
         scheduler.remove_matching(&matches);
-        self.inner
-            .modes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|key, _| !matches(key));
         for (key, id) in self.running().iter() {
             if matches(key) {
                 self.cancel(id);
@@ -787,6 +847,10 @@ impl SyncService {
         self.inner.jobs.confirm(job_id, accept)
     }
 
+    pub fn pending_confirms(&self) -> Vec<SyncConfirmRequest> {
+        self.inner.jobs.pending_confirms()
+    }
+
     pub fn status(&self, root: &str) -> ProjectSyncStatus {
         let root = normalize_root(root).unwrap_or_else(|_| root.to_owned());
         self.statuses()
@@ -798,11 +862,11 @@ impl SyncService {
     /// Whether a local change has not been uploaded yet: one is waiting for
     /// its debounce, or a run that carries one is still going.
     pub fn pending_uploads(&self) -> bool {
-        let has_debounce = self
-            .scheduler()
+        let scheduler = self.scheduler();
+        let has_debounce = scheduler
             .pending()
             .any(|entry| matches!(entry.wait, Wait::Debounce(_)));
-        has_debounce || !self.running().is_empty()
+        has_debounce || scheduler.has_due_or_rerun() || !self.running().is_empty()
     }
 
     /// Lets the debounce of a pending change end and the run it asks for
@@ -821,7 +885,7 @@ impl SyncService {
         self.wake();
         let deadline = Instant::now() + timeout;
         loop {
-            if self.running().is_empty() && !self.pending_uploads() {
+            if !self.pending_uploads() {
                 return;
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
@@ -926,6 +990,7 @@ impl SyncService {
     /// that finds one is remembered and runs after it.
     fn spawn(
         &self,
+        scheduler: &mut Scheduler,
         root: String,
         source_id: String,
         mode: SyncMode,
@@ -937,17 +1002,9 @@ impl SyncService {
         };
         let Some((job_id, cancel)) = self.inner.jobs.begin(&root, &source_id) else {
             if manual == Manual::Yes {
-                self.scheduler().request(&key);
+                scheduler.request(&key);
+                scheduler.modes.insert(key.clone(), mode);
                 self.wake();
-            }
-            // The mode of a manual run over a running one is the caller's:
-            // the rerun is asked for as that mode.
-            if manual == Manual::Yes {
-                self.inner
-                    .modes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(key.clone(), mode);
             }
             return Err(FileError::new(
                 FileErrorCode::PathExists,
@@ -955,6 +1012,8 @@ impl SyncService {
                 true,
             ));
         };
+        scheduler.running(&key);
+        scheduler.modes.remove(&key);
         self.running().insert(key, job_id.clone());
         let service = self.clone();
         let driven = job_id.clone();
@@ -1017,12 +1076,28 @@ impl SyncService {
             }
         }
         drop(statuses);
+        let scheduled = self.config().is_ok_and(|config| {
+            config.default_source_id.as_deref() == Some(&source_id)
+                && config
+                    .projects
+                    .iter()
+                    .any(|binding| binding.root == root && binding.enabled)
+        });
         let mut scheduler = self.scheduler();
         self.running().remove(&key);
         self.inner.jobs.finish(&job_id);
-        if !cancel.load(std::sync::atomic::Ordering::Relaxed) || scheduler.phases.contains_key(&key)
+        if scheduler.modes.contains_key(&key) && outcome_kind != Outcome::Cancelled {
+            scheduler.phases.insert(key.clone(), Phase::Due);
+        } else if scheduled
+            && (!cancel.load(std::sync::atomic::Ordering::Relaxed)
+                || scheduler.phases.contains_key(&key))
         {
+            if outcome_kind == Outcome::Cancelled {
+                scheduler.modes.remove(&key);
+            }
             scheduler.finished(&key, outcome_kind, Instant::now());
+        } else {
+            scheduler.remove(&key);
         }
         drop(scheduler);
         self.publish(&root);
@@ -1038,6 +1113,9 @@ impl SyncService {
         mode: SyncMode,
         cancel: Arc<AtomicBool>,
     ) -> Result<RunOutcome, FileError> {
+        let config_guard = super::commands::CONFIG_LOCK
+            .lock()
+            .expect("sync config poisoned");
         let config = self.config()?;
         let Some(source) = config.sources.iter().find(|source| source.id == source_id) else {
             return Err(FileError::new(
@@ -1052,6 +1130,10 @@ impl SyncService {
             Some(binding) => binding.remote_name.clone(),
             None => default_remote_name(root)?,
         };
+        config.check_remote_name(root, &remote_name)?;
+        if Path::new(root).exists() {
+            config::check_bound_root(root)?;
+        }
         let secret = self.secrets()?.get(source_id)?.ok_or_else(|| {
             FileError::new(
                 FileErrorCode::AuthFailed,
@@ -1077,6 +1159,7 @@ impl SyncService {
             cancel,
             before_commit_hook: None,
         };
+        drop(config_guard);
         let events = AppEvents {
             job_id: job_id.to_owned(),
             app: self.app.clone(),
@@ -1125,7 +1208,9 @@ impl SyncService {
                     Duration::ZERO
                 }
             };
-            if !wait.is_zero() {
+            if wait.is_zero() {
+                tokio::task::yield_now().await;
+            } else {
                 let _ = tokio::time::timeout(wait, wake_rx.recv()).await;
             }
         }
@@ -1133,28 +1218,25 @@ impl SyncService {
 
     /// Starts every project whose wait is over.
     fn tick(&self) {
-        let due = {
-            let mut scheduler = self.scheduler();
-            let now = Instant::now();
-            let mut due = Vec::new();
-            while let Some(key) = scheduler.take_due(now) {
-                due.push(key);
-            }
-            due
-        };
-        for key in due {
-            // A project that already runs keeps its place; the job it has
-            // reports when it ends.
-            let mode = self
-                .inner
+        let mut scheduler = self.scheduler();
+        let now = Instant::now();
+        while let Some(key) = scheduler.take_due(now) {
+            let mode = scheduler
                 .modes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&key)
+                .get(&key)
+                .copied()
                 .unwrap_or(SyncMode::TwoWay);
-            let started = self.spawn(key.root.clone(), key.source_id.clone(), mode, Manual::No);
-            if started.is_err() {
-                self.scheduler().abandon(&key);
+            if self
+                .spawn(
+                    &mut scheduler,
+                    key.root.clone(),
+                    key.source_id.clone(),
+                    mode,
+                    Manual::No,
+                )
+                .is_err()
+            {
+                scheduler.abandon(&key, self.running().contains_key(&key), now);
             }
         }
     }
@@ -1243,11 +1325,18 @@ impl RunEvents for AppEvents {
         let Ok(answer) = answer else {
             return false;
         };
+        self.registry.set_pending_confirm(request.clone());
         if self.app.emit(CONFIRM_EVENT, &request).is_err() {
             return false;
         }
         // The job was cancelled, or the registry forgot it.
-        answer.await.unwrap_or(false)
+        let accepted = tokio::time::timeout(Duration::from_secs(300), answer)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+        self.registry.clear_pending_confirm(&request.job_id);
+        accepted
     }
 }
 

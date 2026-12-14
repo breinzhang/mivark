@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use ignore::{DirEntry, Match, Walk, WalkBuilder};
+use ignore::{Match, Walk, WalkBuilder};
+use std::io::{BufRead, BufReader};
 
 use super::relpath::RelPath;
 use crate::error::FileError;
@@ -32,20 +33,43 @@ pub struct IgnoreRules {
 
 impl IgnoreRules {
     pub fn load(root: &Path) -> Self {
-        let mut layers = BTreeMap::from([(RelPath::root(), layer(root, &RelPath::root()))]);
-        let directories = |entry: &DirEntry| entry.depth() == 0 || is_directory(entry);
-        for entry in walk(root).filter_entry(directories).build() {
-            let Ok(entry) = entry else {
+        Self::discover(root, false)
+    }
+
+    pub fn discover(root: &Path, preview: bool) -> Self {
+        let mut rules = if preview && !root.join(IGNORE_FILE).exists() {
+            Self::with_default_template()
+        } else {
+            Self {
+                layers: BTreeMap::new(),
+            }
+        };
+        let mut dirs = walkdir::WalkDir::new(root)
+            .follow_root_links(false)
+            .into_iter();
+        while let Some(entry) = dirs.next() {
+            let Ok(entry) = entry else { continue };
+            if !entry.file_type().is_dir() {
                 continue;
+            }
+            let dir = if entry.depth() == 0 {
+                RelPath::root()
+            } else {
+                let Ok(dir) = RelPath::from_local(root, entry.path()) else {
+                    dirs.skip_current_dir();
+                    continue;
+                };
+                if rules.is_ignored(&dir, true) {
+                    dirs.skip_current_dir();
+                    continue;
+                }
+                dir
             };
-            let Some(dir) = rule_dir(root, &entry) else {
-                continue;
-            };
-            layers
-                .entry(dir.clone())
-                .or_insert_with(|| layer(root, &dir));
+            if let Some(layer) = layer(entry.path(), &dir) {
+                rules.layers.insert(dir, layer);
+            }
         }
-        Self { layers }
+        rules
     }
 
     /// Built-in exclusions are decided first, so no `!` rule can cancel them.
@@ -101,62 +125,52 @@ impl IgnoreRules {
     }
 }
 
-fn walk(root: &Path) -> WalkBuilder {
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .add_custom_ignore_filename(IGNORE_FILE)
-        .hidden(false)
-        .git_ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .ignore(false)
-        .parents(false)
-        .follow_links(false);
-    builder
-}
-
-fn is_directory(entry: &DirEntry) -> bool {
-    entry.file_type().is_some_and(|ft| ft.is_dir())
-}
-
-/// The directory a nested rule file applies to. The crate reads the rule file
-/// of every directory it descends into, whether or not a rule ignores that
-/// file, so discovery follows the directories rather than the rule files.
-fn rule_dir(root: &Path, entry: &DirEntry) -> Option<RelPath> {
-    if entry.depth() == 0 || !is_directory(entry) {
+fn layer(directory: &Path, dir: &RelPath) -> Option<Gitignore> {
+    let path = directory.join(IGNORE_FILE);
+    if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
-    if !entry.path().join(IGNORE_FILE).is_file() {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        open.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = open.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
-    RelPath::from_local(root, entry.path()).ok()
-}
-
-fn layer(root: &Path, dir: &RelPath) -> Gitignore {
-    let file = dir.to_local(root).join(IGNORE_FILE);
     let mut builder = GitignoreBuilder::new(dir.as_str());
-    // The crate skips lines it cannot parse and keeps the valid rules, so the
-    // remote filter has to do the same to stay equivalent to the walk.
-    let _ = builder.add(&file);
-    builder.build().unwrap_or_else(|_| Gitignore::empty())
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let _ = builder.add_line(None, &line);
+    }
+    builder.build().ok()
 }
 
-/// Walker for the local scan. The rule files are applied by the crate; the
-/// built-in exclusions are layered on top and cannot be cancelled.
-pub fn walker(root: &Path) -> Walk {
-    walk(root)
-        .filter_entry(|entry| !is_builtin(&name_of(entry)))
+pub fn walker(root: &Path, rules: std::sync::Arc<IgnoreRules>) -> Walk {
+    let root = root.to_owned();
+    WalkBuilder::new(&root)
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            entry.depth() == 0
+                || !RelPath::from_local(&root, entry.path()).is_ok_and(|rel| {
+                    rules.is_ignored(&rel, entry.file_type().is_some_and(|ft| ft.is_dir()))
+                })
+        })
         .build()
-}
-
-fn name_of(entry: &DirEntry) -> String {
-    entry.file_name().to_string_lossy().into_owned()
 }
 
 /// Writes the default template when the project has no rule file yet.
 pub fn ensure_template(root: &Path) -> Result<bool, FileError> {
     let path = root.join(IGNORE_FILE);
-    if path.exists() {
+    if path.symlink_metadata().is_ok() {
         return Ok(false);
     }
     atomic_write(
@@ -175,6 +189,24 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn ignores_symlink_rules_and_reads_decomposed_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = project("*.md\n");
+        std::os::unix::fs::symlink(
+            outside.path().join(IGNORE_FILE),
+            dir.path().join(IGNORE_FILE),
+        )
+        .unwrap();
+        write(dir.path(), "ok.md", "");
+        write(dir.path(), "e\u{301}/.mivarkignore", "*.log\n");
+        write(dir.path(), "e\u{301}/test.log", "");
+        let files = local_files(dir.path());
+        assert!(files.contains(&"ok.md".into()));
+        assert!(!files.contains(&"é/test.log".into()));
+    }
+
     fn project(rules: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(IGNORE_FILE), rules).unwrap();
@@ -192,7 +224,7 @@ mod tests {
     }
 
     fn local_files(dir: &Path) -> Vec<String> {
-        let mut paths: Vec<String> = walker(dir)
+        let mut paths: Vec<String> = walker(dir, std::sync::Arc::new(IgnoreRules::load(dir)))
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
             .map(|entry| {

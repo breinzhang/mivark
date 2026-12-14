@@ -586,6 +586,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       sync_set_default_source: async () => undefined,
       sync_project_opened: async () => undefined,
       sync_confirm: async () => undefined,
+      sync_pending_confirms: async () => [],
       sync_cancel: async () => undefined,
       sync_reveal_backups: async () => undefined,
       get_update_state: () => Promise.resolve(currentUpdateState),

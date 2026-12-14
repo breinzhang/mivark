@@ -152,8 +152,14 @@ pub fn withhold(mut plan: Plan, skipped: impl IntoIterator<Item = Skipped>) -> P
             .unwrap_or_else(|_| skipped.path.clone());
         withheld.entry(key).or_default().push(skipped);
     }
-    plan.actions
-        .retain(|action| !withheld.contains_key(&action.path().case_key()));
+    if !withheld.is_empty() {
+        plan.actions.retain(|action| {
+            !action
+                .path()
+                .ancestors()
+                .any(|path| withheld.contains_key(&path.case_key()))
+        });
+    }
     plan.skipped.extend(withheld.into_values().flatten());
     plan.skipped.sort_by(|a, b| a.path.cmp(&b.path));
     plan.skipped
@@ -288,7 +294,11 @@ fn remote_state(entry: &RemoteEntry, record: Option<&BaseRecord>) -> RemoteState
     };
     let same = match (&entry.tag, &record.remote_tag) {
         (Some(tag), Some(known)) => tag == known,
-        _ => entry.size == record.remote_size && entry.modified_ms == record.remote_modified_ms,
+        _ => {
+            entry.size == record.remote_size
+                && entry.modified_ms.is_some()
+                && entry.modified_ms == record.remote_modified_ms
+        }
     };
     match same {
         true => RemoteState::Unchanged,
@@ -299,6 +309,28 @@ fn remote_state(entry: &RemoteEntry, record: Option<&BaseRecord>) -> RemoteState
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_without_tag_or_modified_time_requires_content_check() {
+        let record = BaseRecord {
+            size: 4,
+            mtime_ms: 1,
+            sha256: String::new(),
+            remote_tag: None,
+            remote_size: 4,
+            remote_modified_ms: None,
+        };
+        let entry = RemoteEntry {
+            path: RelPath::from_remote("a.md").unwrap(),
+            size: 4,
+            tag: None,
+            modified_ms: None,
+        };
+        assert!(matches!(
+            remote_state(&entry, Some(&record)),
+            RemoteState::Changed
+        ));
+    }
 
     const BASE: &str = "base-content";
     const NEXT: &str = "next-content";
@@ -985,6 +1017,22 @@ mod tests {
                 ("docs/b.md", SkipReason::CaseConflict),
             ]
         );
+    }
+
+    #[test]
+    fn a_skipped_decomposed_directory_protects_its_descendants() {
+        let base = snapshot(&[("é/note.md", Some(TAG))]);
+        let local = [local_entry("é/note.md", None)];
+        let proposed = plan(&local, &[], &base, SyncMode::TwoWay);
+        assert!(is_deletion(&proposed.actions[0]));
+        let filtered = withhold(
+            proposed,
+            [Skipped {
+                path: "e\u{301}".into(),
+                reason: SkipReason::InvalidName,
+            }],
+        );
+        assert!(filtered.actions.is_empty());
     }
 
     #[test]

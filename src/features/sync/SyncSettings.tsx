@@ -33,7 +33,15 @@ export function SyncSettings() {
       <p className="settings-hint">{t('syncPrivacy')}</p>
       {(unavailable || failed) && (
         <p role="alert">
-          {t('syncFailed')} <button onClick={() => void refresh()}>{t('retry')}</button>
+          {t('syncFailed')}{' '}
+          <button
+            onClick={() => {
+              fail(false);
+              void refresh();
+            }}
+          >
+            {t('retry')}
+          </button>
         </p>
       )}
       {editing ? (

@@ -958,11 +958,15 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         if (!hasBlockingDialog(get())) {
           off();
           stop();
+          window.removeEventListener('focus', check);
+          window.removeEventListener('blur', check);
           resolve();
         }
       };
       const off = api.subscribe(check);
       const stop = useSyncStore.subscribe(check);
+      window.addEventListener('focus', check);
+      window.addEventListener('blur', check);
     });
   };
 
@@ -1499,12 +1503,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     },
     removeProject: (path) => {
       const remove = () => storeProjects(loadProjects().filter((project) => project !== path));
-      const binding = useSyncStore.getState().config?.projects.find((p) => p.root === path);
-      if (!binding?.enabled) return remove();
-      void syncApi
-        .setProject(path, false, binding.remoteName, binding.autoIntervalSec)
-        .then(remove)
-        .catch(() => get().pushToast(t('errorUnknown')));
+      void (async () => {
+        const config = useSyncStore.getState().config ?? (await syncApi.getConfig());
+        const binding = config.projects.find((project) => project.root === path);
+        if (binding?.enabled)
+          await syncApi.setProject(path, false, binding.remoteName, binding.autoIntervalSec);
+        remove();
+      })().catch(() => get().pushToast(t('errorUnknown')));
     },
     syncProjects: () => set({ projects: loadProjects() }),
     workspaceDir: null,

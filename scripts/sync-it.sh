@@ -57,7 +57,7 @@ create_bucket() {
     -H "x-amz-content-sha256: ${payload_hash}" \
     -H "Authorization: AWS4-HMAC-SHA256 Credential=${MIVARK_IT_S3_KEY}/${credential_scope}, SignedHeaders=${signed_headers}, Signature=${signature}" \
     "http://${host}/${MIVARK_IT_S3_BUCKET}")"
-  [ "$status" = "200" ]
+  [ "$status" = "200" ] || [ "$status" = "409" ]
 }
 
 "${COMPOSE[@]}" up -d --wait
@@ -73,4 +73,4 @@ for _ in $(seq 1 30); do
 done
 [ "$ready" = 1 ] || { echo "s3 service did not accept CreateBucket" >&2; exit 1; }
 
-cargo test --manifest-path "$ROOT/src-tauri/Cargo.toml" sync:: -- --ignored --test-threads=1 --nocapture
+NO_PROXY=127.0.0.1,localhost cargo test --manifest-path "$ROOT/src-tauri/Cargo.toml" sync:: -- --ignored --test-threads=1 --nocapture

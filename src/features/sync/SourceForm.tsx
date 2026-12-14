@@ -61,6 +61,10 @@ export function SourceForm({ source, close }: { source: SourceView | null; close
     setAccount('');
   }
   async function submit(action: 'save' | 'test') {
+    if (!name.trim()) {
+      fail(true);
+      return;
+    }
     const input: SourceInput = {
       id: source?.id ?? '',
       name: name.trim(),
@@ -310,6 +314,7 @@ export function SourceForm({ source, close }: { source: SourceView | null; close
         <div className="sync-actions">
           <button
             type="button"
+            disabled={!name.trim()}
             onClick={(e) => {
               if (e.currentTarget.form?.reportValidity()) void submit('test');
             }}
@@ -319,7 +324,9 @@ export function SourceForm({ source, close }: { source: SourceView | null; close
           <button type="button" onClick={close}>
             {t('cancel')}
           </button>
-          <button type="submit">{t('save')}</button>
+          <button type="submit" disabled={!name.trim()}>
+            {t('save')}
+          </button>
         </div>
       </fieldset>
     </form>

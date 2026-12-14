@@ -10,7 +10,7 @@ use cap_std::time::SystemClock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::ignore::walker;
+use super::ignore::{IgnoreRules, walker};
 use super::params::CANCEL_CHECK_FILES;
 use super::relpath::RelPath;
 use super::state::Snapshot;
@@ -54,11 +54,28 @@ struct Found {
 
 /// A cancelled scan is not an error: it returns early with `cancelled` set
 /// and no entries, and the next run scans again.
+#[cfg(test)]
 pub fn scan(
     root: &Path,
     snapshot: &Snapshot,
     max_file_bytes: u64,
     cancelled: &AtomicBool,
+) -> Result<ScanResult, FileError> {
+    scan_with_rules(
+        root,
+        snapshot,
+        max_file_bytes,
+        cancelled,
+        std::sync::Arc::new(IgnoreRules::load(root)),
+    )
+}
+
+pub fn scan_with_rules(
+    root: &Path,
+    snapshot: &Snapshot,
+    max_file_bytes: u64,
+    cancelled: &AtomicBool,
+    rules: std::sync::Arc<IgnoreRules>,
 ) -> Result<ScanResult, FileError> {
     let dir = Dir::open_ambient_dir(root, ambient_authority())
         .map_err(|error| io_error(&root.to_string_lossy(), &error))?;
@@ -69,7 +86,7 @@ pub fn scan(
     };
     let mut found = Vec::new();
     let mut seen = 0usize;
-    for item in walker(root) {
+    for item in walker(root, rules) {
         if seen.is_multiple_of(CANCEL_CHECK_FILES) && cancelled.load(Ordering::Relaxed) {
             scan.cancelled = true;
             return Ok(scan);
