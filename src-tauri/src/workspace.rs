@@ -73,7 +73,7 @@ fn new_name(name: &str) -> Result<&str, FileError> {
         return Err(invalid(crate::locale::text("invalidEntryName")));
     }
     #[cfg(windows)]
-    if !crate::sync::relpath::is_valid_windows_name(name) {
+    if !crate::sync::is_valid_windows_name(name) {
         return Err(invalid(crate::locale::text("invalidWindowsName")));
     }
     Ok(name)

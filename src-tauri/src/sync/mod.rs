@@ -14,6 +14,8 @@ mod secret;
 mod service;
 mod state;
 
+#[cfg(windows)]
+pub(crate) use relpath::is_valid_windows_name;
 pub use service::SyncService;
 
 #[cfg(test)]
