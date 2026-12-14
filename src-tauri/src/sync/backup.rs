@@ -387,6 +387,20 @@ mod tests {
     }
 
     fn set_mtime(path: &Path, time: SystemTime) {
-        fs::File::open(path).unwrap().set_modified(time).unwrap();
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+
+            options
+                .access_mode(FILE_WRITE_ATTRIBUTES.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(path).unwrap().set_modified(time).unwrap();
     }
 }
