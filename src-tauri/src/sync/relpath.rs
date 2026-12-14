@@ -13,13 +13,16 @@ pub fn is_valid_windows_name(name: &str) -> bool {
     if name.is_empty() || name.ends_with([' ', '.']) {
         return false;
     }
-    if name.contains([':', '*', '?', '"', '<', '>', '|']) {
+    if name.chars().any(char::is_control)
+        || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+    {
         return false;
     }
     let stem = name
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches(' ')
         .to_ascii_uppercase();
     let stem = stem.as_str();
     !matches!(
@@ -191,6 +194,13 @@ impl<'de> Deserialize<'de> for RelPath {
 
 fn invalid(message: &str) -> FileError {
     FileError::new(FileErrorCode::InvalidPath, message, false)
+}
+
+#[test]
+fn rejects_non_portable_names() {
+    for name in ["a\\b.md", "x\n.md", "CON .txt", "com1 .md"] {
+        assert!(!is_valid_windows_name(name));
+    }
 }
 
 #[cfg(test)]

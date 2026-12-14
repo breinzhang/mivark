@@ -1,3 +1,4 @@
+use futures_util::TryStreamExt;
 use opendal::{Buffer, HttpBody, HttpTransport, HttpTransporter, OperationContext};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -89,7 +90,6 @@ pub struct RemoteList {
 /// the listing and this call.
 pub type RemoteResult<T> = Result<Option<T>, FileError>;
 
-const READ_CHUNK: usize = 4 * 1024 * 1024;
 const WRITE_CHUNK: usize = 8 * 1024 * 1024;
 const SMALL_WRITE_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -117,6 +117,20 @@ fn http_client() -> Result<Client, FileError> {
     Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10
+                || attempt.previous().last().is_some_and(|previous| {
+                    previous.scheme() != attempt.url().scheme()
+                        || previous.host_str() != attempt.url().host_str()
+                        || previous.port_or_known_default() != attempt.url().port_or_known_default()
+                })
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|_| {
             FileError::new(
@@ -252,8 +266,7 @@ pub fn build_operator(
                         cap = cap
                             .with_write_with_if_match(false)
                             .with_write_with_if_none_match(false)
-                            .with_write_with_if_not_exists(false)
-                            .with_delete_with_if_match(false);
+                            .with_write_with_if_not_exists(false);
                     }
                     cap
                 },
@@ -351,7 +364,12 @@ pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> Remote
         // existing empty folder gives. Only a stat of the prefix tells them
         // apart, and the caller needs to: a missing folder next to files the
         // snapshot remembers must not become a deletion of every local file.
-        if dir.is_empty() && page.is_empty() && stat(op, &RelPath::root()).await?.is_none() {
+        if dir.is_empty()
+            && page.is_empty()
+            && op.info().capability().stat()
+            && op.info().hints().dir_stat()
+            && stat(op, &RelPath::root()).await?.is_none()
+        {
             list.absent = true;
             break;
         }
@@ -369,6 +387,10 @@ pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> Remote
                 push_skipped(&mut list, name, SkipReason::InvalidName);
                 continue;
             };
+            if rel.as_str() != name {
+                push_skipped(&mut list, name, SkipReason::InvalidName);
+                continue;
+            }
             if rules.is_ignored_path(&rel, is_dir) {
                 continue;
             }
@@ -387,8 +409,14 @@ pub async fn list(op: &Operator, rules: &IgnoreRules, recursive: bool) -> Remote
         .map(|entry| entry.path.clone())
         .collect::<Vec<_>>();
     let conflicts = case_keys_in_conflict(&paths);
+    let mut counts = HashMap::new();
+    for path in &paths {
+        *counts.entry(path.clone()).or_insert(0usize) += 1;
+    }
     for entry in found {
-        match in_case_conflict(&entry.path, &conflicts) {
+        match in_case_conflict(&entry.path, &conflicts)
+            || counts.get(&entry.path).is_some_and(|count| *count > 1)
+        {
             true => push_skipped(&mut list, entry.path.as_str(), SkipReason::CaseConflict),
             false => list.entries.push(entry),
         }
@@ -433,13 +461,31 @@ pub async fn stat_meta(op: &Operator, path: &RelPath) -> RemoteResult<RemoteMeta
 }
 
 pub async fn read_to_file(op: &Operator, path: &RelPath, tmp_path: &Path) -> RemoteResult<String> {
+    read_to_file_limited(op, path, tmp_path, u64::MAX).await
+}
+
+pub async fn read_to_file_limited(
+    op: &Operator,
+    path: &RelPath,
+    tmp_path: &Path,
+    max_file_bytes: u64,
+) -> RemoteResult<String> {
     // The listing is only a snapshot, so the object is checked again before a
     // temporary file is created for it.
     let Some(meta) = stat(op, path).await? else {
         return Ok(None);
     };
     let total = meta.content_length();
-    stream_to_file(op, path, tmp_path, total).await.map(Some)
+    if total > max_file_bytes {
+        return Err(FileError::new(
+            FileErrorCode::FileTooLarge,
+            format!("{} exceeds the configured file size limit", path.as_str()),
+            true,
+        ));
+    }
+    stream_to_file(op, path, tmp_path, total, meta.etag())
+        .await
+        .map(Some)
 }
 
 /// Writes the object to `tmp_path`, and removes that file again when any
@@ -449,8 +495,9 @@ async fn stream_to_file(
     path: &RelPath,
     tmp_path: &Path,
     total: u64,
+    etag: Option<&str>,
 ) -> Result<String, FileError> {
-    let copied = copy_chunks(op, path, tmp_path, total).await;
+    let copied = copy_chunks(op, path, tmp_path, total, etag).await;
     if copied.is_err() {
         let _ = std::fs::remove_file(tmp_path);
     }
@@ -462,28 +509,28 @@ async fn copy_chunks(
     path: &RelPath,
     tmp_path: &Path,
     total: u64,
+    etag: Option<&str>,
 ) -> Result<String, FileError> {
     let mut file = std::fs::File::create(tmp_path).map_err(|error| io_failed(tmp_path, &error))?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
     if total > 0 {
-        let reader = op
-            .reader_with(path.as_str())
-            .chunk(READ_CHUNK)
-            .await
-            .map_err(map_error)?;
-        while written < total {
-            // A bounded range keeps large objects from being read into memory
-            // at once, and never reaches past the end that was stat'ed.
-            let end = written.saturating_add(READ_CHUNK as u64).min(total);
-            let chunk = reader.read(written..end).await.map_err(map_error)?;
-            if chunk.is_empty() {
+        let reader = op.reader_with(path.as_str());
+        let reader = match etag.filter(|_| op.info().capability().read_with_if_match()) {
+            Some(etag) => reader.if_match(etag),
+            None => reader,
+        };
+        let reader = reader.await.map_err(map_error)?;
+        let mut stream = reader.into_stream(..).await.map_err(map_error)?;
+        while let Some(chunk) = stream.try_next().await.map_err(map_error)? {
+            let bytes = chunk.to_bytes();
+            written += bytes.len() as u64;
+            if written > total {
                 break;
             }
-            file.write_all(chunk.to_bytes().as_ref())
+            file.write_all(&bytes)
                 .map_err(|error| io_failed(tmp_path, &error))?;
-            hasher.update(chunk.to_bytes().as_ref());
-            written += chunk.len() as u64;
+            hasher.update(&bytes);
         }
     }
     file.sync_all()
@@ -526,7 +573,7 @@ pub async fn write_from_file(
         cond,
         capabilities,
     };
-    let metadata = match size > SMALL_WRITE_LIMIT {
+    let metadata = match size > SMALL_WRITE_LIMIT && op.info().capability().write_can_multi() {
         true => write_streamed(op, &write, file).await?,
         false => write_small(op, &write, file).await?,
     };
@@ -638,8 +685,29 @@ pub async fn delete(
     capabilities: Capabilities,
 ) -> RemoteResult<()> {
     let call = op.delete_with(path.as_str());
-    let call = match if_match.filter(|_| capabilities.conditional_write) {
-        Some(tag) => call.if_match(tag),
+    let call = match if_match {
+        Some(tag) => {
+            if !op.info().capability().delete_with_if_match() {
+                return Err(FileError::new(
+                    FileErrorCode::UnsupportedType,
+                    "remote storage cannot delete conditionally",
+                    false,
+                ));
+            }
+            if !capabilities.conditional_write {
+                let Some(current) = stat_meta(op, path).await? else {
+                    return Ok(None);
+                };
+                if current.tag.as_deref() != Some(tag) {
+                    return Err(FileError::new(
+                        FileErrorCode::ConditionFailed,
+                        "remote object changed before deletion",
+                        true,
+                    ));
+                }
+            }
+            call.if_match(tag)
+        }
         None => call,
     };
     match call.await {
@@ -652,6 +720,19 @@ pub async fn delete(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn download_rejects_object_above_limit_before_creating_file() {
+        let op = Operator::new(opendal::services::Memory::default()).unwrap();
+        op.write("large.bin", vec![1u8; 16]).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("download");
+        let path = RelPath::from_remote("large.bin").unwrap();
+        let error = read_to_file_limited(&op, &path, &target, 8)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, FileErrorCode::FileTooLarge);
+        assert!(!target.exists());
+    }
     #[tokio::test]
     async fn requests_share_one_token_per_interval() {
         assert_eq!(request_interval(20).unwrap(), Duration::from_secs(3));

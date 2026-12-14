@@ -6,6 +6,7 @@ use std::{
 
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 use super::params::{
     AUTO_INTERVAL_MIN, CONCURRENCY_DEFAULT, CONFIG_FILE, CONFIG_SCHEMA, DEVICE_ID_FILE,
@@ -171,6 +172,21 @@ enum PlainHttp {
 }
 
 impl SyncConfig {
+    pub fn check_remote_name(&self, root: &str, name: &str) -> Result<(), FileError> {
+        let name = normalize_remote_path(name)?;
+        let path = Path::new(&name);
+        if name.is_empty()
+            || self.projects.iter().any(|other| {
+                other.root != root
+                    && (path.starts_with(&other.remote_name)
+                        || Path::new(&other.remote_name).starts_with(path))
+            })
+        {
+            return Err(invalid("project remote directories must not overlap"));
+        }
+        Ok(())
+    }
+
     /// Normalizes remote paths and project roots, then checks every rule.
     pub fn validated(mut self) -> Result<Self, FileError> {
         if self.schema != CONFIG_SCHEMA {
@@ -211,6 +227,9 @@ impl SyncConfig {
             if !roots.insert(project.root.clone()) {
                 return Err(invalid("the same project root is bound twice"));
             }
+        }
+        for project in &self.projects {
+            self.check_remote_name(&project.root, &project.remote_name)?;
         }
         if self.limits.concurrency == 0 {
             return Err(invalid("sync concurrency must be at least 1"));
@@ -283,12 +302,25 @@ fn validate_endpoint(endpoint: &str, plain: PlainHttp) -> Result<(), FileError> 
 
 pub fn normalize_remote_path(value: &str) -> Result<String, FileError> {
     let trimmed = value.trim_matches('/');
-    if value.contains('\\') || trimmed.split('/').any(|part| part == "..") {
+    if value.contains('\\')
+        || trimmed
+            .split('/')
+            .any(|part| matches!(part, "." | ".." | "") && !trimmed.is_empty())
+    {
         return Err(invalid(
-            "sync remote paths must not contain backslashes or .. segments",
+            "sync remote paths must not contain backslashes, empty segments, . or .. segments",
         ));
     }
-    Ok(trimmed.to_string())
+    Ok(trimmed.nfc().collect())
+}
+
+pub fn check_bound_root(root: &str) -> Result<(), FileError> {
+    let path = Path::new(root);
+    let canonical = fs::canonicalize(path).map_err(|e| io_error(root, &e))?;
+    if canonical != path || !canonical.is_dir() {
+        return Err(invalid("the bound project must be a canonical directory"));
+    }
+    Ok(())
 }
 
 pub fn normalize_project_root(root: &str) -> Result<String, FileError> {
@@ -461,6 +493,34 @@ mod tests {
             enabled: true,
             auto_interval_sec: AUTO_INTERVAL_MIN,
         }
+    }
+
+    #[test]
+    fn bound_roots_must_be_canonical_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        check_bound_root(root.to_str().unwrap()).unwrap();
+        let file = root.join("file");
+        fs::write(&file, "").unwrap();
+        assert!(check_bound_root(file.to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            assert!(check_bound_root(link.to_str().unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_remote_directories() {
+        let config = SyncConfig {
+            projects: vec![project(PROJECT_ROOT)],
+            ..SyncConfig::default()
+        };
+        for name in [".", "a/./b", "a//b", "notes", "notes/sub"] {
+            assert!(config.check_remote_name("other", name).is_err());
+        }
+        assert!(config.check_remote_name("other", "notes2").is_ok());
     }
 
     fn write_bytes(dir: &Path, bytes: &[u8]) -> PathBuf {

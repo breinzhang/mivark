@@ -114,10 +114,10 @@ pub struct ProjectSyncStatus {
 /// One running job.
 struct Job {
     root: String,
-    source_id: String,
     cancel: Arc<AtomicBool>,
     /// Set while the job waits for the answer to its confirmation request.
     confirm: Option<oneshot::Sender<bool>>,
+    pending_confirm: Option<SyncConfirmRequest>,
 }
 
 /// Keeps one job per project and source, and routes cancel and confirm
@@ -140,12 +140,9 @@ impl JobRegistry {
 
     /// Starts a job unless one already runs for this project and source.
     /// Returns its id, and the cancel flag the caller hands to the run.
-    pub fn begin(&self, root: &str, source_id: &str) -> Option<(String, Arc<AtomicBool>)> {
+    pub fn begin(&self, root: &str, _source_id: &str) -> Option<(String, Arc<AtomicBool>)> {
         let mut jobs = self.lock();
-        if jobs
-            .values()
-            .any(|job| job.root == root && job.source_id == source_id)
-        {
+        if jobs.values().any(|job| job.root == root) {
             return None;
         }
         let job_id = new_job_id();
@@ -154,9 +151,9 @@ impl JobRegistry {
             job_id.clone(),
             Job {
                 root: root.to_owned(),
-                source_id: source_id.to_owned(),
                 cancel: cancel.clone(),
                 confirm: None,
+                pending_confirm: None,
             },
         );
         Some((job_id, cancel))
@@ -179,12 +176,33 @@ impl JobRegistry {
         Ok(answer)
     }
 
+    pub fn set_pending_confirm(&self, request: SyncConfirmRequest) {
+        if let Some(job) = self.lock().get_mut(&request.job_id) {
+            job.pending_confirm = Some(request);
+        }
+    }
+
+    pub fn pending_confirms(&self) -> Vec<SyncConfirmRequest> {
+        self.lock()
+            .values()
+            .filter_map(|job| job.pending_confirm.clone())
+            .collect()
+    }
+
+    pub fn clear_pending_confirm(&self, job_id: &str) {
+        if let Some(job) = self.lock().get_mut(job_id) {
+            job.pending_confirm = None;
+            job.confirm = None;
+        }
+    }
+
     /// Answers a confirmation request. `false` when no job waits for one.
     pub fn confirm(&self, job_id: &str, accept: bool) -> bool {
         let mut jobs = self.lock();
         let Some(job) = jobs.get_mut(job_id) else {
             return false;
         };
+        job.pending_confirm = None;
         job.confirm
             .take()
             .is_some_and(|sender| sender.send(accept).is_ok())
@@ -197,6 +215,7 @@ impl JobRegistry {
                 return false;
             };
             job.cancel.store(true, Ordering::Relaxed);
+            job.pending_confirm = None;
             job.confirm.take()
         };
         sender.is_none_or(|sender| sender.send(false).is_ok())
@@ -287,21 +306,34 @@ where
         before_commit_hook,
     } = spec;
     let normalized_root = paths.root.to_string_lossy().into_owned();
-    exec::cleanup_stale_temps(&paths.root)?;
     let snapshot_stem = state::snapshot_key(&normalized_root, &source.id);
-    let mut snapshot = load_snapshot(&paths.state_dir, &normalized_root, &source.id)?;
+    if !paths.root.exists() {
+        return Err(abort_error(safety::AbortReason::LocalRootMissing));
+    }
     events.state(SyncState::Scanning);
-    let scanned = match scan::scan(&paths.root, &snapshot, max_file_bytes, &cancel) {
-        Ok(scanned) => scanned,
-        Err(error) => return Err(error),
-    };
+    let scan_root = paths.root.clone();
+    let scan_cancel = cancel.clone();
+    let snapshot = load_snapshot(&paths.state_dir, &normalized_root, &source.id)?;
+    let (mut snapshot, scanned, rules) = tokio::task::spawn_blocking(move || {
+        let rules = Arc::new(ignore::IgnoreRules::load(&scan_root));
+        exec::cleanup_stale_temps(&scan_root, rules.clone())?;
+        let scanned = scan::scan_with_rules(
+            &scan_root,
+            &snapshot,
+            max_file_bytes,
+            &scan_cancel,
+            rules.clone(),
+        )?;
+        Ok::<_, FileError>((snapshot, scanned, rules))
+    })
+    .await
+    .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), false))??;
     if scanned.cancelled {
         return Ok(RunOutcome {
             cancelled: true,
             ..RunOutcome::default()
         });
     }
-    let rules = ignore::IgnoreRules::load(&paths.root);
     let mut capabilities = source
         .capabilities
         .map(remote::Capabilities::from)
@@ -371,6 +403,7 @@ where
     let outcome = exec::execute(
         exec::ExecContext {
             op: &op,
+            max_file_bytes,
             capabilities,
             root: &paths.root,
             workspace_files,
@@ -526,12 +559,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_second_job_for_the_same_project_and_source_is_refused() {
+    fn a_second_job_for_the_same_project_is_refused() {
         let registry = JobRegistry::new();
         let (first, _) = registry.begin("/notes", "src_a").unwrap();
         assert!(registry.begin("/notes", "src_a").is_none());
-        // Another source, or another project, is a different lock.
-        assert!(registry.begin("/notes", "src_b").is_some());
+        assert!(registry.begin("/notes", "src_b").is_none());
         assert!(registry.begin("/other", "src_a").is_some());
         registry.finish(&first);
         assert!(registry.begin("/notes", "src_a").is_some());

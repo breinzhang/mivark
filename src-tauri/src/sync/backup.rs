@@ -69,17 +69,20 @@ pub fn backup_local(
 /// Removes the batches older than the retention, then the oldest ones until
 /// the backups fit the size cap.
 pub fn prune(backup_root: &Path, now: SystemTime) -> Result<(), FileError> {
-    let projects = match fs::read_dir(backup_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(io_error(&backup_root.to_string_lossy(), &error)),
-    };
     let mut batches: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
-    for project in projects {
-        let project = project.map_err(|error| io_error(&backup_root.to_string_lossy(), &error))?;
-        let path = project.path();
-        if path.is_dir() {
-            batches.extend(read_batches(&path)?);
+    for (project, meta) in children(backup_root)? {
+        if !meta.is_dir() {
+            continue;
+        }
+        for (path, meta) in children(&project)? {
+            if !meta.is_dir() {
+                continue;
+            }
+            let time = meta
+                .modified()
+                .map_err(|error| io_error(&path.to_string_lossy(), &error))?;
+            let bytes = dir_bytes(&path)?;
+            batches.push((time, path, bytes));
         }
     }
     // Oldest first, so both passes drop from the front.
@@ -151,35 +154,33 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
 }
 
-fn read_batches(project: &Path) -> Result<Vec<(SystemTime, PathBuf, u64)>, FileError> {
-    let entries =
-        fs::read_dir(project).map_err(|error| io_error(&project.to_string_lossy(), &error))?;
-    let mut batches = Vec::new();
+fn children(path: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>, FileError> {
+    let mut children = Vec::new();
+    let entries = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::read_dir(path),
+        Ok(_) => return Ok(children),
+        Err(error) => Err(error),
+    };
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(children),
+        Err(error) => return Err(io_error(&path.to_string_lossy(), &error)),
+    };
     for entry in entries {
-        let entry = entry.map_err(|error| io_error(&project.to_string_lossy(), &error))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
+        match entry.and_then(|e| Ok((e.path(), e.metadata()?))) {
+            Ok(item) => children.push(item),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(io_error(&path.to_string_lossy(), &error)),
         }
-        let time = fs::symlink_metadata(&path)
-            .and_then(|meta| meta.modified())
-            .map_err(|error| io_error(&path.to_string_lossy(), &error))?;
-        let bytes = dir_bytes(&path)?;
-        batches.push((time, path, bytes));
     }
-    Ok(batches)
+    Ok(children)
 }
 
 fn dir_bytes(path: &Path) -> Result<u64, FileError> {
     let mut total = 0u64;
-    let entries = fs::read_dir(path).map_err(|error| io_error(&path.to_string_lossy(), &error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| io_error(&path.to_string_lossy(), &error))?;
-        let meta = entry
-            .metadata()
-            .map_err(|error| io_error(&path.to_string_lossy(), &error))?;
+    for (child, meta) in children(path)? {
         if meta.is_dir() {
-            total += dir_bytes(&entry.path())?;
+            total += dir_bytes(&child)?;
         } else if meta.is_file() {
             total += meta.len();
         }
@@ -198,7 +199,8 @@ fn remove_dir_all(path: &Path) -> Result<(), FileError> {
 
 /// Where the interface reveals a copy, relative to the backup directory.
 pub fn relative_to_backup(backup_root: &Path, saved: &Path) -> Option<PathBuf> {
-    saved.strip_prefix(backup_root).ok().map(Into::into)
+    let relative = saved.strip_prefix(backup_root).ok()?.to_str()?;
+    Some(PathBuf::from(relative.replace('\\', "/")))
 }
 
 #[cfg(test)]
@@ -384,6 +386,18 @@ mod tests {
 
         prune(&dir.path().join("missing"), at(0)).unwrap();
         prune(dir.path(), at(0)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_skips_linked_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let batch = outside.path().join("batch");
+        fs::create_dir(&batch).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(STEM)).unwrap();
+        prune(dir.path(), SystemTime::now() + BACKUP_RETENTION + DAY).unwrap();
+        assert!(batch.exists());
     }
 
     fn set_mtime(path: &Path, time: SystemTime) {

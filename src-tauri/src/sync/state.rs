@@ -67,6 +67,22 @@ pub fn load(
 }
 
 pub fn save(state_dir: &Path, snapshot: &Snapshot) -> Result<(), FileError> {
+    let _guard = super::commands::CONFIG_LOCK
+        .lock()
+        .expect("sync config poisoned");
+    if state_dir.ends_with(super::params::STATE_DIR)
+        && let Some(base) = state_dir.parent().and_then(Path::parent)
+        && base
+            .join(super::params::CONFIG_FILE)
+            .try_exists()
+            .map_err(|e| io_error(&base.to_string_lossy(), &e))?
+        && !super::config::load(base)?
+            .sources
+            .iter()
+            .any(|source| source.id == snapshot.source_id)
+    {
+        return Ok(());
+    }
     let path = state_dir.join(file_name(&snapshot.root, &snapshot.source_id));
     // The snapshot is the only record of what was synced, and its contents
     // decide what may be deleted, so a file this build cannot read is left
@@ -191,6 +207,17 @@ mod tests {
 
     fn stored(dir: &Path, root: &str, source: &str) -> PathBuf {
         dir.join(format!("{}.json", snapshot_key(root, source)))
+    }
+
+    #[test]
+    fn late_checkpoint_cannot_restore_a_deleted_source() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join(super::super::params::STATE_DIR);
+        super::super::config::save(base.path(), &super::super::config::SyncConfig::default())
+            .unwrap();
+        let snapshot = Snapshot::new("/notes", "src_0123456789ab");
+        save(&dir, &snapshot).unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

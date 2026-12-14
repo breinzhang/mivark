@@ -14,6 +14,8 @@ use super::service::SyncService;
 use crate::commands::AppState;
 use crate::error::{FileError, FileErrorCode, io_error};
 
+pub(super) static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A source as the windows see it. It says whether a secret is stored, and
 /// never what the secret is.
 #[derive(Clone, Debug, Serialize)]
@@ -140,6 +142,7 @@ fn authorized_root(
     state: &AppState,
     service: &SyncService,
     root: &str,
+    access_files: bool,
 ) -> Result<String, FileError> {
     let normalized = super::config::normalize_project_root(root)?;
     let bound = service.config().ok().is_some_and(|config| {
@@ -149,9 +152,19 @@ fn authorized_root(
             .any(|binding| binding.root == normalized)
     });
     if bound {
+        if access_files {
+            super::config::check_bound_root(&normalized)?;
+        }
         return Ok(normalized);
     }
     let canonical = state.paths.ensure_authorized(Path::new(root))?;
+    if !canonical.is_dir() {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            "project root must be a directory",
+            false,
+        ));
+    }
     let canonical = canonical.to_string_lossy().into_owned();
     super::config::normalize_project_root(&canonical)
 }
@@ -171,6 +184,7 @@ pub fn sync_save_source(
     secret: Option<String>,
 ) -> Result<SourceView, FileError> {
     let service = service(&app)?;
+    let guard = CONFIG_LOCK.lock().expect("sync config poisoned");
     let secrets = service.secrets()?;
     let mut config = load_config(&service)?;
     let stored = if source.id.is_empty() {
@@ -184,6 +198,10 @@ pub fn sync_save_source(
                 .ok_or_else(|| unknown_source(&source.id))?,
         )
     };
+    let secret = secret.filter(|value| !value.is_empty());
+    if secret.is_none() {
+        verify_secret_target(&config, &source)?;
+    }
     let (id, capabilities) = merge_capabilities(&config, stored, &source);
     let source = SourceConfig {
         id,
@@ -202,10 +220,22 @@ pub fn sync_save_source(
     config.sources.push(source);
     let config = config.validated()?;
     let saved = config.sources.last().cloned().ok_or_else(empty_source)?;
-    if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
-        secrets.set(&saved.id, &secret)?;
+    let previous = secrets.get(&saved.id)?;
+    if let Some(secret) = &secret {
+        secrets.set(&saved.id, secret)?;
+    } else if previous.is_none() {
+        return Err(missing_secret());
     }
-    super::config::save(&service.dirs().config_dir, &config)?;
+    if let Err(error) = super::config::save(&service.dirs().config_dir, &config) {
+        if secret.is_some() {
+            match previous {
+                Some(value) => secrets.set(&saved.id, &value)?,
+                None => secrets.delete(&saved.id)?,
+            }
+        }
+        return Err(error);
+    }
+    drop(guard);
     service.reload_config();
     broadcast_config(&app, &service);
     Ok(SourceView {
@@ -217,6 +247,7 @@ pub fn sync_save_source(
 #[tauri::command]
 pub fn sync_delete_source(app: AppHandle, id: String) -> Result<(), FileError> {
     let service = service(&app)?;
+    let guard = CONFIG_LOCK.lock().expect("sync config poisoned");
     let mut config = load_config(&service)?;
     let index = config
         .sources
@@ -232,6 +263,7 @@ pub fn sync_delete_source(app: AppHandle, id: String) -> Result<(), FileError> {
     service.secrets()?.delete(&id)?;
     super::state::delete_all_for_source(&service.dirs().state_dir, &id)?;
     super::config::save(&service.dirs().config_dir, &config)?;
+    drop(guard);
     service.reload_config();
     broadcast_config(&app, &service);
     Ok(())
@@ -240,6 +272,7 @@ pub fn sync_delete_source(app: AppHandle, id: String) -> Result<(), FileError> {
 #[tauri::command]
 pub fn sync_set_default_source(app: AppHandle, id: Option<String>) -> Result<(), FileError> {
     let service = service(&app)?;
+    let guard = CONFIG_LOCK.lock().expect("sync config poisoned");
     let mut config = load_config(&service)?;
     if let Some(id) = &id
         && !config.sources.iter().any(|source| &source.id == id)
@@ -249,6 +282,7 @@ pub fn sync_set_default_source(app: AppHandle, id: Option<String>) -> Result<(),
     config.default_source_id = id;
     let config = config.validated()?;
     super::config::save(&service.dirs().config_dir, &config)?;
+    drop(guard);
     service.reload_config();
     broadcast_config(&app, &service);
     Ok(())
@@ -265,10 +299,14 @@ pub async fn sync_test_source(
     let secret = match secret.filter(|secret| !secret.is_empty()) {
         Some(secret) => secret,
         None if source.id.is_empty() => return Err(missing_secret()),
-        None => service
-            .secrets()?
-            .get(&source.id)?
-            .ok_or_else(missing_secret)?,
+        None => {
+            let _guard = CONFIG_LOCK.lock().expect("sync config poisoned");
+            verify_secret_target(&service.config()?, &source)?;
+            service
+                .secrets()?
+                .get(&source.id)?
+                .ok_or_else(missing_secret)?
+        }
     };
     let source = SourceConfig {
         id: match source.id.is_empty() {
@@ -309,7 +347,8 @@ pub fn sync_set_project(
     auto_interval_sec: u32,
 ) -> Result<ProjectBinding, FileError> {
     let service = service(&app)?;
-    let normalized = authorized_root(&state, &service, &root)?;
+    let guard = CONFIG_LOCK.lock().expect("sync config poisoned");
+    let normalized = authorized_root(&state, &service, &root, enabled)?;
     let binding = ProjectBinding {
         root: normalized.clone(),
         remote_name,
@@ -345,6 +384,7 @@ pub fn sync_set_project(
         super::ignore::ensure_template(Path::new(&normalized))?;
     }
     super::config::save(&service.dirs().config_dir, &config)?;
+    drop(guard);
     service.reload_config();
     broadcast_config(&app, &service);
     if !enabled {
@@ -367,7 +407,9 @@ pub fn sync_project_opened(app: AppHandle, root: String) {
     let Ok(service) = service(&app) else {
         return;
     };
-    service.on_project_opened(&root);
+    if let Ok(root) = super::config::normalize_project_root(&root) {
+        service.on_project_opened(&root);
+    }
 }
 
 /// Starts a run and returns its id.
@@ -380,7 +422,7 @@ pub fn sync_run(
     mode: SyncMode,
 ) -> Result<String, FileError> {
     let service = service(&app)?;
-    let root = authorized_root(&state, &service, &root)?;
+    let root = authorized_root(&state, &service, &root, true)?;
     service.run_now(&root, source_id.as_deref(), mode)
 }
 
@@ -391,6 +433,13 @@ pub fn sync_cancel(app: AppHandle, job_id: String) -> Result<(), FileError> {
         true => Ok(()),
         false => Err(unknown_job(&job_id)),
     }
+}
+
+#[tauri::command]
+pub fn sync_pending_confirms(
+    app: AppHandle,
+) -> Result<Vec<super::job::SyncConfirmRequest>, FileError> {
+    Ok(service(&app)?.pending_confirms())
 }
 
 #[tauri::command]
@@ -413,16 +462,19 @@ pub fn sync_status(app: AppHandle, root: String) -> Result<ProjectSyncStatus, Fi
 const PREVIEW_IGNORED: usize = 200;
 
 #[tauri::command]
-pub fn sync_preview(
+pub async fn sync_preview(
     app: AppHandle,
     state: State<'_, AppState>,
     root: String,
 ) -> Result<PreviewResult, FileError> {
     let service = service(&app)?;
-    let root = authorized_root(&state, &service, &root)?;
-    let root = Path::new(&root);
+    let root = authorized_root(&state, &service, &root, true)?;
     let (file_count, total_bytes, ignored_paths) =
-        preview(root, service.config()?.limits.max_file_bytes)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            preview(Path::new(&root), service.config()?.limits.max_file_bytes)
+        })
+        .await
+        .map_err(|error| unavailable(&error.to_string()))??;
     Ok(PreviewResult {
         file_count,
         total_bytes,
@@ -434,16 +486,14 @@ pub fn sync_preview(
 /// leave out. A project without a rule file is judged by the default rules,
 /// which are what it receives when a sync is turned on.
 fn preview(root: &Path, max_file_bytes: u64) -> Result<(usize, u64, Vec<String>), FileError> {
-    let rules = match root.join(super::ignore::IGNORE_FILE).is_file() {
-        true => super::ignore::IgnoreRules::load(root),
-        false => super::ignore::IgnoreRules::with_default_template(),
-    };
+    let rules = IgnoreRules::discover(root, true);
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
     let mut ignored_paths = Vec::new();
-    let mut builder = ignore::WalkBuilder::new(root);
-    builder.standard_filters(false).follow_links(false);
-    for entry in builder.build() {
+    let mut entries = walkdir::WalkDir::new(root)
+        .follow_root_links(false)
+        .into_iter();
+    while let Some(entry) = entries.next() {
         let entry = entry.map_err(|error| preview_failed(root, &error.to_string()))?;
         if entry.depth() == 0 {
             continue;
@@ -451,14 +501,17 @@ fn preview(root: &Path, max_file_bytes: u64) -> Result<(usize, u64, Vec<String>)
         let Some(rel) = super::relpath::RelPath::from_local(root, entry.path()).ok() else {
             continue;
         };
-        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        let is_dir = entry.file_type().is_dir();
         if rules.is_ignored_path(&rel, is_dir) {
+            if is_dir {
+                entries.skip_current_dir();
+            }
             if ignored_paths.len() < PREVIEW_IGNORED {
                 ignored_paths.push(rel.as_str().to_owned());
             }
             continue;
         }
-        let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+        let is_file = entry.file_type().is_file();
         if is_file
             && let Ok(meta) = entry.metadata()
             && meta.len() <= max_file_bytes
@@ -498,7 +551,7 @@ pub fn sync_reveal_backups(
     backup_rel_path: Option<String>,
 ) -> Result<(), FileError> {
     let service = service(&app)?;
-    let root = authorized_root(&state, &service, &root)?;
+    let root = authorized_root(&state, &service, &root, false)?;
     let backup_root = &service.dirs().backup_root;
     // The folder of a project starts with its hash, which is the first 16
     // characters of the name every backup of it lies below.
@@ -847,6 +900,27 @@ fn same_settings(stored: &SourceConfig, input: &SourceInput) -> bool {
         && stored.gdrive == input.gdrive
 }
 
+fn verify_secret_target(config: &SyncConfig, input: &SourceInput) -> Result<(), FileError> {
+    let stored = config
+        .sources
+        .iter()
+        .find(|source| source.id == input.id)
+        .ok_or_else(missing_secret)?;
+    if stored.kind != input.kind
+        || stored.s3 != input.s3
+        || stored.gdrive != input.gdrive
+        || stored.webdav.as_ref().map(|w| (&w.endpoint, &w.username))
+            != input.webdav.as_ref().map(|w| (&w.endpoint, &w.username))
+    {
+        return Err(FileError::new(
+            FileErrorCode::AuthFailed,
+            "enter the secret again after changing connection settings",
+            true,
+        ));
+    }
+    Ok(())
+}
+
 fn unknown_source(id: &str) -> FileError {
     FileError::new(
         FileErrorCode::NotFound,
@@ -1049,6 +1123,18 @@ mod tests {
             sources: vec![source],
             ..SyncConfig::default()
         }
+    }
+
+    #[test]
+    fn secret_reuse_checks_provider_and_destination() {
+        let config = config_with(None);
+        let mut input = source_input("src_0123456789ab", ENDPOINT);
+        assert!(verify_secret_target(&config, &input).is_ok());
+        input.s3.as_mut().unwrap().endpoint = "https://other.example.com".into();
+        assert!(verify_secret_target(&config, &input).is_err());
+        input.s3 = config.sources[0].s3.clone();
+        input.kind = super::super::config::SourceKind::Webdav;
+        assert!(verify_secret_target(&config, &input).is_err());
     }
 
     #[test]

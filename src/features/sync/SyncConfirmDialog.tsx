@@ -1,18 +1,10 @@
-import { useId, useSyncExternalStore, useState } from 'react';
+import { useId, useState } from 'react';
+import { isFileError } from '../../shared/types';
 import { Dialog } from '../../app/Dialog';
 import { useAppStore } from '../../documents/store';
 import { useTranslation } from '../../shared/i18n/react';
 import { syncApi } from './syncApi';
-import { shouldShowConfirm, useSyncStore } from './syncStore';
-
-function subscribeFocus(notify: () => void) {
-  window.addEventListener('focus', notify);
-  window.addEventListener('blur', notify);
-  return () => {
-    window.removeEventListener('focus', notify);
-    window.removeEventListener('blur', notify);
-  };
-}
+import { useSyncConfirmVisible, useSyncStore } from './syncStore';
 
 export function SyncConfirmDialog() {
   const t = useTranslation();
@@ -23,18 +15,23 @@ export function SyncConfirmDialog() {
     s.config?.sources.find((item) => item.id === request?.sourceId),
   );
   const [busy, setBusy] = useState(false);
-  const visible = useSyncExternalStore(subscribeFocus, () => shouldShowConfirm(request, root));
+  const visible = useSyncConfirmVisible(root);
   if (!request || !visible) return null;
   const { jobId, deleteLocal, deleteRemote } = request;
+  const requestRoot = request.root;
   async function answer(accept: boolean) {
     if (busy) return;
     setBusy(true);
     try {
       await syncApi.confirm(jobId, accept);
-      if (useSyncStore.getState().pendingConfirm?.jobId === jobId)
-        useSyncStore.getState().clearConfirm();
-    } catch {
-      useAppStore.getState().pushToast(t('syncFailed'));
+      useSyncStore.getState().clearConfirm(jobId);
+    } catch (error) {
+      if (!accept || (isFileError(error) && error.code === 'NOT_FOUND')) {
+        useSyncStore.getState().clearConfirm(jobId);
+        void useSyncStore.getState().refreshStatus(requestRoot);
+      } else {
+        useAppStore.getState().pushToast(t('syncFailed'));
+      }
     } finally {
       setBusy(false);
     }

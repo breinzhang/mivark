@@ -855,6 +855,7 @@ macro_rules! scenarios {
 }
 scenarios!(
     s1_a_first_sync_takes_the_union_and_deletes_nothing,
+    identical_new_files_enter_snapshot,
     s2_a_change_on_one_side_reaches_the_other,
     s3_a_deletion_on_one_side_reaches_the_other,
     s4_a_new_file_in_a_new_directory_reaches_the_other_side,
@@ -869,6 +870,22 @@ scenarios!(
     s13_a_cancelled_run_keeps_what_finished_and_the_next_one_does_the_rest,
     s14_remote_paths_that_differ_only_by_case_are_all_skipped
 );
+
+async fn identical_new_files_enter_snapshot(kind: SourceKind) {
+    let mut s = Scenario::new("identical", kind);
+    let a = s.device("a");
+    let b = s.device("b");
+    put(&s.devices[a].root, "same.md", "same content\n");
+    put(&s.devices[b].root, "same.md", "same content\n");
+    s.sync(a).await;
+    s.sync(b).await;
+    assert!(tracked(&s, b).contains(&"same.md".to_owned()));
+    std::fs::remove_file(s.devices[b].root.join("same.md")).unwrap();
+    s.sync(b).await;
+    s.sync(a).await;
+    assert!(!s.devices[a].root.join("same.md").exists());
+    s.cleanup().await;
+}
 
 async fn s1_a_first_sync_takes_the_union_and_deletes_nothing(kind: SourceKind) {
     let mut s = Scenario::new("s1", kind);
@@ -1539,4 +1556,52 @@ async fn webdav_listing_survives_a_folder_that_lists_itself_and_a_missing_one() 
     );
     assert!(listed.skipped.is_empty(), "{listed:?}");
     let _ = op.delete("notes/keep.md").await;
+}
+
+#[tokio::test]
+#[ignore = "needs scripts/sync-it.sh"]
+async fn s3_empty_virtual_prefix_is_a_valid_listing() {
+    let (layer, _, _project) = s3_layer("empty-prefix");
+    let listed = list(&layer.op, &layer.rules, false).await.unwrap().unwrap();
+    assert!(!listed.absent, "{listed:?}");
+    assert!(listed.entries.is_empty(), "{listed:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs scripts/sync-it.sh"]
+async fn webdav_uploads_more_than_eight_mib() {
+    let project = format!("large-{}", unique_nanos());
+    let op = webdav_operator_at(&project, true);
+    let path = RelPath::from_remote("large.bin").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let body = dir.path().join("large.bin");
+    let bytes = large_body();
+    std::fs::write(&body, &bytes).unwrap();
+    let sha256 = crate::files::sha256_hex(&bytes);
+    write_from_file(
+        &op,
+        &path,
+        &body,
+        bytes.len() as u64,
+        &WriteMeta {
+            sha256: sha256.clone(),
+            mtime_ms: 1_700_000_000_000,
+            device: SCENARIO_DEVICE_A.to_owned(),
+        },
+        WriteCondition::Unconditional,
+        Capabilities::default(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stale = delete(&op, &path, Some("\"stale\""), Capabilities::default())
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, FileErrorCode::ConditionFailed);
+    let downloaded = dir.path().join("downloaded.bin");
+    assert_eq!(
+        read_to_file(&op, &path, &downloaded).await.unwrap(),
+        Some(sha256)
+    );
+    let _ = op.delete(path.as_str()).await;
 }

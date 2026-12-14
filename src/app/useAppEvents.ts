@@ -93,7 +93,10 @@ export function useAppEvents(): void {
       listen(SYNC_STATUS_EVENT, (p) => sync.applyStatus(p as SyncStatusEvent), 'app'),
       listen(SYNC_CONFIRM_EVENT, (p) => sync.setConfirm(p as SyncConfirmRequest), 'app'),
     ]).then(() => {
-      if (!disposed) void sync.refreshConfig();
+      if (!disposed) {
+        void sync.refreshConfig();
+        void sync.refreshConfirms().catch(() => undefined);
+      }
     });
     const externalChanges = listen('mivark://external-change', (payload) => {
       const p = payload as { path?: string } | null;

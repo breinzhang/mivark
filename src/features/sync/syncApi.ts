@@ -186,6 +186,7 @@ export const syncApi = {
     invoke('sync_run', { root, sourceId, mode }),
   cancel: (jobId: string) => invoke('sync_cancel', { jobId }),
   confirm: (jobId: string, accept: boolean) => invoke('sync_confirm', { jobId, accept }),
+  pendingConfirms: () => invoke('sync_pending_confirms'),
   status: (root: string) => invoke('sync_status', { root }),
   preview: (root: string) => invoke('sync_preview', { root }),
   revealBackups: (root: string, backupRelPath: string | null = null) =>

@@ -43,7 +43,7 @@
   - Read local PDFs up to 128 MiB with continuous scrolling, outline or thumbnail navigation, and zoom.
   - Use the toolbar or **⌘/Ctrl+F** to find embedded text across pages. The outline or thumbnails follow the selected match. Select text on a page and use **⌘/Ctrl+C** to copy it. Image-only scans require a text layer from an OCR tool for these features.
 - **Optional project sync**
-  - Add AWS S3, Cloudflare R2, or a custom S3-compatible service in Settings. In Projects, preview files, edit .mivarkignore, and choose automatic two-way sync or a manual transfer. Review overwrites and local backups in the status bar.
+  - Add AWS S3, Cloudflare R2, a custom S3-compatible service, or WebDAV in Settings. In Projects, preview files, edit .mivarkignore, and choose automatic two-way sync or a manual transfer. Review overwrites and local backups in the status bar.
 - **Local Files and Workspaces**
   - Switch themes live in Settings. Choose Mivark Light or Dark, one of the four Catppuccin variants, Solarized Light, Nord, or Dracula.
   - **Manual saving is the default.** In Settings, you can enable delayed auto-save for named, editable files without a disk conflict. Writes check the disk version and replace files atomically.

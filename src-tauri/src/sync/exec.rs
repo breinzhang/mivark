@@ -113,6 +113,7 @@ pub struct ExecContext<'a> {
     pub cancel: Arc<AtomicBool>,
     pub progress: Progress<'a>,
     pub concurrency: usize,
+    pub max_file_bytes: u64,
     pub before_commit_hook: Option<BeforeCommit>,
 }
 
@@ -183,23 +184,56 @@ fn still_scanned(local: &LocalIndex, path: &RelPath, abs: &Path) -> bool {
 /// Removes temporary files a crashed or killed run left behind. They sit in
 /// the project tree under the built-in exclusions, so the walk that finds
 /// them applies no rules: it only looks for the prefix.
-pub fn cleanup_stale_temps(root: &Path) -> Result<(), FileError> {
+pub fn cleanup_stale_temps(
+    root: &Path,
+    rules: Arc<super::ignore::IgnoreRules>,
+) -> Result<(), FileError> {
+    if !root.exists() {
+        return Ok(());
+    }
     let cutoff = SystemTime::now()
         .checked_sub(STALE_TEMP_AGE)
         .unwrap_or(SystemTime::UNIX_EPOCH);
-    let stale = stale_temps(root, cutoff)?;
+    let stale = stale_temps(root, cutoff, rules)?;
     for path in stale {
-        fs::remove_file(&path).map_err(|error| io_failed(&path, &error))?;
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(io_failed(&path, &error));
+        }
     }
     Ok(())
 }
 
-fn stale_temps(root: &Path, cutoff: SystemTime) -> Result<Vec<PathBuf>, FileError> {
+fn stale_temps(
+    root: &Path,
+    cutoff: SystemTime,
+    rules: Arc<super::ignore::IgnoreRules>,
+) -> Result<Vec<PathBuf>, FileError> {
     let mut builder = WalkBuilder::new(root);
-    builder.standard_filters(false).follow_links(false);
+    let base = root.to_owned();
+    builder
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_some_and(|kind| kind.is_dir())
+                || RelPath::from_local(&base, entry.path())
+                    .is_ok_and(|dir| !rules.is_ignored(&dir, true))
+        });
     let mut stale = Vec::new();
     for item in builder.build() {
-        let item = item.map_err(|error| scan_walk_failed(root, &error.to_string()))?;
+        let item = match item {
+            Ok(item) => item,
+            Err(error)
+                if error
+                    .io_error()
+                    .is_some_and(|io| io.kind() == io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(scan_walk_failed(root, &error.to_string())),
+        };
         let Some(name) = item.file_name().to_str() else {
             continue;
         };
@@ -282,6 +316,7 @@ struct Transfer {
     snapshot_stem: String,
     device_id: String,
     cancel: Arc<AtomicBool>,
+    max_file_bytes: u64,
     now: SystemTime,
 }
 
@@ -350,7 +385,6 @@ pub async fn execute(
     plan: &[Action],
     plan_skipped: &[super::scan::Skipped],
 ) -> Result<RunOutcome, FileError> {
-    cleanup_stale_temps(ctx.root)?;
     let ExecContext {
         op,
         capabilities,
@@ -364,6 +398,7 @@ pub async fn execute(
         cancel,
         progress,
         concurrency,
+        max_file_bytes,
         before_commit_hook,
     } = ctx;
     let commit = Arc::new(Commit {
@@ -380,6 +415,7 @@ pub async fn execute(
         snapshot_stem: snapshot_stem.to_owned(),
         device_id: device_id.to_owned(),
         cancel: cancel.clone(),
+        max_file_bytes,
         now: SystemTime::now(),
     });
     let total = plan.len();
@@ -641,9 +677,22 @@ async fn upload(
         Ok(None) => return deferred(Deferred::LocalChanged),
         Err(error) => return failed(path, &io_failed(&local, &error)),
     };
-    let sha256 = match hash_local(&local) {
-        Ok(sha256) => sha256,
-        Err(error) => return failed(path, &error),
+    let staged = temp_path(&transfer.root, path);
+    let prepared = {
+        let local = local.clone();
+        let staged = staged.clone();
+        spawn_blocking(move || stage_upload(&local, &staged, version)).await
+    };
+    let sha256 = match prepared {
+        Ok(Ok(sha256)) => sha256,
+        Ok(Err(error)) => {
+            let _ = fs::remove_file(&staged);
+            return failed(path, &error);
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&staged);
+            return failed(path, &run_failed(&error.to_string()));
+        }
     };
     let meta = WriteMeta {
         sha256: sha256.clone(),
@@ -658,13 +707,14 @@ async fn upload(
     let stored = remote::write_from_file(
         &transfer.op,
         path,
-        &local,
+        &staged,
         version.size,
         &meta,
         cond,
         transfer.capabilities,
     )
     .await;
+    let _ = fs::remove_file(&staged);
     let meta = match stored {
         Ok(Some(meta)) => meta,
         Ok(None) => {
@@ -687,6 +737,54 @@ async fn upload(
         remote_size: meta.size,
         remote_modified_ms: meta.modified_ms,
     })
+}
+
+fn stage_upload(local: &Path, staged: &Path, version: LocalVersion) -> Result<String, FileError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut source = options
+        .open(local)
+        .map_err(|error| io_failed(local, &error))?;
+    if !source
+        .metadata()
+        .map_err(|error| io_failed(local, &error))?
+        .is_file()
+    {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            "the local file changed before upload",
+            true,
+        ));
+    }
+    let mut target = fs::File::create_new(staged).map_err(|error| io_failed(staged, &error))?;
+    io::copy(
+        &mut source.by_ref().take(version.size.saturating_add(1)),
+        &mut target,
+    )
+    .map_err(|error| io_failed(staged, &error))?;
+    target
+        .sync_all()
+        .map_err(|error| io_failed(staged, &error))?;
+    let staged_version = local_version(staged).map_err(|error| io_failed(staged, &error))?;
+    let current = local_version(local).map_err(|error| io_failed(local, &error))?;
+    if staged_version.as_ref().map(|v| v.size) != Some(version.size) || current != Some(version) {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            "the local file changed during upload preparation",
+            true,
+        ));
+    }
+    hash_local(staged)
 }
 
 /// The item could not be done; the run goes on with the others.
@@ -719,6 +817,11 @@ fn hash_local(local: &Path) -> Result<String, FileError> {
 }
 
 async fn download(transfer: &Transfer, commit: &Arc<Commit>, path: &RelPath) -> ItemResult {
+    let remote = match remote::stat_meta(&transfer.op, path).await {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return deferred(Deferred::RemoteChanged),
+        Err(error) => return item_failed(path, error),
+    };
     let target = path.to_local(&transfer.root);
     let tmp = temp_path(&transfer.root, path);
     if let Some(parent) = target.parent()
@@ -726,20 +829,21 @@ async fn download(transfer: &Transfer, commit: &Arc<Commit>, path: &RelPath) -> 
     {
         return failed(path, &io_failed(parent, &error));
     }
-    let sha256 = match remote::read_to_file(&transfer.op, path, &tmp).await {
-        Ok(Some(sha256)) => sha256,
-        Ok(None) => return deferred(Deferred::RemoteChanged),
-        Err(error) => return item_failed(path, error),
-    };
+    let sha256 =
+        match remote::read_to_file_limited(&transfer.op, path, &tmp, transfer.max_file_bytes).await
+        {
+            Ok(Some(sha256)) => sha256,
+            Ok(None) => return deferred(Deferred::RemoteChanged),
+            Err(error) => return item_failed(path, error),
+        };
+    if !remote_unchanged(transfer, path, &remote).await {
+        let _ = fs::remove_file(&tmp);
+        return deferred(Deferred::RemoteChanged);
+    }
     let committed = commit_download(commit, path, &target, &tmp, sha256).await;
     if !matches!(committed, ItemResult::InSync(_)) {
         return committed;
     }
-    let remote = match remote::stat_meta(&transfer.op, path).await {
-        Ok(Some(remote)) => remote,
-        Ok(None) => return deferred(Deferred::RemoteChanged),
-        Err(error) => return item_failed(path, error),
-    };
     let ItemResult::InSync(record) = committed else {
         unreachable!("checked above");
     };
@@ -749,6 +853,17 @@ async fn download(transfer: &Transfer, commit: &Arc<Commit>, path: &RelPath) -> 
         remote_modified_ms: remote.modified_ms,
         ..record
     })
+}
+
+async fn remote_unchanged(
+    transfer: &Transfer,
+    path: &RelPath,
+    before: &remote::RemoteMeta,
+) -> bool {
+    matches!(remote::stat_meta(&transfer.op, path).await,
+        Ok(Some(after)) if after.tag == before.tag
+            && after.size == before.size
+            && after.modified_ms == before.modified_ms)
 }
 
 /// Moves a downloaded file into place. Runs under the workspace lock, which
@@ -789,23 +904,18 @@ async fn commit_download(
                     ))
                 }
             };
-            files::commit_temp_file(&tmp, &target, mode, check)
+            files::commit_temp_file(&tmp, &target, mode, check)?;
+            local_version(&target).map_err(|error| io_failed(&target, &error))
         }
     };
     let result = spawn_blocking(job).await;
-    let error = match result {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(error),
-        Err(error) => Some(run_failed(&error.to_string())),
-    };
-    // The lock is released here; a save that lands after the commit is seen
-    // by the next scan, so the version is read again rather than remembered.
-    let version = match &error {
-        None => local_version(target),
-        Some(_) => Ok(None),
+    let (error, version) = match result {
+        Ok(Ok(version)) => (None, version),
+        Ok(Err(error)) => (Some(error), None),
+        Err(error) => (Some(run_failed(&error.to_string())), None),
     };
     match (error, version) {
-        (None, Ok(Some(version))) => ItemResult::InSync(BaseRecord {
+        (None, Some(version)) => ItemResult::InSync(BaseRecord {
             size: version.size,
             mtime_ms: version.mtime_ms,
             sha256,
@@ -813,7 +923,7 @@ async fn commit_download(
             remote_size: 0,
             remote_modified_ms: None,
         }),
-        (None, _) | (_, Err(_)) => ItemResult::Deferred(Deferred::LocalChanged),
+        (None, _) => ItemResult::Deferred(Deferred::LocalChanged),
         (Some(error), _) => {
             let _ = fs::remove_file(tmp);
             if matches!(
@@ -835,6 +945,14 @@ struct RemoteSide {
     sha256: Option<String>,
     /// Set when the content was downloaded to learn its hash.
     tmp: Option<PathBuf>,
+}
+
+impl Drop for RemoteSide {
+    fn drop(&mut self) {
+        if let Some(tmp) = &self.tmp {
+            let _ = fs::remove_file(tmp);
+        }
+    }
 }
 
 async fn stat_remote(transfer: &Transfer, path: &RelPath) -> Result<RemoteSide, ItemResult> {
@@ -901,13 +1019,18 @@ async fn resolve(
         Ok(remote) => remote,
         Err(result) => return Done::new(path.clone(), result),
     };
-    let local_sha256 = match hash_local(&local) {
-        Ok(hash) => hash,
-        Err(error) => return Done::new(path.clone(), failed(path, &error)),
+    let file = local.clone();
+    let local_sha256 = match spawn_blocking(move || hash_local(&file)).await {
+        Ok(Ok(hash)) => hash,
+        Ok(Err(error)) => return Done::new(path.clone(), failed(path, &error)),
+        Err(error) => {
+            return Done::new(path.clone(), failed(path, &run_failed(&error.to_string())));
+        }
     };
     if remote.sha256.is_none() {
         let tmp = temp_path(&transfer.root, path);
-        match remote::read_to_file(&transfer.op, path, &tmp).await {
+        match remote::read_to_file_limited(&transfer.op, path, &tmp, transfer.max_file_bytes).await
+        {
             Ok(Some(hash)) => {
                 remote.sha256 = Some(hash);
                 remote.tmp = Some(tmp);
@@ -916,13 +1039,20 @@ async fn resolve(
             Err(error) => return Done::new(path.clone(), item_failed(path, error)),
         }
     }
+    if remote.tmp.is_some() && !remote_unchanged(transfer, path, &remote.meta).await {
+        return Done::new(path.clone(), deferred(Deferred::RemoteChanged));
+    }
     if remote.sha256.as_deref() == Some(local_sha256.as_str()) {
-        if let Some(tmp) = remote.tmp {
-            let _ = fs::remove_file(&tmp);
-        }
         return Done {
             path: path.clone(),
-            result: ItemResult::Adopt(version),
+            result: ItemResult::InSync(BaseRecord {
+                size: version.size,
+                mtime_ms: version.mtime_ms,
+                sha256: local_sha256,
+                remote_tag: remote.meta.tag.clone(),
+                remote_size: remote.meta.size,
+                remote_modified_ms: remote.meta.modified_ms,
+            }),
             tally: Tally::default(),
         };
     }
@@ -944,7 +1074,9 @@ async fn backup_remote(
         Some(tmp) => tmp,
         None => {
             let tmp = temp_path(&transfer.root, path);
-            match remote::read_to_file(&transfer.op, path, &tmp).await {
+            match remote::read_to_file_limited(&transfer.op, path, &tmp, transfer.max_file_bytes)
+                .await
+            {
                 Ok(Some(_)) => tmp,
                 Ok(None) => return Err(deferred(Deferred::RemoteChanged)),
                 Err(error) => return Err(item_failed(path, error)),
@@ -969,7 +1101,11 @@ async fn backup_remote(
             backup_rel_path: backup::relative_to_backup(&transfer.backup_root, &saved)
                 .map(|rel| rel.to_string_lossy().into_owned()),
         })),
-        Ok(backup::BackupOutcome::SkippedTooLarge) => Ok(None),
+        Ok(backup::BackupOutcome::SkippedTooLarge) => Ok(Some(OverwrittenEntry {
+            path: path.as_str().to_owned(),
+            winner: Side::Local,
+            backup_rel_path: None,
+        })),
         Err(error) => Err(failed(path, &error)),
     }
 }
@@ -985,7 +1121,11 @@ async fn overwrite_remote(transfer: &Transfer, path: &RelPath, remote: &RemoteSi
     let uploaded = upload(transfer, path, if_match, false).await;
     let tally = Tally {
         uploaded: matches!(uploaded, ItemResult::InSync(_)),
-        overwritten,
+        overwritten: if matches!(uploaded, ItemResult::InSync(_)) {
+            overwritten
+        } else {
+            None
+        },
         bytes: uploaded.remote_size(),
         ..Tally::default()
     };
@@ -1022,40 +1162,48 @@ async fn overwrite_local(
         Ok(backup::BackupOutcome::SkippedTooLarge) => None,
         Err(error) => return Done::new(path.clone(), failed(path, &error)),
     };
-    let tmp = match remote.tmp.clone() {
-        Some(tmp) => tmp,
+    let (tmp, sha256) = match remote.tmp.clone() {
+        Some(tmp) => {
+            let hash = match hash_local(&tmp) {
+                Ok(hash) => hash,
+                Err(error) => return Done::new(path.clone(), failed(path, &error)),
+            };
+            (tmp, hash)
+        }
         None => {
             let tmp = temp_path(&transfer.root, path);
-            match remote::read_to_file(&transfer.op, path, &tmp).await {
-                Ok(Some(_)) => tmp,
+            match remote::read_to_file_limited(&transfer.op, path, &tmp, transfer.max_file_bytes)
+                .await
+            {
+                Ok(Some(hash)) => (tmp, hash),
                 Ok(None) => return Done::new(path.clone(), deferred(Deferred::RemoteChanged)),
                 Err(error) => return Done::new(path.clone(), item_failed(path, error)),
             }
         }
     };
-    let sha256 = remote.sha256.clone().unwrap_or_default();
+    if !remote_unchanged(transfer, path, &remote.meta).await {
+        let _ = fs::remove_file(&tmp);
+        return Done::new(path.clone(), deferred(Deferred::RemoteChanged));
+    }
     let result = commit_download(commit, path, local, &tmp, sha256).await;
     if !matches!(result, ItemResult::InSync(_)) {
         return Done::new(path.clone(), result);
     }
-    let remote_meta = match remote::stat_meta(&transfer.op, path).await {
-        Ok(Some(meta)) => meta,
-        Ok(None) => return Done::new(path.clone(), deferred(Deferred::RemoteChanged)),
-        Err(error) => return Done::new(path.clone(), item_failed(path, error)),
-    };
+    let remote_meta = &remote.meta;
     let ItemResult::InSync(record) = result else {
         unreachable!("checked above");
     };
     Done {
         path: path.clone(),
         result: ItemResult::InSync(BaseRecord {
-            remote_tag: remote_meta.tag,
+            remote_tag: remote_meta.tag.clone(),
             remote_size: remote_meta.size,
             remote_modified_ms: remote_meta.modified_ms,
             ..record
         }),
         tally: Tally {
             downloaded: true,
+            ignore_file: path.file_name() == IGNORE_FILE,
             overwritten: Some(OverwrittenEntry {
                 path: path.as_str().to_owned(),
                 winner: Side::Remote,
@@ -1147,8 +1295,13 @@ async fn delete_remote(
     path: &RelPath,
     if_match: &Option<String>,
 ) -> ItemResult {
-    let if_match = if_match.as_deref();
-    match remote::delete(&transfer.op, path, if_match, transfer.capabilities).await {
+    let Some(tag) = if_match.as_deref() else {
+        return ItemResult::Failed(run_error(
+            path,
+            "remote storage provided no version for safe deletion",
+        ));
+    };
+    match remote::delete(&transfer.op, path, Some(tag), transfer.capabilities).await {
         Ok(_) => ItemResult::Removed,
         Err(error) => item_failed(path, error),
     }
@@ -1345,7 +1498,11 @@ mod tests {
             .set_modified(old)
             .unwrap();
 
-        cleanup_stale_temps(dir.path()).unwrap();
+        cleanup_stale_temps(
+            dir.path(),
+            Arc::new(super::super::ignore::IgnoreRules::load(dir.path())),
+        )
+        .unwrap();
 
         assert!(!stale.exists());
         assert!(fresh.exists());
