@@ -193,6 +193,15 @@ mod tests {
     #[test]
     #[ignore = "touches the real login keychain; run manually and it cleans up"]
     fn keychain_roundtrip() {
+        /// Removes the keychain entry even when an assertion fails.
+        struct Cleanup<'a>(&'a SecretStore, &'a str);
+
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.delete(self.1);
+            }
+        }
+
         let store = SecretStore::platform().unwrap();
         let account = format!("src_{}", hex::encode(rand::random::<[u8; 6]>()));
         let _cleanup = Cleanup(&store, &account);
@@ -207,14 +216,5 @@ mod tests {
         assert_eq!(store.get(&account).unwrap().as_deref(), Some("rotated"));
         store.delete(&account).unwrap();
         assert_eq!(store.get(&account).unwrap(), None);
-    }
-
-    /// Removes the keychain entry even when an assertion fails.
-    struct Cleanup<'a>(&'a SecretStore, &'a str);
-
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.delete(self.1);
-        }
     }
 }
