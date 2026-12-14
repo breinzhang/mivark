@@ -449,6 +449,11 @@ mod tests {
         config_with(config).validated().unwrap_err().message
     }
 
+    #[cfg(windows)]
+    const PROJECT_ROOT: &str = r"C:\tmp\notes";
+    #[cfg(not(windows))]
+    const PROJECT_ROOT: &str = "/tmp/notes";
+
     fn project(root: &str) -> ProjectBinding {
         ProjectBinding {
             root: root.into(),
@@ -487,7 +492,7 @@ mod tests {
     fn valid_config_is_accepted_and_normalized() {
         let mut source = s3_source("src_0123456789ab");
         source.root = "/notes/dir//".into();
-        let mut binding = project("/tmp/notes/");
+        let mut binding = project(&format!("{PROJECT_ROOT}/"));
         binding.remote_name = "notes/".into();
         let config = accept(SyncConfig {
             sources: vec![source],
@@ -495,6 +500,7 @@ mod tests {
             ..SyncConfig::default()
         });
         assert_eq!(config.sources[0].root, "notes/dir");
+        assert_eq!(config.projects[0].root, PROJECT_ROOT);
         assert_eq!(config.projects[0].remote_name, "notes");
     }
 
@@ -720,7 +726,7 @@ mod tests {
             };
             assert!(reject(config).contains("remote paths"), "{root}");
         }
-        let mut binding = project("/tmp/notes");
+        let mut binding = project(PROJECT_ROOT);
         binding.remote_name = "notes/..".into();
         let config = SyncConfig {
             projects: vec![binding],
@@ -731,7 +737,7 @@ mod tests {
 
     #[test]
     fn remote_name_must_not_be_empty() {
-        let mut binding = project("/tmp/notes");
+        let mut binding = project(PROJECT_ROOT);
         binding.remote_name = "/".into();
         let config = SyncConfig {
             projects: vec![binding],
@@ -742,7 +748,7 @@ mod tests {
 
     #[test]
     fn auto_interval_has_a_minimum() {
-        let mut binding = project("/tmp/notes");
+        let mut binding = project(PROJECT_ROOT);
         binding.auto_interval_sec = AUTO_INTERVAL_MIN - 1;
         let config = SyncConfig {
             projects: vec![binding],
@@ -750,7 +756,7 @@ mod tests {
         };
         assert!(reject(config).contains("auto interval"));
 
-        let mut binding = project("/tmp/notes");
+        let mut binding = project(PROJECT_ROOT);
         binding.auto_interval_sec = AUTO_INTERVAL_MIN;
         let config = SyncConfig {
             projects: vec![binding],
@@ -780,7 +786,7 @@ mod tests {
     #[test]
     fn project_roots_must_be_unique() {
         let config = SyncConfig {
-            projects: vec![project("/tmp/notes"), project("/tmp/notes")],
+            projects: vec![project(PROJECT_ROOT), project(PROJECT_ROOT)],
             ..SyncConfig::default()
         };
         assert!(reject(config).contains("twice"));
@@ -810,7 +816,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = SyncConfig {
             sources: vec![s3_source("src_0123456789ab")],
-            projects: vec![project("/tmp/notes")],
+            projects: vec![project(PROJECT_ROOT)],
             ..SyncConfig::default()
         };
         save(dir.path(), &config).unwrap();
