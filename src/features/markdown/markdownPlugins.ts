@@ -114,6 +114,7 @@ function extractRawDestination(source: string, node: MdastLikeNode): string | nu
   if (raw[i] !== '[') return null;
   let bracketDepth = 0;
   for (; i < raw.length; i++) {
+    if (raw[i] !== '[' && raw[i] !== ']') continue;
     if (isEscapedAt(raw, i)) continue;
     if (raw[i] === '[') bracketDepth++;
     else if (raw[i] === ']') {

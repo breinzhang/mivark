@@ -1,3 +1,4 @@
+import { prepareMarkdown } from '../../src/features/markdown/prepareMarkdown';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -84,5 +85,22 @@ describe('remarkEmptyLinePlaceholder', () => {
     expect(breakPara.children!.some((c) => c.type === 'break')).toBe(true);
     const code = tree.children![3]!;
     expect(code).toMatchObject({ type: 'code', value: '<br />' });
+  });
+});
+
+describe('prepareMarkdown link labels', () => {
+  it('recovers Windows paths after long backslash runs and escaped brackets', () => {
+    const label = '\\'.repeat(64_000);
+    const start = performance.now();
+    const { tree } = prepareMarkdown(`[${label}](file.md)`);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(tree.children[0]).toMatchObject({ children: [{ type: 'link', url: 'file.md' }] });
+
+    for (const escaped of ['a\\[b', 'a\\]b']) {
+      const prepared = prepareMarkdown(`[${escaped}](..\\docs\\file.md)`);
+      expect(prepared.tree.children[0]).toMatchObject({
+        children: [{ type: 'link', url: '../docs/file.md' }],
+      });
+    }
   });
 });

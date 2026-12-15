@@ -42,6 +42,7 @@ function findMatchingOpen(text: string, closeIndex: number, open: string, close:
   for (let i = closeIndex; i >= 0; i--) {
     const ch = text[i];
     if (ch === '\n' || ch === '\r') return -1;
+    if (ch !== open && ch !== close) continue;
     if (isEscaped(text, i)) continue;
     if (ch === close) {
       depth++;
@@ -136,6 +137,7 @@ function findOpenParenForTrailingClose(text: string, closeParen: number): number
   for (; i >= 0; i--) {
     const ch = text[i]!;
     if (ch === '\n' || ch === '\r') return -1;
+    if (ch !== '>' && ch !== '(' && ch !== ')') continue;
     if (isEscaped(text, i)) continue;
     if (ch === '>' && depth === 0) {
       // Skip an angle-bracketed destination <...> so unbalanced parens inside it stay inert.
@@ -190,6 +192,7 @@ export function extractWholeMarkdownReference(text: string): MarkdownCandidate |
   for (let i = openBracket; i < text.length; i++) {
     const ch = text[i]!;
     if (ch === '\n' || ch === '\r') return null;
+    if (ch !== '[' && ch !== ']') continue;
     if (isEscaped(text, i)) continue;
     if (ch === '[') bracketDepth++;
     else if (ch === ']') {

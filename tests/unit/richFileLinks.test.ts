@@ -59,6 +59,18 @@ describe('extractTrailingMarkdownReference', () => {
     });
   });
 
+  it('handles long backslash runs and escaped brackets in link labels', () => {
+    for (const label of ['\\'.repeat(32_000), 'a\\[b', 'a\\]b']) {
+      const raw = `[${label}](file.md)`;
+      const start = performance.now();
+      const whole = extractWholeMarkdownReference(raw);
+      const trailing = extractTrailingMarkdownReference(raw);
+      expect(performance.now() - start).toBeLessThan(100);
+      expect(whole).toMatchObject({ label, inner: 'file.md' });
+      expect(trailing).toEqual(whole);
+    }
+  });
+
   it('extracts whole Markdown references in linear time without quadratic rescanning on pathological input', () => {
     expect(extractWholeMarkdownReference('[![Logo](assets/logo.png)](guide.md)')).toEqual({
       isImage: false,
