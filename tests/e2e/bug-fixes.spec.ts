@@ -122,7 +122,7 @@ test('WYSIWYG search closes on Escape from the editor and updates on subsequent 
     files: {
       '/proj/search.md': {
         kind: 'markdown',
-        text: 'Alpha beta alpha.\n\nMiddle spacer one.\n\nMiddle spacer two.\n\nGamma delta gamma.\n',
+        text: 'Alpha, beta, alpha.\n\nMiddle spacer one.\n\nMiddle spacer two.\n\nGamma, delta, gamma.\n',
       },
     },
   });
@@ -132,8 +132,8 @@ test('WYSIWYG search closes on Escape from the editor and updates on subsequent 
   await page.getByTestId('mode-wysiwyg').click();
 
   const editor = page.locator('.ProseMirror');
-  const firstPara = editor.getByText('Alpha beta alpha.', { exact: true });
-  const secondPara = editor.getByText('Gamma delta gamma.', { exact: true });
+  const firstPara = editor.getByText('Alpha, beta, alpha.', { exact: true });
+  const secondPara = editor.getByText('Gamma, delta, gamma.', { exact: true });
   const find = page.getByRole('textbox', { name: '查找', exact: true });
   const count = page.locator('.document-search:visible .search-count');
 
