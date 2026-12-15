@@ -53,22 +53,81 @@ function findMatchingOpen(text: string, closeIndex: number, open: string, close:
   return -1;
 }
 
+function findClosingDestinationParen(text: string, openParen: number): number {
+  let i = openParen + 1;
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+
+  let parenDepth = 0;
+  let quote: '"' | "'" | null = null;
+  let afterWhitespace = false;
+
+  if (text[i] === '<') {
+    i++;
+    while (i < text.length) {
+      const ch = text[i]!;
+      if (ch === '\n' || ch === '\r') return -1;
+      if (ch === '>' && !isEscaped(text, i)) {
+        i++;
+        break;
+      }
+      i++;
+    }
+    if (i > text.length || text[i - 1] !== '>') return -1;
+    afterWhitespace = false;
+  }
+
+  for (; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '\r') return -1;
+    if (quote !== null) {
+      if (ch === quote && !isEscaped(text, i)) {
+        quote = null;
+        afterWhitespace = false;
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      afterWhitespace = true;
+      continue;
+    }
+    if (afterWhitespace && parenDepth === 0 && (ch === '"' || ch === "'") && !isEscaped(text, i)) {
+      quote = ch;
+      afterWhitespace = false;
+      continue;
+    }
+    afterWhitespace = false;
+    if (ch === '(' && !isEscaped(text, i)) {
+      parenDepth++;
+    } else if (ch === ')' && !isEscaped(text, i)) {
+      if (parenDepth === 0) return i;
+      parenDepth--;
+    }
+  }
+  return -1;
+}
+
 export function extractTrailingMarkdownReference(text: string): MarkdownCandidate | null {
   if (!text.endsWith(')')) return null;
-  const openParen = findMatchingOpen(text, text.length - 1, '(', ')');
-  if (openParen < 2 || text[openParen - 1] !== ']' || isEscaped(text, openParen - 1)) return null;
-  const openBracket = findMatchingOpen(text, openParen - 1, '[', ']');
-  if (openBracket < 0) return null;
-  const isImage =
-    openBracket > 0 && text[openBracket - 1] === '!' && !isEscaped(text, openBracket - 1);
-  const start = isImage ? openBracket - 1 : openBracket;
-  return {
-    isImage,
-    start,
-    raw: text.slice(start),
-    label: text.slice(openBracket + 1, openParen - 1),
-    inner: text.slice(openParen + 1, text.length - 1),
-  };
+  const closeParen = text.length - 1;
+  for (let openParen = 2; openParen < closeParen; openParen++) {
+    if (text[openParen] !== '(' || text[openParen - 1] !== ']' || isEscaped(text, openParen - 1)) {
+      continue;
+    }
+    if (findClosingDestinationParen(text, openParen) !== closeParen) continue;
+    const openBracket = findMatchingOpen(text, openParen - 1, '[', ']');
+    if (openBracket < 0) continue;
+    const isImage =
+      openBracket > 0 && text[openBracket - 1] === '!' && !isEscaped(text, openBracket - 1);
+    const start = isImage ? openBracket - 1 : openBracket;
+    return {
+      isImage,
+      start,
+      raw: text.slice(start),
+      label: text.slice(openBracket + 1, openParen - 1),
+      inner: text.slice(openParen + 1, closeParen),
+    };
+  }
+  return null;
 }
 
 function unescapeTitle(raw: string): string {
@@ -131,15 +190,7 @@ export function normalizeTargetReference(destination: string): string {
   if (!trimmed) return '';
   if (externalLink.test(trimmed)) return trimmed.replace(/\s+/g, '%20');
   if (isWindowsBackslashPath(trimmed)) {
-    const hash = trimmed.indexOf('#');
-    const pathPart = hash < 0 ? trimmed : trimmed.slice(0, hash);
-    const fragment = hash < 0 ? '' : trimmed.slice(hash);
-    const cleanedPath = pathPart.startsWith('\\\\?\\') ? absolutePath(pathPart) : pathPart;
-    const normalizedPath = normalizeWindowsBackslashPath(cleanedPath);
-    const prefixed = normalizedPath.startsWith('\\\\')
-      ? 'file://' + normalizedPath.slice(2).replace(/\\+/g, '/')
-      : normalizedPath;
-    return encodeMarkdownUrlChars(prefixed + fragment);
+    return encodeMarkdownUrlChars(normalizeWindowsBackslashPath(trimmed));
   }
   return encodeMarkdownUrlChars(trimmed);
 }

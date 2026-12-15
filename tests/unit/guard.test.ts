@@ -141,6 +141,19 @@ describe('assessRichEditEligibility (round-trip comparison)', () => {
     expect(denied.semanticEquivalent).toBe(false);
     expect(denied.allowed).toBe(false);
   });
+
+  it('normalizes UNC links consistently on round-trip and still denies corrupted extra backslashes', () => {
+    const original = '[Doc](\\\\server\\share\\readme.md#top)\n';
+    const normalized = '[Doc](file://server/share/readme.md#top)\n';
+    const corrupted = '[Doc](\\\\\\server\\share\\readme.md#top)\n';
+
+    expect(
+      assessRichEditEligibility(original, { serializedBody: normalized }).semanticEquivalent,
+    ).toBe(true);
+    const denied = assessRichEditEligibility(original, { serializedBody: corrupted });
+    expect(denied.semanticEquivalent).toBe(false);
+    expect(denied.allowed).toBe(false);
+  });
 });
 
 describe('structuralEqual', () => {

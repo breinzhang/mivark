@@ -24,6 +24,31 @@ describe('extractTrailingMarkdownReference', () => {
     });
 
     expect(extractTrailingMarkdownReference('![Diagram](assets/photo (1)')).toBeNull();
+    expect(extractTrailingMarkdownReference('[L](docs/intro.md "Step 1)')).toBeNull();
+    expect(extractTrailingMarkdownReference('![Img](docs/pic.png "Step 1)')).toBeNull();
+    expect(extractTrailingMarkdownReference("[L](docs/intro.md 'Step 1)")).toBeNull();
+    expect(extractTrailingMarkdownReference('[L](<docs/my file.md> "Step 1)')).toBeNull();
+    expect(extractTrailingMarkdownReference('[L](docs/intro.md "Step 1) Open")')).toEqual({
+      isImage: false,
+      start: 0,
+      raw: '[L](docs/intro.md "Step 1) Open")',
+      label: 'L',
+      inner: 'docs/intro.md "Step 1) Open"',
+    });
+    expect(extractTrailingMarkdownReference('![Img](docs/pic.png "Step 1) Open")')).toEqual({
+      isImage: true,
+      start: 0,
+      raw: '![Img](docs/pic.png "Step 1) Open")',
+      label: 'Img',
+      inner: 'docs/pic.png "Step 1) Open"',
+    });
+    expect(extractTrailingMarkdownReference('[L](docs/intro.md "A \\"quote\\" 1)")')).toEqual({
+      isImage: false,
+      start: 0,
+      raw: '[L](docs/intro.md "A \\"quote\\" 1)")',
+      label: 'L',
+      inner: 'docs/intro.md "A \\"quote\\" 1)"',
+    });
     expect(extractTrailingMarkdownReference('![]()')).toEqual({
       isImage: true,
       start: 0,
@@ -58,6 +83,15 @@ describe('normalizeTargetReference vs raw OS fileLinkReference', () => {
     );
     expect(normalizeTargetReference('\\\\server\\share\\test\\(1\\) copy.md#top')).toBe(
       'file://server/share/test(1)%20copy.md#top',
+    );
+    expect(normalizeTargetReference('\\\\server\\share\\readme.md#top')).toBe(
+      'file://server/share/readme.md#top',
+    );
+    expect(normalizeTargetReference('\\\\server\\share\\my%20doc.md#top')).toBe(
+      'file://server/share/my%20doc.md#top',
+    );
+    expect(normalizeTargetReference('\\\\?\\UNC\\server\\share\\readme.md#top')).toBe(
+      'file://server/share/readme.md#top',
     );
   });
 

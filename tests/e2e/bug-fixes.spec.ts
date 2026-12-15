@@ -413,6 +413,30 @@ test('WYSIWYG load, type, and paste produce identical parsed targets and titles 
       raw: '![WinImg](C:\\Docs\\test\\(1\\).png "A \\"quote\\"")',
       expected: { type: 'image' as const, url: 'C:/Docs/test(1).png', title: 'A "quote"' },
     },
+    {
+      name: 'quoted-title-with-paren-link',
+      raw: '[L](docs/intro.md "Step 1) Open")',
+      expected: { type: 'link' as const, url: 'docs/intro.md', title: 'Step 1) Open' },
+    },
+    {
+      name: 'quoted-title-with-paren-image',
+      raw: '![StepImg](docs/pic.png "Step 1) Open")',
+      expected: { type: 'image' as const, url: 'docs/pic.png', title: 'Step 1) Open' },
+    },
+    {
+      name: 'unc-link',
+      raw: '[Doc](\\\\server\\share\\readme.md#top)',
+      expected: { type: 'link' as const, url: 'file://server/share/readme.md#top', title: null },
+    },
+    {
+      name: 'unc-encoded-link',
+      raw: '[DocEnc](\\\\server\\share\\my%20doc.md#top)',
+      expected: {
+        type: 'link' as const,
+        url: 'file://server/share/my%20doc.md#top',
+        title: null,
+      },
+    },
   ];
 
   const files: Record<string, { kind: 'markdown'; text: string }> = {};
@@ -470,4 +494,25 @@ test('WYSIWYG load, type, and paste produce identical parsed targets and titles 
       .poll(async () => collectParsedReferences(await canonicalText(page)))
       .toEqual([item.expected]);
   }
+
+  // Exported UNC Markdown can be saved and reopened into WYSIWYG without richGuardMismatch.
+  const exportedUnc = await canonicalText(page);
+  expect(exportedUnc).toContain('[DocEnc](file://server/share/my%20doc.md#top)');
+  await page.evaluate((text) => {
+    const mockFiles = (window as unknown as { __MIVARK_MOCK_FILES__?: Record<string, unknown> })
+      .__MIVARK_MOCK_FILES__;
+    if (mockFiles) {
+      mockFiles['/proj/reopened-unc.md'] = { kind: 'markdown', text };
+    }
+  }, exportedUnc);
+  await open(page, '/proj/reopened-unc.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.ProseMirror').getByRole('link', { name: 'DocEnc' })).toHaveAttribute(
+    'data-file-reference',
+    'file://server/share/my%20doc.md#top',
+  );
+  expect(collectParsedReferences(await canonicalText(page))).toEqual([
+    { type: 'link', url: 'file://server/share/my%20doc.md#top', title: null },
+  ]);
 });

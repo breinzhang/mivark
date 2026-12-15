@@ -48,7 +48,15 @@ export function normalizeWindowsBackslashPath(destination: string): string {
   const pathPart = hash < 0 ? trimmed : trimmed.slice(0, hash);
   const fragment = hash < 0 ? '' : trimmed.slice(hash);
   const unescapedSyntax = pathPart.replace(/\\([()])/g, '$1');
-  if (unescapedSyntax.startsWith('\\\\')) return unescapedSyntax + fragment;
+  if (/^\\\\\?\\UNC\\/i.test(unescapedSyntax)) {
+    return 'file://' + unescapedSyntax.slice(8).replace(/\\+/g, '/') + fragment;
+  }
+  if (/^\\\\\?\\[a-z]:\\/i.test(unescapedSyntax)) {
+    return unescapedSyntax.slice(4).replace(/\\+/g, '/') + fragment;
+  }
+  if (unescapedSyntax.startsWith('\\\\')) {
+    return 'file://' + unescapedSyntax.slice(2).replace(/\\+/g, '/') + fragment;
+  }
   return unescapedSyntax.replace(/\\+/g, '/') + fragment;
 }
 
