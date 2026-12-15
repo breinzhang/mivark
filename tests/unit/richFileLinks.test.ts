@@ -52,6 +52,13 @@ describe('normalizeTargetReference vs raw OS fileLinkReference', () => {
     expect(normalizeTargetReference('..\\..\\shared\\my report.md#sec')).toBe(
       '../../shared/my%20report.md#sec',
     );
+    expect(normalizeTargetReference('C:\\Docs\\test\\(1\\).md')).toBe('C:/Docs/test(1).md');
+    expect(normalizeTargetReference('C:\\Docs\\test\\(1\\) copy.md')).toBe(
+      'C:/Docs/test(1)%20copy.md',
+    );
+    expect(normalizeTargetReference('\\\\server\\share\\test\\(1\\) copy.md#top')).toBe(
+      'file://server/share/test(1)%20copy.md#top',
+    );
   });
 
   it('encodes literal # and % characters when converting raw OS Windows paths', () => {

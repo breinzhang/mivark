@@ -71,28 +71,59 @@ export function extractTrailingMarkdownReference(text: string): MarkdownCandidat
   };
 }
 
+function unescapeTitle(raw: string): string {
+  return raw.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+}
+
 function splitDestinationAndTitle(inner: string): { destination: string; title: string | null } {
   const trimmed = inner.trim();
   if (!trimmed) return { destination: '', title: null };
-  const angleMatch = /^<([^>\r\n]+)>(?:\s+(?:"([^"]*)"|'([^']*)'))?$/.exec(trimmed);
+  const angleMatch =
+    /^<([^>\r\n]+)>(?:\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\(((?:[^()\\]|\\.)*)\)))?$/.exec(
+      trimmed,
+    );
   if (angleMatch) {
+    const rawTitle = angleMatch[2] ?? angleMatch[3] ?? angleMatch[4];
     return {
       destination: angleMatch[1]!.trim(),
-      title: angleMatch[2] ?? angleMatch[3] ?? null,
+      title: rawTitle !== undefined ? unescapeTitle(rawTitle) : null,
     };
   }
-  const titleMatch = /^(.*?)\s+(?:"([^"]*)"|'([^']*)')$/.exec(trimmed);
+  const titleMatch =
+    /^(.*?)\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\(((?:[^()\\]|\\.)*)\))$/.exec(trimmed);
   if (titleMatch && titleMatch[1]!.trim()) {
+    const rawTitle = titleMatch[2] ?? titleMatch[3] ?? titleMatch[4] ?? '';
     return {
       destination: titleMatch[1]!.trim(),
-      title: titleMatch[2] ?? titleMatch[3] ?? null,
+      title: unescapeTitle(rawTitle),
     };
   }
   return { destination: trimmed, title: null };
 }
 
 function encodeMarkdownUrlChars(value: string): string {
-  return value.replace(/[\s()<>"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+  const unbalanced = new Set<number>();
+  const openStack: number[] = [];
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '(') {
+      openStack.push(i);
+    } else if (value[i] === ')') {
+      if (openStack.length > 0) openStack.pop();
+      else unbalanced.add(i);
+    }
+  }
+  for (const idx of openStack) unbalanced.add(idx);
+
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    if (/[\s<>"]/.test(ch) || unbalanced.has(i)) {
+      out += '%' + ch.charCodeAt(0).toString(16).toUpperCase();
+    } else {
+      out += ch;
+    }
+  }
+  return out;
 }
 
 export function normalizeTargetReference(destination: string): string {
@@ -103,13 +134,11 @@ export function normalizeTargetReference(destination: string): string {
     const hash = trimmed.indexOf('#');
     const pathPart = hash < 0 ? trimmed : trimmed.slice(0, hash);
     const fragment = hash < 0 ? '' : trimmed.slice(hash);
-    const normalizedPath = isWindowsPath(pathPart)
-      ? absolutePath(pathPart).replaceAll('\\', '/')
-      : normalizeWindowsBackslashPath(pathPart);
-    const prefixed =
-      isWindowsPath(pathPart) && normalizedPath.startsWith('//')
-        ? 'file:' + normalizedPath
-        : normalizedPath;
+    const cleanedPath = pathPart.startsWith('\\\\?\\') ? absolutePath(pathPart) : pathPart;
+    const normalizedPath = normalizeWindowsBackslashPath(cleanedPath);
+    const prefixed = normalizedPath.startsWith('\\\\')
+      ? 'file://' + normalizedPath.slice(2).replace(/\\+/g, '/')
+      : normalizedPath;
     return encodeMarkdownUrlChars(prefixed + fragment);
   }
   return encodeMarkdownUrlChars(trimmed);
@@ -208,11 +237,8 @@ function buildReferenceTransaction(
     astNode.position?.start.offset === 0 &&
     astNode.position?.end.offset === candidate.raw.length;
 
-  const fallbackParsed = splitDestinationAndTitle(candidate.inner);
-  const rawWindowsDestination = isWindowsBackslashPath(fallbackParsed.destination);
-
   if (candidate.isImage) {
-    if (!rawWindowsDestination && exactAstMatch && astNode && astNode.type === 'image') {
+    if (exactAstMatch && astNode && astNode.type === 'image') {
       return buildImageTransaction(
         ctx,
         state,
@@ -223,7 +249,7 @@ function buildReferenceTransaction(
         astNode.title ?? null,
       );
     }
-    const { destination, title } = fallbackParsed;
+    const { destination, title } = splitDestinationAndTitle(candidate.inner);
     const src = destination ? normalizeTargetReference(destination) : '';
     return buildImageTransaction(ctx, state, replaceFrom, replaceTo, src, candidate.label, title);
   }
@@ -232,7 +258,7 @@ function buildReferenceTransaction(
   if (!linkType || !state.doc.resolve(replaceFrom).parent.type.allowsMarkType(linkType))
     return null;
 
-  if (!rawWindowsDestination && exactAstMatch && astNode && astNode.type === 'link') {
+  if (exactAstMatch && astNode && astNode.type === 'link') {
     const rawUrl = astNode.url ?? '';
     if (!rawUrl.trim()) return null;
     const title = astNode.title ?? null;
@@ -240,7 +266,7 @@ function buildReferenceTransaction(
     const content = parsed?.firstChild?.content;
     if (content && content.size > 0) {
       return state.tr
-        .replaceWith(replaceFrom, replaceTo, content)
+        .replaceWith(replaceFrom, replaceTo, rewriteFragmentLinkHref(state, content, rawUrl, title))
         .removeStoredMark(linkType)
         .scrollIntoView();
     }
@@ -255,20 +281,9 @@ function buildReferenceTransaction(
       .scrollIntoView();
   }
 
-  const { destination, title } = fallbackParsed;
+  const { destination, title } = splitDestinationAndTitle(candidate.inner);
   if (!destination) return null;
   const href = normalizeTargetReference(destination);
-  const parsed =
-    candidate.label && exactAstMatch && astNode?.type === 'link'
-      ? ctx.get(parserCtx)(candidate.raw)
-      : null;
-  const content = parsed?.firstChild?.content;
-  if (content && content.size > 0) {
-    return state.tr
-      .replaceWith(replaceFrom, replaceTo, rewriteFragmentLinkHref(state, content, href, title))
-      .removeStoredMark(linkType)
-      .scrollIntoView();
-  }
   const display = candidate.label || pathName(destination.replaceAll('\\', '/')) || destination;
   const mark = linkType.create({ href, title });
   return state.tr

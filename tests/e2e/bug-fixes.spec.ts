@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { prepareMarkdown } from '../../src/features/markdown/prepareMarkdown';
 import { installMockIpc, readMockFile } from './helpers/mock-ipc';
 
 type Harness = {
@@ -353,4 +354,120 @@ test('WYSIWYG and Reader preserve Markdown escapes, encoded Windows links/fragme
   expect(await canonicalText(page)).not.toContain('%2520');
   expect(await canonicalText(page)).not.toContain('%23intro');
   expect(await canonicalText(page)).not.toContain('release/_notes.md');
+});
+
+function collectParsedReferences(markdown: string) {
+  const { tree } = prepareMarkdown(markdown);
+  const refs: Array<{ type: 'link' | 'image'; url: string; title: string | null }> = [];
+  const walk = (node: {
+    type?: string;
+    url?: string;
+    title?: string | null;
+    children?: unknown[];
+  }) => {
+    if (node.type === 'link' || node.type === 'image') {
+      refs.push({
+        type: node.type,
+        url: node.url ?? '',
+        title: node.title ?? null,
+      });
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(child as { type?: string; url?: string; title?: string | null; children?: unknown[] });
+      }
+    }
+  };
+  walk(
+    tree as unknown as { type?: string; url?: string; title?: string | null; children?: unknown[] },
+  );
+  return refs;
+}
+
+test('WYSIWYG load, type, and paste produce identical parsed targets and titles for Windows links and images', async ({
+  page,
+}) => {
+  const cases = [
+    {
+      name: 'relative-paren-title',
+      raw: '[L](..\\..\\shared\\intro.md (Guide))',
+      expected: { type: 'link' as const, url: '../../shared/intro.md', title: 'Guide' },
+    },
+    {
+      name: 'relative-escaped-quote-title',
+      raw: '[Q](..\\..\\shared\\intro.md "A \\"quote\\"")',
+      expected: { type: 'link' as const, url: '../../shared/intro.md', title: 'A "quote"' },
+    },
+    {
+      name: 'drive-escaped-parens',
+      raw: '[A](C:\\Docs\\test\\(1\\).md)',
+      expected: { type: 'link' as const, url: 'C:/Docs/test(1).md', title: null },
+    },
+    {
+      name: 'image-paren-title',
+      raw: '![Img](..\\..\\assets\\pic.png (Guide))',
+      expected: { type: 'image' as const, url: '../../assets/pic.png', title: 'Guide' },
+    },
+    {
+      name: 'image-drive-escaped-parens-title',
+      raw: '![WinImg](C:\\Docs\\test\\(1\\).png "A \\"quote\\"")',
+      expected: { type: 'image' as const, url: 'C:/Docs/test(1).png', title: 'A "quote"' },
+    },
+  ];
+
+  const files: Record<string, { kind: 'markdown'; text: string }> = {};
+  for (const item of cases) {
+    files[`/proj/load-${item.name}.md`] = {
+      kind: 'markdown',
+      text: `Keep me.\n\n${item.raw}\n`,
+    };
+    files[`/proj/type-${item.name}.md`] = { kind: 'markdown', text: '' };
+    files[`/proj/paste-${item.name}.md`] = { kind: 'markdown', text: '' };
+  }
+
+  await installMockIpc(page, { files });
+  await page.route(/^http:\/\/mdasset\.(?:test|localhost)\//, (route) =>
+    route.fulfill({ contentType: 'image/png', body: PNG_1X1 }),
+  );
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+
+  for (const item of cases) {
+    // 1. Load existing document in WYSIWYG, edit another paragraph, and re-parse export.
+    await open(page, `/proj/load-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    const editor = page.locator('.ProseMirror');
+    const otherPara = editor.getByText('Keep me.', { exact: true });
+    await expect(otherPara).toBeVisible();
+    await otherPara.click();
+    await page.keyboard.type('edited-');
+    await expect.poll(() => canonicalText(page)).toContain('edited-');
+    expect(collectParsedReferences(await canonicalText(page))).toEqual([item.expected]);
+
+    // 2. Type raw Markdown syntax into a blank WYSIWYG editor and re-parse export.
+    await open(page, `/proj/type-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    await expect(editor).toBeVisible();
+    await editor.locator('p').first().click();
+    await page.keyboard.type(item.raw);
+    await expect
+      .poll(async () => collectParsedReferences(await canonicalText(page)))
+      .toEqual([item.expected]);
+
+    // 3. Paste raw Markdown syntax as plain text into a blank WYSIWYG editor and re-parse export.
+    await open(page, `/proj/paste-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    await expect(editor).toBeVisible();
+    await editor.locator('p').first().click();
+    await editor.evaluate((node, rawText) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', rawText);
+      node.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, item.raw);
+    await expect
+      .poll(async () => collectParsedReferences(await canonicalText(page)))
+      .toEqual([item.expected]);
+  }
 });
