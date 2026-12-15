@@ -148,13 +148,19 @@ describe('prepareMarkdown frontmatter handling', () => {
     ]);
   });
 
-  it('recovers multi-level Windows backslash relative links and images in reader AST', () => {
+  it('recovers multi-level Windows backslash relative links and preserves Markdown punctuation escapes', () => {
     const markdown = [
       '[Two Up](..\\..\\other\\doc.md#sec)',
       '',
       '[Three Up](..\\..\\..\\a\\_b\\-c\\target.md)',
       '',
+      '[Nested](sub\\deep\\doc.md)',
+      '',
       '![Diagram](..\\..\\assets\\pic.png)',
+      '',
+      '[Guide](docs/release\\_notes.md)',
+      '',
+      '![Icon](assets/icon\\-dark.png)',
       '',
       '[Ref][doc-ref]',
       '',
@@ -183,7 +189,10 @@ describe('prepareMarkdown frontmatter handling', () => {
     expect(urls).toEqual([
       'link:../../other/doc.md#sec',
       'link:../../../a/_b/-c/target.md',
+      'link:sub/deep/doc.md',
       'image:../../assets/pic.png',
+      'link:docs/release_notes.md',
+      'image:assets/icon-dark.png',
       'link:foo(1).md',
       'definition:../../ref/note.md',
     ]);

@@ -56,6 +56,7 @@ import type { StashableRichEditor } from './richStash';
 import { blockEditPlugin } from './blockEdit';
 import { followMarkdownLink, linkKind, showLinkError } from './fileLinks';
 import { markdownLinkInput, normalizeLinkEditorInput, windowsPathPaste } from './richFileLinks';
+import { remarkWindowsBackslashLinks } from './markdownPlugins';
 import { remarkRichTableBreaks, richTableBreak, tableEnter } from './tableBreaks';
 import {
   mivarkUnderline,
@@ -459,6 +460,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         }),
       );
       ctx.update(remarkPluginsCtx, (plugins) => [
+        { plugin: remarkWindowsBackslashLinks, options: {} },
         { plugin: remarkRichTableBreaks, options: {} },
         ...plugins,
       ]);

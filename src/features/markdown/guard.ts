@@ -5,7 +5,11 @@ import remarkGfm from 'remark-gfm';
 import type { Root, RootContent, Table } from 'mdast';
 import type { GuardReason, RichEditGuardResult } from '../../shared/types';
 import { splitFrontmatter } from './headings';
-import { transformTableBreaks } from './markdownPlugins';
+import {
+  recoverWindowsBackslashUrls,
+  transformTableBreaks,
+  type MdastLikeNode,
+} from './markdownPlugins';
 
 export { splitFrontmatter } from './headings';
 
@@ -150,7 +154,9 @@ export function structuralEqual(a: MdastNode, b: MdastNode, path = 'root'): stri
 }
 
 export function parseToAst(markdown: string): Root {
-  return parser.parse(markdown) as Root;
+  const tree = parser.parse(markdown) as Root;
+  recoverWindowsBackslashUrls(markdown, tree as unknown as MdastLikeNode);
+  return tree;
 }
 
 export interface AssessOptions {

@@ -91,18 +91,28 @@ function splitDestinationAndTitle(inner: string): { destination: string; title: 
   return { destination: trimmed, title: null };
 }
 
-function normalizeTargetReference(destination: string): string {
+function encodeMarkdownUrlChars(value: string): string {
+  return value.replace(/[\s()<>"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+}
+
+export function normalizeTargetReference(destination: string): string {
   const trimmed = destination.trim();
   if (!trimmed) return '';
-  if (isWindowsPath(trimmed)) return fileLinkReference(trimmed);
-  if (isWindowsBackslashPath(trimmed)) {
-    return normalizeWindowsBackslashPath(trimmed).replace(
-      /[\s()<>"]/g,
-      (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase(),
-    );
-  }
   if (externalLink.test(trimmed)) return trimmed.replace(/\s+/g, '%20');
-  return trimmed.replace(/[\s()<>"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+  if (isWindowsBackslashPath(trimmed)) {
+    const hash = trimmed.indexOf('#');
+    const pathPart = hash < 0 ? trimmed : trimmed.slice(0, hash);
+    const fragment = hash < 0 ? '' : trimmed.slice(hash);
+    const normalizedPath = isWindowsPath(pathPart)
+      ? absolutePath(pathPart).replaceAll('\\', '/')
+      : normalizeWindowsBackslashPath(pathPart);
+    const prefixed =
+      isWindowsPath(pathPart) && normalizedPath.startsWith('//')
+        ? 'file:' + normalizedPath
+        : normalizedPath;
+    return encodeMarkdownUrlChars(prefixed + fragment);
+  }
+  return encodeMarkdownUrlChars(trimmed);
 }
 
 function createImageBlockNode(ctx: Ctx, src: string, alt: string, title: string | null): ProseNode {
@@ -199,8 +209,7 @@ function buildReferenceTransaction(
     astNode.position?.end.offset === candidate.raw.length;
 
   const fallbackParsed = splitDestinationAndTitle(candidate.inner);
-  const rawWindowsDestination =
-    isWindowsPath(fallbackParsed.destination) || isWindowsBackslashPath(fallbackParsed.destination);
+  const rawWindowsDestination = isWindowsBackslashPath(fallbackParsed.destination);
 
   if (candidate.isImage) {
     if (!rawWindowsDestination && exactAstMatch && astNode && astNode.type === 'image') {

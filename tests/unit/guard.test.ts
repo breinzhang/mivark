@@ -128,6 +128,19 @@ describe('assessRichEditEligibility (round-trip comparison)', () => {
     const guard = assessRichEditEligibility(original, { serializedBody: serialized });
     expect(guard.semanticEquivalent).toBe(true);
   });
+
+  it('requires multi-level Windows backslash links to keep their resolved target on round-trip', () => {
+    const original = '[L](..\\..\\shared\\intro.md#sec)\n\nSecond paragraph.\n';
+    const preserved = '[L](../../shared/intro.md#sec)\n\nSecond paragraph.\n';
+    const corrupted = '[L](....\\shared\\intro.md#sec)\n\nSecond paragraph.\n';
+
+    expect(
+      assessRichEditEligibility(original, { serializedBody: preserved }).semanticEquivalent,
+    ).toBe(true);
+    const denied = assessRichEditEligibility(original, { serializedBody: corrupted });
+    expect(denied.semanticEquivalent).toBe(false);
+    expect(denied.allowed).toBe(false);
+  });
 });
 
 describe('structuralEqual', () => {

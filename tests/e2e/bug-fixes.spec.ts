@@ -243,3 +243,114 @@ test('reader mode parses YAML frontmatter instead of rendering raw dashes or Set
   await expect(reader.locator('h2')).toHaveCount(0);
   await expect(reader.locator('hr')).toHaveCount(1);
 });
+
+test('WYSIWYG preserves multi-level Windows relative links when editing another paragraph', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/a/b/doc.md': {
+        kind: 'markdown',
+        text: '[L](..\\..\\shared\\intro.md#sec)\n\nSecond paragraph.\n',
+      },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await open(page, '/proj/a/b/doc.md');
+
+  // Reader mode initially resolves the multi-level backslash link target.
+  const readerLink = page.locator('.reader').getByRole('link', { name: 'L', exact: true });
+  await expect(readerLink).toHaveAttribute('title', '../../shared/intro.md#sec');
+
+  // Switch to WYSIWYG and edit only the second paragraph.
+  await page.getByTestId('mode-wysiwyg').click();
+  const editor = page.locator('.ProseMirror');
+  const secondParagraph = editor.getByText('Second paragraph.', { exact: true });
+  await expect(secondParagraph).toBeVisible();
+  await secondParagraph.click();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+  await page.keyboard.type(' abc');
+
+  await expect.poll(() => canonicalText(page)).toContain('Second paragraph. abc');
+  await expect.poll(() => canonicalText(page)).toContain('[L](../../shared/intro.md#sec)');
+  expect(await canonicalText(page)).not.toContain('....');
+
+  // Switching back to Reader mode still points at the exact original target.
+  await page.getByTestId('mode-read').click();
+  await expect(
+    page.locator('.reader').getByRole('link', { name: 'L', exact: true }),
+  ).toHaveAttribute('title', '../../shared/intro.md#sec');
+});
+
+test('WYSIWYG and Reader preserve Markdown escapes, encoded Windows links/fragments, and raw OS path pastes', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/escapes.md': {
+        kind: 'markdown',
+        text: '[Guide](docs/release\\_notes.md)\n\n![Icon](assets/icon\\-dark.png)\n',
+      },
+      '/proj/edit.md': { kind: 'markdown', text: '' },
+    },
+  });
+  await page.route(/^http:\/\/mdasset\.(?:test|localhost)\//, (route) =>
+    route.fulfill({ contentType: 'image/png', body: PNG_1X1 }),
+  );
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+
+  // Reader mode keeps CommonMark punctuation escapes intact instead of turning \_ or \- into slashes.
+  await open(page, '/proj/escapes.md');
+  const reader = page.locator('.reader');
+  await expect(reader.getByRole('link', { name: 'Guide', exact: true })).toHaveAttribute(
+    'title',
+    'docs/release_notes.md',
+  );
+  await expect(reader.locator('img[alt="Icon"]')).toBeVisible();
+
+  // WYSIWYG typing & pasting distinguishes Markdown references from raw OS paths.
+  await open(page, '/proj/edit.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  const editor = page.locator('.ProseMirror');
+  await expect(editor).toBeVisible();
+  await editor.locator('p').first().click();
+
+  await page.keyboard.type('[A](C:/Docs/my%20report.md#intro)');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('![Img](C:/Docs/my%20report.png)');
+  await page.keyboard.type('[Guide](docs/release\\_notes.md)');
+  await page.keyboard.press('Enter');
+
+  // Paste an already-encoded Markdown link and a raw Windows OS path containing literal # and %.
+  await editor.evaluate((node) => {
+    const paste = (text: string) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      node.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    };
+    paste('[Pasted](C:/Docs/my%20report.md#intro)');
+  });
+  await page.keyboard.press('Enter');
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'C:\\Docs\\report #1 100%.md');
+    node.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+
+  await expect.poll(() => canonicalText(page)).toContain('[A](C:/Docs/my%20report.md#intro)');
+  await expect.poll(() => canonicalText(page)).toContain('![Img](C:/Docs/my%20report.png)');
+  await expect.poll(() => canonicalText(page)).toContain('[Guide](docs/release_notes.md)');
+  await expect.poll(() => canonicalText(page)).toContain('[Pasted](C:/Docs/my%20report.md#intro)');
+  await expect
+    .poll(() => canonicalText(page))
+    .toContain('[C:\\Docs\\report #1 100%.md](C:/Docs/report%20%231%20100%25.md)');
+  expect(await canonicalText(page)).not.toContain('%2520');
+  expect(await canonicalText(page)).not.toContain('%23intro');
+  expect(await canonicalText(page)).not.toContain('release/_notes.md');
+});

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { extractTrailingMarkdownReference } from '../../src/features/markdown/richFileLinks';
+import { fileLinkReference, isWindowsBackslashPath } from '../../src/features/markdown/fileLinks';
+import {
+  extractTrailingMarkdownReference,
+  normalizeTargetReference,
+} from '../../src/features/markdown/richFileLinks';
 
 describe('extractTrailingMarkdownReference', () => {
   it('extracts trailing links and images including spaces, Windows paths, and balanced parentheses', () => {
@@ -27,5 +31,42 @@ describe('extractTrailingMarkdownReference', () => {
       label: '',
       inner: '',
     });
+  });
+});
+
+describe('normalizeTargetReference vs raw OS fileLinkReference', () => {
+  it('preserves existing percent-encoding and fragments for Markdown references', () => {
+    expect(normalizeTargetReference('C:/Docs/my%20report.md#intro')).toBe(
+      'C:/Docs/my%20report.md#intro',
+    );
+    expect(normalizeTargetReference('C:/Docs/my%20report.png')).toBe('C:/Docs/my%20report.png');
+    expect(normalizeTargetReference('C:/Docs/my report.md#intro')).toBe(
+      'C:/Docs/my%20report.md#intro',
+    );
+    expect(normalizeTargetReference('C:\\Docs\\my%20report.md#intro')).toBe(
+      'C:/Docs/my%20report.md#intro',
+    );
+    expect(normalizeTargetReference('C:\\Docs\\my report.md#intro')).toBe(
+      'C:/Docs/my%20report.md#intro',
+    );
+    expect(normalizeTargetReference('..\\..\\shared\\my report.md#sec')).toBe(
+      '../../shared/my%20report.md#sec',
+    );
+  });
+
+  it('encodes literal # and % characters when converting raw OS Windows paths', () => {
+    expect(fileLinkReference('C:\\Docs\\report #1 100%.md')).toBe(
+      'C:/Docs/report%20%231%20100%25.md',
+    );
+    expect(fileLinkReference('C:\\Docs\\my%20literal#2.md')).toBe('C:/Docs/my%2520literal%232.md');
+  });
+
+  it('does not treat CommonMark punctuation escapes in POSIX paths as Windows separators', () => {
+    expect(isWindowsBackslashPath('docs/release\\_notes.md')).toBe(false);
+    expect(isWindowsBackslashPath('assets/icon\\-dark.png')).toBe(false);
+    expect(isWindowsBackslashPath('C:/Docs/release\\_notes.md')).toBe(false);
+    expect(isWindowsBackslashPath('..\\..\\shared\\intro.md#sec')).toBe(true);
+    expect(isWindowsBackslashPath('sub\\deep\\doc.md')).toBe(true);
+    expect(isWindowsBackslashPath('C:\\Docs\\note.md')).toBe(true);
   });
 });
