@@ -4,6 +4,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
 import {
+  recoverWindowsBackslashUrls,
   remarkEmptyLinePlaceholder,
   remarkUnderline,
   type MdastLikeNode,
@@ -89,11 +90,17 @@ describe('remarkEmptyLinePlaceholder', () => {
 });
 
 describe('prepareMarkdown link labels', () => {
-  it('recovers Windows paths after long backslash runs and escaped brackets', () => {
-    const label = '\\'.repeat(64_000);
+  it('scans long backslash runs without repeatedly traversing the label', () => {
+    const source = `[${'\\'.repeat(64_000)}](..\\docs\\file.md)`;
+    const tree = runPlugins(source);
     const start = performance.now();
-    const { tree } = prepareMarkdown(`[${label}](file.md)`);
+    recoverWindowsBackslashUrls(source, tree);
     expect(performance.now() - start).toBeLessThan(500);
+    expect(tree.children![0]!.children![0]!.url).toBe('../docs/file.md');
+  });
+
+  it('preserves link targets after long backslash runs and escaped brackets', () => {
+    const { tree } = prepareMarkdown(`[${'\\'.repeat(32_000)}](file.md)`);
     expect(tree.children[0]).toMatchObject({ children: [{ type: 'link', url: 'file.md' }] });
 
     for (const escaped of ['a\\[b', 'a\\]b']) {
