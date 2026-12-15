@@ -106,28 +106,111 @@ function findClosingDestinationParen(text: string, openParen: number): number {
   return -1;
 }
 
+function findOpenParenForTrailingClose(text: string, closeParen: number): number {
+  let i = closeParen - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) i--;
+
+  // Skip a trailing quoted title ("..." or '...') so parentheses inside it do
+  // not confuse backward paren matching.
+  const titleEnd = i;
+  if (i >= 0 && (text[i] === '"' || text[i] === "'") && !isEscaped(text, i)) {
+    const quote = text[i]!;
+    let j = i - 1;
+    while (j >= 0) {
+      if (text[j] === '\n' || text[j] === '\r') break;
+      if (
+        text[j] === quote &&
+        !isEscaped(text, j) &&
+        j > 0 &&
+        (text[j - 1] === ' ' || text[j - 1] === '\t')
+      ) {
+        i = j - 1;
+        break;
+      }
+      j--;
+    }
+    if (i === titleEnd) i = closeParen - 1;
+  }
+
+  let depth = 0;
+  for (; i >= 0; i--) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '\r') return -1;
+    if (isEscaped(text, i)) continue;
+    if (ch === '>' && depth === 0) {
+      // Skip an angle-bracketed destination <...> so unbalanced parens inside it stay inert.
+      let j = i - 1;
+      while (j >= 0 && text[j] !== '\n' && text[j] !== '\r') {
+        if (text[j] === '<' && !isEscaped(text, j)) {
+          i = j;
+          break;
+        }
+        j--;
+      }
+      continue;
+    }
+    if (ch === ')') {
+      depth++;
+    } else if (ch === '(') {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
 export function extractTrailingMarkdownReference(text: string): MarkdownCandidate | null {
   if (!text.endsWith(')')) return null;
   const closeParen = text.length - 1;
-  for (let openParen = 2; openParen < closeParen; openParen++) {
-    if (text[openParen] !== '(' || text[openParen - 1] !== ']' || isEscaped(text, openParen - 1)) {
-      continue;
+  const openParen = findOpenParenForTrailingClose(text, closeParen);
+  if (openParen < 2 || text[openParen - 1] !== ']' || isEscaped(text, openParen - 1)) return null;
+  if (findClosingDestinationParen(text, openParen) !== closeParen) return null;
+  const openBracket = findMatchingOpen(text, openParen - 1, '[', ']');
+  if (openBracket < 0) return null;
+  const isImage =
+    openBracket > 0 && text[openBracket - 1] === '!' && !isEscaped(text, openBracket - 1);
+  const start = isImage ? openBracket - 1 : openBracket;
+  return {
+    isImage,
+    start,
+    raw: text.slice(start),
+    label: text.slice(openBracket + 1, openParen - 1),
+    inner: text.slice(openParen + 1, closeParen),
+  };
+}
+
+export function extractWholeMarkdownReference(text: string): MarkdownCandidate | null {
+  if (!text.endsWith(')')) return null;
+  const isImage = text.startsWith('![');
+  const openBracket = isImage ? 1 : 0;
+  if (text[openBracket] !== '[') return null;
+
+  let bracketDepth = 0;
+  let closeBracket = -1;
+  for (let i = openBracket; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '\r') return null;
+    if (isEscaped(text, i)) continue;
+    if (ch === '[') bracketDepth++;
+    else if (ch === ']') {
+      bracketDepth--;
+      if (bracketDepth === 0) {
+        closeBracket = i;
+        break;
+      }
     }
-    if (findClosingDestinationParen(text, openParen) !== closeParen) continue;
-    const openBracket = findMatchingOpen(text, openParen - 1, '[', ']');
-    if (openBracket < 0) continue;
-    const isImage =
-      openBracket > 0 && text[openBracket - 1] === '!' && !isEscaped(text, openBracket - 1);
-    const start = isImage ? openBracket - 1 : openBracket;
-    return {
-      isImage,
-      start,
-      raw: text.slice(start),
-      label: text.slice(openBracket + 1, openParen - 1),
-      inner: text.slice(openParen + 1, closeParen),
-    };
   }
-  return null;
+  const openParen = closeBracket + 1;
+  const closeParen = text.length - 1;
+  if (closeBracket < 0 || text[openParen] !== '(') return null;
+  if (findClosingDestinationParen(text, openParen) !== closeParen) return null;
+  return {
+    isImage,
+    start: 0,
+    raw: text,
+    label: text.slice(openBracket + 1, closeBracket),
+    inner: text.slice(openParen + 1, closeParen),
+  };
 }
 
 function unescapeTitle(raw: string): string {
@@ -271,12 +354,34 @@ function rewriteFragmentLinkHref(
   return nodes;
 }
 
+function applyLinkMarkToFragment(
+  state: EditorState,
+  fragment: Fragment,
+  href: string,
+  title: string | null,
+): ProseNode[] | null {
+  const linkType = state.schema.marks.link;
+  if (!linkType || fragment.size === 0) return null;
+  const mark = linkType.create({ href, title });
+  const nodes: ProseNode[] = [];
+  let valid = true;
+  fragment.forEach((child) => {
+    if (!child.isInline) {
+      valid = false;
+      return;
+    }
+    nodes.push(child.mark(mark.addToSet(child.marks)));
+  });
+  return valid && nodes.length > 0 ? nodes : null;
+}
+
 function buildReferenceTransaction(
   ctx: Ctx,
   state: EditorState,
   replaceFrom: number,
   replaceTo: number,
   candidate: MarkdownCandidate,
+  fromDocument = false,
 ): Transaction | null {
   const astBlock = parseToAst(candidate.raw).children.at(-1);
   const astNode =
@@ -288,7 +393,10 @@ function buildReferenceTransaction(
     astNode.position?.start.offset === 0 &&
     astNode.position?.end.offset === candidate.raw.length;
 
+  const hasEmbeddedNode = candidate.label.includes('\ufffc');
+
   if (candidate.isImage) {
+    if (hasEmbeddedNode) return null;
     if (exactAstMatch && astNode && astNode.type === 'image') {
       return buildImageTransaction(
         ctx,
@@ -308,6 +416,40 @@ function buildReferenceTransaction(
   const linkType = state.schema.marks.link;
   if (!linkType || !state.doc.resolve(replaceFrom).parent.type.allowsMarkType(linkType))
     return null;
+
+  if (hasEmbeddedNode) {
+    if (!fromDocument) return null;
+    let href: string;
+    let title: string | null;
+    if (exactAstMatch && astNode && astNode.type === 'link') {
+      href = astNode.url ?? '';
+      title = astNode.title ?? null;
+    } else {
+      const parsedFallback = splitDestinationAndTitle(candidate.inner);
+      href = parsedFallback.destination ? normalizeTargetReference(parsedFallback.destination) : '';
+      title = parsedFallback.title;
+    }
+    if (!href.trim()) return null;
+    const labelFrom = replaceFrom + 1;
+    const labelTo = labelFrom + candidate.label.length;
+    if (
+      labelTo > replaceTo ||
+      state.doc.textBetween(labelFrom, labelTo, undefined, '\ufffc') !== candidate.label
+    ) {
+      return null;
+    }
+    const marked = applyLinkMarkToFragment(
+      state,
+      state.doc.slice(labelFrom, labelTo).content,
+      href,
+      title,
+    );
+    if (!marked) return null;
+    return state.tr
+      .replaceWith(replaceFrom, replaceTo, marked)
+      .removeStoredMark(linkType)
+      .scrollIntoView();
+  }
 
   if (exactAstMatch && astNode && astNode.type === 'link') {
     const rawUrl = astNode.url ?? '';
@@ -352,7 +494,7 @@ export function markdownLinkInput(ctx: Ctx) {
           const input = match[0]!;
           const candidate = extractTrailingMarkdownReference(input);
           if (!candidate) return null;
-          return buildReferenceTransaction(ctx, state, from + candidate.start, to, candidate);
+          return buildReferenceTransaction(ctx, state, from + candidate.start, to, candidate, true);
         },
         { inCodeMark: false },
       ),
@@ -416,8 +558,8 @@ export function windowsPathPaste(ctx: Ctx) {
           const html = clipboard?.getData('text/html') ?? '';
           const hasSemanticHtml = /<(?:a|img)\b/i.test(html);
           if (hasSemanticHtml) return false;
-          const candidate = extractTrailingMarkdownReference(rawText.trim());
-          if (!candidate || candidate.start !== 0) return false;
+          const candidate = extractWholeMarkdownReference(rawText.trim());
+          if (!candidate) return false;
           const tr = buildReferenceTransaction(ctx, view.state, from, to, candidate);
           if (!tr) return false;
           event.preventDefault();

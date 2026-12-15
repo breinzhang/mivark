@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { fileLinkReference, isWindowsBackslashPath } from '../../src/features/markdown/fileLinks';
 import {
   extractTrailingMarkdownReference,
+  extractWholeMarkdownReference,
   normalizeTargetReference,
 } from '../../src/features/markdown/richFileLinks';
 
@@ -56,6 +57,26 @@ describe('extractTrailingMarkdownReference', () => {
       label: '',
       inner: '',
     });
+  });
+
+  it('extracts whole Markdown references in linear time without quadratic rescanning on pathological input', () => {
+    expect(extractWholeMarkdownReference('[![Logo](assets/logo.png)](guide.md)')).toEqual({
+      isImage: false,
+      start: 0,
+      raw: '[![Logo](assets/logo.png)](guide.md)',
+      label: '![Logo](assets/logo.png)',
+      inner: 'guide.md',
+    });
+    expect(extractWholeMarkdownReference('See [Report](./my report.md)')).toBeNull();
+
+    const pathological = '[x]('.repeat(16_000) + 'end)';
+    const start = performance.now();
+    expect(extractWholeMarkdownReference(pathological)).toBeNull();
+    const trailing = extractTrailingMarkdownReference(pathological);
+    const elapsedMs = performance.now() - start;
+
+    expect(trailing?.raw).toBe('[x](end)');
+    expect(elapsedMs).toBeLessThan(50);
   });
 });
 

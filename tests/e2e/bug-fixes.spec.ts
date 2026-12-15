@@ -516,3 +516,169 @@ test('WYSIWYG load, type, and paste produce identical parsed targets and titles 
     { type: 'link', url: 'file://server/share/my%20doc.md#top', title: null },
   ]);
 });
+
+function collectLinkedImages(markdown: string) {
+  const { tree } = prepareMarkdown(markdown);
+  const results: Array<{
+    linkUrl: string;
+    linkTitle: string | null;
+    images: Array<{ url: string; alt: string }>;
+  }> = [];
+  const walk = (node: {
+    type?: string;
+    url?: string;
+    title?: string | null;
+    alt?: string;
+    children?: unknown[];
+  }) => {
+    if (node.type === 'link') {
+      const images: Array<{ url: string; alt: string }> = [];
+      const findImages = (child: {
+        type?: string;
+        url?: string;
+        alt?: string;
+        children?: unknown[];
+      }) => {
+        if (child.type === 'image') {
+          images.push({ url: child.url ?? '', alt: child.alt ?? '' });
+        }
+        if (Array.isArray(child.children)) {
+          for (const nested of child.children) {
+            findImages(
+              nested as { type?: string; url?: string; alt?: string; children?: unknown[] },
+            );
+          }
+        }
+      };
+      findImages(node);
+      results.push({
+        linkUrl: node.url ?? '',
+        linkTitle: node.title ?? null,
+        images,
+      });
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(
+          child as {
+            type?: string;
+            url?: string;
+            title?: string | null;
+            alt?: string;
+            children?: unknown[];
+          },
+        );
+      }
+    }
+  };
+  walk(
+    tree as unknown as {
+      type?: string;
+      url?: string;
+      title?: string | null;
+      alt?: string;
+      children?: unknown[];
+    },
+  );
+  return results;
+}
+
+test('WYSIWYG preserves nested image inside linked image across load, character-by-character typing, and paste', async ({
+  page,
+}) => {
+  const cases = [
+    {
+      name: 'simple',
+      raw: '[![Logo](assets/logo.png)](guide.md)',
+      expected: {
+        linkUrl: 'guide.md',
+        linkTitle: null,
+        images: [{ url: 'assets/logo.png', alt: 'Logo' }],
+      },
+    },
+    {
+      name: 'windows-titled',
+      raw: '[![Logo](assets/logo.png)](..\\..\\shared\\guide.md "Step 1) Open")',
+      expected: {
+        linkUrl: '../../shared/guide.md',
+        linkTitle: 'Step 1) Open',
+        images: [{ url: 'assets/logo.png', alt: 'Logo' }],
+      },
+    },
+  ];
+
+  const files: Record<string, { kind: 'markdown'; text: string }> = {};
+  for (const item of cases) {
+    files[`/proj/li-load-${item.name}.md`] = {
+      kind: 'markdown',
+      text: `Keep me.\n\n${item.raw}\n`,
+    };
+    files[`/proj/li-type-${item.name}.md`] = { kind: 'markdown', text: '' };
+    files[`/proj/li-paste-${item.name}.md`] = { kind: 'markdown', text: '' };
+  }
+
+  await installMockIpc(page, { files });
+  await page.route(/^http:\/\/mdasset\.(?:test|localhost)\//, (route) =>
+    route.fulfill({ contentType: 'image/png', body: PNG_1X1 }),
+  );
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+
+  const editor = page.locator('.ProseMirror');
+
+  for (const item of cases) {
+    // 1. Load existing document in WYSIWYG and edit another paragraph.
+    await open(page, `/proj/li-load-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    const otherPara = editor.getByText('Keep me.', { exact: true });
+    await expect(otherPara).toBeVisible();
+    await otherPara.click();
+    await page.keyboard.type('edited-');
+    await expect.poll(() => canonicalText(page)).toContain('edited-');
+    expect(await canonicalText(page)).not.toContain('\ufffc');
+    expect(collectLinkedImages(await canonicalText(page))).toEqual([item.expected]);
+
+    // 2. Type character-by-character into a blank WYSIWYG editor.
+    await open(page, `/proj/li-type-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    await expect(editor).toBeVisible();
+    await editor.locator('p').first().click();
+    await page.keyboard.type(item.raw);
+    await expect
+      .poll(async () => collectLinkedImages(await canonicalText(page)))
+      .toEqual([item.expected]);
+    const typedExport = await canonicalText(page);
+    expect(typedExport).not.toContain('\ufffc');
+
+    // 3. Paste as plain text into a blank WYSIWYG editor.
+    await open(page, `/proj/li-paste-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    await expect(editor).toBeVisible();
+    await editor.locator('p').first().click();
+    await editor.evaluate((node, rawText) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', rawText);
+      node.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, item.raw);
+    await expect
+      .poll(async () => collectLinkedImages(await canonicalText(page)))
+      .toEqual([item.expected]);
+    expect(await canonicalText(page)).not.toContain('\ufffc');
+
+    // 4. Reopen typed export into WYSIWYG and confirm linked image still survives.
+    await page.evaluate(
+      ({ path, text }) => {
+        const mockFiles = (window as unknown as { __MIVARK_MOCK_FILES__?: Record<string, unknown> })
+          .__MIVARK_MOCK_FILES__;
+        if (mockFiles) mockFiles[path] = { kind: 'markdown', text };
+      },
+      { path: `/proj/li-reopen-${item.name}.md`, text: typedExport },
+    );
+    await open(page, `/proj/li-reopen-${item.name}.md`);
+    await page.getByTestId('mode-wysiwyg').click();
+    await expect(page.getByTestId('mode-wysiwyg')).toHaveAttribute('aria-pressed', 'true');
+    expect(collectLinkedImages(await canonicalText(page))).toEqual([item.expected]);
+  }
+});
