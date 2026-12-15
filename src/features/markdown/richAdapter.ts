@@ -466,6 +466,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         const schema = getSchema(schemaCtx);
         return {
           ...schema,
+          inclusive: false,
           toDOM(mark, inline) {
             const href = mark.attrs.href as string;
             if (linkKind(href) === 'local') {
@@ -589,7 +590,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
         listGutterSelectionPlugin(),
         selectionGesturePlugin(host),
         tableEnter(),
-        windowsPathPaste(),
+        windowsPathPaste(ctx),
         markdownLinkInput(ctx),
         linkTooltipEnhancerPlugin(host, opts?.documentId ?? ''),
         blockEditPlugin(

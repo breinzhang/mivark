@@ -152,6 +152,7 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
             <Reader
               documentId={id}
               tree={prepared?.result === null ? null : prepared?.result.tree}
+              frontmatter={prepared?.result?.frontmatter}
               split={mode === 'split'}
               headingTarget={setReader}
               scrollHandoff={scrollHandoff}

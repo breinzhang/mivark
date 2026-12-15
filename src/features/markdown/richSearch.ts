@@ -115,6 +115,27 @@ export function installRichSearch(
   const search = installIndexedSearch<RichMatch>(host, {
     focus: () => view.focus(),
     selectedText() {
+      const activeCode = document.activeElement?.closest<HTMLElement>(
+        '.milkdown-code-block .cm-editor',
+      );
+      if (activeCode && host.contains(activeCode)) {
+        const editor = CodeEditorView.findFromDOM(activeCode);
+        if (editor) {
+          const { from, to } = editor.state.selection.main;
+          return editor.state.sliceDoc(from, to);
+        }
+      }
+      const domSelection = document.getSelection();
+      if (
+        domSelection &&
+        !domSelection.isCollapsed &&
+        domSelection.anchorNode &&
+        domSelection.focusNode &&
+        view.dom.contains(domSelection.anchorNode) &&
+        view.dom.contains(domSelection.focusNode)
+      ) {
+        return domSelection.toString();
+      }
       const { from, to } = view.state.selection;
       return view.state.doc.textBetween(from, to, '\n');
     },

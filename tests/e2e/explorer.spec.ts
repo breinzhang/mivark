@@ -83,26 +83,20 @@ test.describe('workspace explorer', () => {
     await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
   });
 
-  test('the project creates a JSON file in the selected folder and allows renaming', async ({
+  test('the folder context menu uses unified New File without a separate New JSON item', async ({
     page,
   }) => {
     await page.goto('/');
     await page.getByRole('button', { name: /打开文件夹/ }).click();
     await page.getByRole('treeitem', { name: 'notes', exact: true }).click({ button: 'right' });
-    await page.getByRole('menuitem', { name: '新建 JSON', exact: true }).click();
+    await expect(page.getByRole('menuitem', { name: '新建 JSON' })).toHaveCount(0);
+    await page.getByRole('menuitem', { name: '新建文件', exact: true }).click();
     const name = page.getByRole('textbox', { name: '项目名称' });
     await expect(name).toBeFocused();
     await name.fill('配置.json');
     await name.press('Enter');
-    await expect(page.getByRole('tab', { name: '配置.json' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await expect(page.getByRole('textbox', { name: 'JSON 原文' })).toContainText('{}');
-    expect(await readMockFile(page, '/proj/notes/配置.json')).toEqual({
-      kind: 'json',
-      text: '{}\n',
-    });
+    await expect(page.getByRole('treeitem', { name: '配置.json', exact: true })).toBeVisible();
+    expect((await readMockFile(page, '/proj/notes/配置.json'))?.text).toBe('');
   });
 
   test('the root context menu saves the current folder to Projects', async ({ page }) => {

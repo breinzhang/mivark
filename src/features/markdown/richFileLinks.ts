@@ -1,36 +1,269 @@
 import { parserCtx } from '@milkdown/kit/core';
 import type { Ctx } from '@milkdown/kit/ctx';
+import { imageBlockSchema } from '@milkdown/kit/component/image-block';
+import { imageSchema } from '@milkdown/kit/preset/commonmark';
 import { InputRule, inputRules } from '@milkdown/kit/prose/inputrules';
-import { Plugin } from '@milkdown/kit/prose/state';
+import type { Fragment, Node as ProseNode } from '@milkdown/kit/prose/model';
+import {
+  Plugin,
+  TextSelection,
+  type EditorState,
+  type Transaction,
+} from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { absolutePath, pathName } from '../../shared/fileActions';
 import { invoke } from '../../shared/ipc';
 import { parseToAst } from './guard';
-import { fileLinkReference, isWindowsPath, showLinkError } from './fileLinks';
+import { externalLink, fileLinkReference, isWindowsPath, showLinkError } from './fileLinks';
+
+interface MarkdownCandidate {
+  isImage: boolean;
+  start: number;
+  raw: string;
+  label: string;
+  inner: string;
+}
+
+function isEscaped(text: string, index: number): boolean {
+  let slashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) slashes++;
+  return slashes % 2 === 1;
+}
+
+function findMatchingOpen(text: string, closeIndex: number, open: string, close: string): number {
+  let depth = 0;
+  for (let i = closeIndex; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '\r') return -1;
+    if (isEscaped(text, i)) continue;
+    if (ch === close) {
+      depth++;
+    } else if (ch === open) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+export function extractTrailingMarkdownReference(text: string): MarkdownCandidate | null {
+  if (!text.endsWith(')')) return null;
+  const openParen = findMatchingOpen(text, text.length - 1, '(', ')');
+  if (openParen < 2 || text[openParen - 1] !== ']' || isEscaped(text, openParen - 1)) return null;
+  const openBracket = findMatchingOpen(text, openParen - 1, '[', ']');
+  if (openBracket < 0) return null;
+  const isImage =
+    openBracket > 0 && text[openBracket - 1] === '!' && !isEscaped(text, openBracket - 1);
+  const start = isImage ? openBracket - 1 : openBracket;
+  return {
+    isImage,
+    start,
+    raw: text.slice(start),
+    label: text.slice(openBracket + 1, openParen - 1),
+    inner: text.slice(openParen + 1, text.length - 1),
+  };
+}
+
+function splitDestinationAndTitle(inner: string): { destination: string; title: string | null } {
+  const trimmed = inner.trim();
+  if (!trimmed) return { destination: '', title: null };
+  const angleMatch = /^<([^>\r\n]+)>(?:\s+(?:"([^"]*)"|'([^']*)'))?$/.exec(trimmed);
+  if (angleMatch) {
+    return {
+      destination: angleMatch[1]!.trim(),
+      title: angleMatch[2] ?? angleMatch[3] ?? null,
+    };
+  }
+  const titleMatch = /^(.*?)\s+(?:"([^"]*)"|'([^']*)')$/.exec(trimmed);
+  if (titleMatch && titleMatch[1]!.trim()) {
+    return {
+      destination: titleMatch[1]!.trim(),
+      title: titleMatch[2] ?? titleMatch[3] ?? null,
+    };
+  }
+  return { destination: trimmed, title: null };
+}
+
+function normalizeTargetReference(destination: string): string {
+  const trimmed = destination.trim();
+  if (!trimmed) return '';
+  if (isWindowsPath(trimmed)) return fileLinkReference(trimmed);
+  if (externalLink.test(trimmed)) return trimmed.replace(/\s+/g, '%20');
+  return trimmed.replace(/[\s()<>"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+}
+
+function createImageBlockNode(ctx: Ctx, src: string, alt: string, title: string | null): ProseNode {
+  const ratio = Number(alt);
+  const numeric = alt.trim().length > 0 && ratio > 0 && Number.isFinite(ratio);
+  return imageBlockSchema.type(ctx).create({
+    src,
+    caption: title ?? '',
+    ratio: numeric ? ratio : 1,
+    alt: numeric ? null : alt,
+  });
+}
+
+function canReplaceWholeParagraphWithImageBlock(
+  ctx: Ctx,
+  state: EditorState,
+  replaceFrom: number,
+  replaceTo: number,
+): { pos: number; size: number } | null {
+  const $from = state.doc.resolve(replaceFrom);
+  const $to = state.doc.resolve(replaceTo);
+  if ($from.depth < 1 || !$from.sameParent($to)) return null;
+  if ($from.parent.type.name !== 'paragraph') return null;
+  if (replaceFrom !== $from.start() || $to.parentOffset !== $to.parent.content.size) return null;
+  const parent = $from.node($from.depth - 1);
+  const index = $from.index($from.depth - 1);
+  if (!parent.canReplaceWith(index, index + 1, imageBlockSchema.type(ctx))) return null;
+  return { pos: $from.before($from.depth), size: $from.parent.nodeSize };
+}
+
+function buildImageTransaction(
+  ctx: Ctx,
+  state: EditorState,
+  replaceFrom: number,
+  replaceTo: number,
+  src: string,
+  alt: string,
+  title: string | null,
+): Transaction {
+  const wholeParagraph = canReplaceWholeParagraphWithImageBlock(ctx, state, replaceFrom, replaceTo);
+  if (wholeParagraph) {
+    const blockNode = createImageBlockNode(ctx, src, alt, title);
+    const tr = state.tr.replaceWith(
+      wholeParagraph.pos,
+      wholeParagraph.pos + wholeParagraph.size,
+      blockNode,
+    );
+    const afterPos = wholeParagraph.pos + blockNode.nodeSize;
+    const $after = tr.doc.resolve(Math.min(afterPos, tr.doc.content.size));
+    if (!$after.nodeAfter && state.schema.nodes.paragraph) {
+      tr.insert(afterPos, state.schema.nodes.paragraph.create());
+      tr.setSelection(TextSelection.create(tr.doc, afterPos + 1));
+    } else {
+      tr.setSelection(TextSelection.near($after, 1));
+    }
+    return tr.scrollIntoView();
+  }
+  const inlineNode = imageSchema.type(ctx).create({ src, alt, title: title ?? '' });
+  return state.tr.replaceWith(replaceFrom, replaceTo, inlineNode).scrollIntoView();
+}
+
+function rewriteFragmentLinkHref(
+  state: EditorState,
+  fragment: Fragment,
+  href: string,
+  title: string | null,
+): ProseNode[] {
+  const linkType = state.schema.marks.link!;
+  const nodes: ProseNode[] = [];
+  fragment.forEach((child) => {
+    const marks = child.marks.map((mark) =>
+      mark.type === linkType ? linkType.create({ ...mark.attrs, href, title }) : mark,
+    );
+    nodes.push(child.mark(marks));
+  });
+  return nodes;
+}
+
+function buildReferenceTransaction(
+  ctx: Ctx,
+  state: EditorState,
+  replaceFrom: number,
+  replaceTo: number,
+  candidate: MarkdownCandidate,
+): Transaction | null {
+  const astBlock = parseToAst(candidate.raw).children.at(-1);
+  const astNode =
+    astBlock?.type === 'paragraph' && astBlock.children.length === 1
+      ? (astBlock.children[0] ?? null)
+      : null;
+  const exactAstMatch =
+    astNode !== null &&
+    astNode.position?.start.offset === 0 &&
+    astNode.position?.end.offset === candidate.raw.length;
+
+  const fallbackParsed = splitDestinationAndTitle(candidate.inner);
+  const rawWindowsDestination = isWindowsPath(fallbackParsed.destination);
+
+  if (candidate.isImage) {
+    if (!rawWindowsDestination && exactAstMatch && astNode && astNode.type === 'image') {
+      return buildImageTransaction(
+        ctx,
+        state,
+        replaceFrom,
+        replaceTo,
+        astNode.url ?? '',
+        astNode.alt ?? '',
+        astNode.title ?? null,
+      );
+    }
+    const { destination, title } = fallbackParsed;
+    const src = destination ? normalizeTargetReference(destination) : '';
+    return buildImageTransaction(ctx, state, replaceFrom, replaceTo, src, candidate.label, title);
+  }
+
+  const linkType = state.schema.marks.link;
+  if (!linkType || !state.doc.resolve(replaceFrom).parent.type.allowsMarkType(linkType))
+    return null;
+
+  if (!rawWindowsDestination && exactAstMatch && astNode && astNode.type === 'link') {
+    const rawUrl = astNode.url ?? '';
+    if (!rawUrl.trim()) return null;
+    const title = astNode.title ?? null;
+    const parsed = ctx.get(parserCtx)(candidate.raw);
+    const content = parsed?.firstChild?.content;
+    if (content && content.size > 0) {
+      return state.tr
+        .replaceWith(replaceFrom, replaceTo, content)
+        .removeStoredMark(linkType)
+        .scrollIntoView();
+    }
+    const display = candidate.label || pathName(rawUrl) || rawUrl;
+    return state.tr
+      .replaceWith(
+        replaceFrom,
+        replaceTo,
+        state.schema.text(display, [linkType.create({ href: rawUrl, title })]),
+      )
+      .removeStoredMark(linkType)
+      .scrollIntoView();
+  }
+
+  const { destination, title } = fallbackParsed;
+  if (!destination) return null;
+  const href = normalizeTargetReference(destination);
+  const parsed =
+    candidate.label && exactAstMatch && astNode?.type === 'link'
+      ? ctx.get(parserCtx)(candidate.raw)
+      : null;
+  const content = parsed?.firstChild?.content;
+  if (content && content.size > 0) {
+    return state.tr
+      .replaceWith(replaceFrom, replaceTo, rewriteFragmentLinkHref(state, content, href, title))
+      .removeStoredMark(linkType)
+      .scrollIntoView();
+  }
+  const display = candidate.label || pathName(destination.replaceAll('\\', '/')) || destination;
+  const mark = linkType.create({ href, title });
+  return state.tr
+    .replaceWith(replaceFrom, replaceTo, state.schema.text(display, [mark]))
+    .removeStoredMark(linkType)
+    .scrollIntoView();
+}
 
 export function markdownLinkInput(ctx: Ctx) {
   return inputRules({
     rules: [
       new InputRule(
-        /[^\n]*\]\([^\n]+\)$/,
+        /[^\n]*\]\([^\n]*\)$/,
         (state, match, from, to) => {
           const input = match[0]!;
-          const block = parseToAst(input).children.at(-1);
-          if (block?.type !== 'paragraph') return null;
-          const link = block.children.at(-1);
-          const start = link?.position?.start.offset;
-          if (
-            link?.type !== 'link' ||
-            start === undefined ||
-            link.position?.end.offset !== input.length
-          )
-            return null;
-          const parsed = ctx.get(parserCtx)(input.slice(start));
-          const content = parsed?.firstChild?.content;
-          if (!content?.size) return null;
-          return state.tr
-            .replaceWith(from + start, to, content)
-            .removeStoredMark(state.schema.marks.link!);
+          const candidate = extractTrailingMarkdownReference(input);
+          if (!candidate) return null;
+          return buildReferenceTransaction(ctx, state, from + candidate.start, to, candidate);
         },
         { inCodeMark: false },
       ),
@@ -56,27 +289,50 @@ export function normalizeLinkEditorInput(target: Element) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-export function windowsPathPaste() {
+function isInsideOpenMarkdownTarget(state: EditorState): boolean {
+  const { $from } = state.selection;
+  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
+  return /!?\[[^\n\]]*\]\([^\n)]*$/.test(before);
+}
+
+export function windowsPathPaste(ctx: Ctx) {
   return new Plugin({
     props: {
       handleDOMEvents: {
         paste(view, event) {
           const clipboard = event.clipboardData;
-          const text = clipboard
-            ?.getData('text/plain')
-            .trim()
-            .replace(/^"(.+)"$/, '$1');
+          const rawText = clipboard?.getData('text/plain') ?? '';
+          const text = rawText.trim().replace(/^"(.+)"$/, '$1');
+          const { $from, from, to } = view.state.selection;
           if (
             !text ||
-            !isWindowsPath(text) ||
             /[\r\n]/.test(text) ||
             clipboard?.files.length ||
-            !view.state.selection.$from.parent.type.allowsMarkType(view.state.schema.marks.link!) ||
-            view.state.selection.$from.marks().some((mark) => mark.type.spec.code)
+            $from.parent.type.spec.code ||
+            $from.marks().some((mark) => mark.type.spec.code)
           )
             return false;
+
+          if (isWindowsPath(text)) {
+            if (
+              isInsideOpenMarkdownTarget(view.state) ||
+              !$from.parent.type.allowsMarkType(view.state.schema.marks.link!)
+            )
+              return false;
+            event.preventDefault();
+            insertLink(view, text, fileLinkReference(text));
+            return true;
+          }
+
+          const html = clipboard?.getData('text/html') ?? '';
+          const hasSemanticHtml = /<(?:a|img)\b/i.test(html);
+          if (hasSemanticHtml) return false;
+          const candidate = extractTrailingMarkdownReference(rawText.trim());
+          if (!candidate || candidate.start !== 0) return false;
+          const tr = buildReferenceTransaction(ctx, view.state, from, to, candidate);
+          if (!tr) return false;
           event.preventDefault();
-          insertLink(view, text, fileLinkReference(text));
+          view.dispatch(tr);
           return true;
         },
       },

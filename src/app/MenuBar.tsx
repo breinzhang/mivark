@@ -847,12 +847,6 @@ export function MenuBar(): React.ReactElement {
           },
           {
             kind: 'item',
-            id: 'new-json',
-            label: t('newJson'),
-            command: { type: 'action', action: 'new-json' },
-          },
-          {
-            kind: 'item',
             id: 'new-window',
             label: t('newWindow'),
             shortcut: 'Ctrl+Shift+N',

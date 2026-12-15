@@ -119,16 +119,42 @@ export function installIndexedSearch<T>(
     refresh(true);
   }
 
+  const onHostKeyDown = (event: KeyboardEvent) => {
+    if (
+      bar.dom.hidden ||
+      event.key !== 'Escape' ||
+      event.isComposing ||
+      event.defaultPrevented ||
+      (event.target instanceof Element &&
+        event.target.closest('input, textarea, select') &&
+        !bar.dom.contains(event.target))
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
+  host.addEventListener('keydown', onHostKeyDown, true);
+
   const unregister = registerSearchTarget(
     host,
     (replace) => {
+      const selectedText = !bar.dom.contains(document.activeElement)
+        ? target.selectedText?.()
+        : undefined;
+      const hasSelectedQuery =
+        !!selectedText && selectedText.length <= 100 && !selectedText.includes('\n');
+      const queryChanged = hasSelectedQuery && selectedText !== query.search;
+      if (queryChanged) {
+        query = new SearchQuery({ ...query, search: selectedText });
+        bar.setQuery(query);
+        restoringIndex = undefined;
+      }
       if (bar.dom.hidden) {
-        const selectedText = target.selectedText?.();
-        if (selectedText && selectedText.length <= 100 && !selectedText.includes('\n')) {
-          query = new SearchQuery({ ...query, search: selectedText });
-          bar.setQuery(query);
-        }
         bar.dom.hidden = false;
+        refresh();
+      } else if (queryChanged) {
         refresh();
       }
       if (replace) bar.setReplaceOpen(true);
@@ -145,6 +171,7 @@ export function installIndexedSearch<T>(
       } else {
         cache?.clear();
       }
+      host.removeEventListener('keydown', onHostKeyDown, true);
       unregister();
       target.highlight([]);
       bar.dispose();

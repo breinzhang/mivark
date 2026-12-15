@@ -1,0 +1,245 @@
+import { expect, test, type Page } from '@playwright/test';
+import { installMockIpc, readMockFile } from './helpers/mock-ipc';
+
+type Harness = {
+  __mivark: {
+    openPaths(paths: string[]): Promise<void>;
+    docState(): { canonicalText: string };
+  };
+};
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGBkAAAAASUVORK5CYII=',
+  'base64',
+);
+
+const open = (page: Page, path: string) =>
+  page.evaluate((target) => (window as unknown as Harness).__mivark.openPaths([target]), path);
+
+const canonicalText = (page: Page) =>
+  page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText);
+
+test('WYSIWYG allows typing plain text before and after a hyperlink', async ({ page }) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/link.md': {
+        kind: 'markdown',
+        text: '[Example](https://example.com)\n',
+      },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await open(page, '/proj/link.md');
+  await page.getByTestId('mode-wysiwyg').click();
+
+  const editor = page.locator('.ProseMirror');
+  const link = editor.getByRole('link', { name: 'Example', exact: true });
+  await expect(link).toBeVisible();
+
+  const lineStart = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home';
+  const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
+
+  await link.click();
+  await page.keyboard.press(lineStart);
+  await page.keyboard.type('Before ');
+  await page.keyboard.press(lineEnd);
+  await page.keyboard.type(' After');
+
+  await expect(link).toHaveText('Example');
+  await expect(editor.locator('p').first()).toHaveText('Before Example After');
+  await expect
+    .poll(async () => (await canonicalText(page)).trim())
+    .toBe('Before [Example](https://example.com) After');
+});
+
+test('WYSIWYG renders typed and pasted Markdown file and image syntax immediately', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/doc.md': { kind: 'markdown', text: '' },
+      '/proj/my report.md': { kind: 'markdown', text: '# Report\n' },
+    },
+  });
+  await page.route(/^http:\/\/mdasset\.(?:test|localhost)\//, (route) =>
+    route.fulfill({ contentType: 'image/png', body: PNG_1X1 }),
+  );
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await open(page, '/proj/doc.md');
+  await page.getByTestId('mode-wysiwyg').click();
+
+  const editor = page.locator('.ProseMirror');
+  await expect(editor).toBeVisible();
+  await editor.locator('p').first().click();
+
+  // File link with spaces in path.
+  await page.keyboard.type('[Report](./my report.md)');
+  const reportLink = editor.getByRole('link', { name: 'Report', exact: true });
+  await expect(reportLink).toBeVisible();
+  await expect(reportLink).toHaveAttribute('data-file-reference', './my%20report.md');
+
+  // Standalone image syntax renders as an image block and places caret in the following paragraph.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('![Chart](assets/my chart.png)');
+  const blockImage = editor.locator('.milkdown-image-block img');
+  await expect(blockImage).toHaveCount(1);
+  await expect.poll(() => blockImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+
+  // Typing immediately after the image block writes into the following paragraph (inline image).
+  await page.keyboard.type('Inline ![Icon](assets/icon.png)');
+  const inlineImage = editor.locator('img.image-inline');
+  await expect(inlineImage).toHaveCount(1);
+  await expect
+    .poll(() => inlineImage.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBe(1);
+
+  // Pasting Markdown link syntax with spaces renders directly as a link.
+  await page.keyboard.press('Enter');
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', '[Pasted Report](./my report.md)');
+    node.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect(editor.getByRole('link', { name: 'Pasted Report', exact: true })).toHaveAttribute(
+    'data-file-reference',
+    './my%20report.md',
+  );
+
+  await expect.poll(() => canonicalText(page)).toContain('[Report](./my%20report.md)');
+  await expect.poll(() => canonicalText(page)).toContain('![Chart](assets/my%20chart.png)');
+  await expect.poll(() => canonicalText(page)).toContain('Inline ![Icon](assets/icon.png)');
+  await expect.poll(() => canonicalText(page)).toContain('[Pasted Report](./my%20report.md)');
+});
+
+test('WYSIWYG search closes on Escape from the editor and updates on subsequent Ctrl+F selections', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/search.md': {
+        kind: 'markdown',
+        text: 'Alpha beta alpha.\n\nMiddle spacer one.\n\nMiddle spacer two.\n\nGamma delta gamma.\n',
+      },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await open(page, '/proj/search.md');
+  await page.getByTestId('mode-wysiwyg').click();
+
+  const editor = page.locator('.ProseMirror');
+  const firstPara = editor.getByText('Alpha beta alpha.', { exact: true });
+  const secondPara = editor.getByText('Gamma delta gamma.', { exact: true });
+  const find = page.getByRole('textbox', { name: '查找', exact: true });
+  const count = page.locator('.document-search:visible .search-count');
+
+  // First selection -> Ctrl+F populates the search input.
+  await firstPara.dblclick({ position: { x: 16, y: 8 } });
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString().trim())).toBe('Alpha');
+  await page.keyboard.press('ControlOrMeta+f');
+  await expect(find).toBeVisible();
+  await expect(find).toHaveValue('Alpha');
+  await expect(count).toHaveText('0/2');
+
+  // Select a second word while the search bar is still open -> Ctrl+F updates the query.
+  await secondPara.dblclick({ position: { x: 16, y: 8 } });
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString().trim())).toBe('Gamma');
+  await page.keyboard.press('ControlOrMeta+f');
+  await expect(find).toHaveValue('Gamma');
+  await expect(count).toHaveText('0/2');
+
+  // Clicking back into the editor and pressing Escape closes the search bar.
+  await firstPara.click();
+  await expect(find).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(find).toBeHidden();
+});
+
+test('explorer supports keyboard copy, cut, and paste shortcuts for files and folders', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/readme.md': { kind: 'markdown', text: '# Readme\n' },
+      '/proj/folder-a/note.md': { kind: 'markdown', text: '# Note\n' },
+      '/proj/folder-b/keep.md': { kind: 'markdown', text: '# Keep\n' },
+    },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /打开文件夹/ }).click();
+
+  const explorer = page.getByTestId('explorer');
+  const row = (name: string) => explorer.getByRole('treeitem', { name, exact: true });
+
+  // Copy file into folder-b via Ctrl/Cmd+C and Ctrl/Cmd+V.
+  await row('readme.md').focus();
+  await page.keyboard.press('ControlOrMeta+c');
+  await row('folder-b').focus();
+  await page.keyboard.press('ControlOrMeta+v');
+
+  await expect(row('readme.md')).toHaveCount(2);
+  expect(await readMockFile(page, '/proj/folder-b/readme.md')).toEqual({
+    kind: 'markdown',
+    text: '# Readme\n',
+  });
+
+  // Cut folder-a and paste into folder-b via Ctrl/Cmd+X and Ctrl/Cmd+V.
+  await row('folder-a').focus();
+  await page.keyboard.press('ControlOrMeta+x');
+  await expect(row('folder-a')).toHaveAttribute('data-cut', 'true');
+  await row('folder-b').focus();
+  await page.keyboard.press('ControlOrMeta+v');
+
+  await expect
+    .poll(() => readMockFile(page, '/proj/folder-b/folder-a/note.md'))
+    .toEqual({ kind: 'markdown', text: '# Note\n' });
+  expect(await readMockFile(page, '/proj/folder-a/note.md')).toBeUndefined();
+});
+
+test('reader mode parses YAML frontmatter instead of rendering raw dashes or Setext headings', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/meta.md': {
+        kind: 'markdown',
+        text: [
+          '---',
+          'title: "Guide"',
+          'tags:',
+          '  - alpha',
+          '  - beta',
+          '---',
+          '',
+          '# Real Heading',
+          '',
+          'Body paragraph.',
+          '',
+          '---',
+          '',
+          'After divider.',
+          '',
+        ].join('\n'),
+      },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await open(page, '/proj/meta.md');
+
+  const reader = page.locator('.reader');
+  const frontmatter = reader.getByTestId('markdown-frontmatter');
+  await expect(frontmatter).toBeVisible();
+  await expect(frontmatter).toContainText('title');
+  await expect(frontmatter).toContainText('Guide');
+  await expect(frontmatter.locator('.reader-frontmatter-tag')).toHaveText(['alpha', 'beta']);
+
+  // Only the real heading and real body divider exist — YAML was not turned into hr/h2.
+  await expect(reader.locator('h1')).toHaveText(['Real Heading']);
+  await expect(reader.locator('h2')).toHaveCount(0);
+  await expect(reader.locator('hr')).toHaveCount(1);
+});

@@ -19,6 +19,7 @@ import { useDocumentScroll, type ScrollTopHandoff } from '../../documents/useDoc
 import { MermaidDiagram } from './MermaidDiagram';
 import { isMermaidLanguage } from './mermaid';
 import { isEmbeddedImage } from './embeddedImage';
+import type { FrontmatterData } from './frontmatter';
 import type { MarkdownHeadingTarget } from './headings';
 import { installRenderedSearch } from '../search/renderedSearch';
 
@@ -196,13 +197,71 @@ function ScrollableTable({
   );
 }
 
+function FrontmatterBlock({
+  frontmatter,
+}: {
+  frontmatter: FrontmatterData | null | undefined;
+}): React.ReactElement | null {
+  if (!frontmatter || (!frontmatter.entries.length && !frontmatter.raw)) return null;
+  return (
+    <section
+      className="reader-frontmatter"
+      data-testid="markdown-frontmatter"
+      aria-label="Frontmatter"
+    >
+      {frontmatter.entries.length > 0 ? (
+        <dl className="reader-frontmatter-list">
+          {frontmatter.entries.map((entry, index) => (
+            <div key={`${entry.key}-${index}`} className="reader-frontmatter-row">
+              <dt className="reader-frontmatter-key">{entry.key}</dt>
+              <dd className="reader-frontmatter-value">
+                {entry.value.kind === 'list' ? (
+                  entry.value.items.length > 0 ? (
+                    <span className="reader-frontmatter-tags" role="list">
+                      {entry.value.items.map((item, itemIndex) => (
+                        <span
+                          key={`${item}-${itemIndex}`}
+                          className="reader-frontmatter-tag"
+                          role="listitem"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </span>
+                  ) : (
+                    <span className="reader-frontmatter-empty">—</span>
+                  )
+                ) : entry.value.kind === 'block' ? (
+                  <pre className="reader-frontmatter-block">
+                    <code>{entry.value.value}</code>
+                  </pre>
+                ) : entry.value.value ? (
+                  entry.value.value
+                ) : (
+                  <span className="reader-frontmatter-empty">—</span>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <pre className="reader-frontmatter-block">
+          <code>{frontmatter.raw}</code>
+        </pre>
+      )}
+    </section>
+  );
+}
+
 export const MarkdownContent = memo(function MarkdownContent({
   documentId,
   tree,
+  frontmatter,
   print = false,
 }: {
   documentId: string;
   tree: Root | null | undefined;
+  frontmatter?: FrontmatterData | null;
   print?: boolean;
 }): React.ReactElement {
   const t = useTranslation();
@@ -270,16 +329,19 @@ export const MarkdownContent = memo(function MarkdownContent({
   if (tree === undefined) return <p role="status">{t('loading')}</p>;
   if (tree === null) return <p role="status">{t('markdownPreparationFailed')}</p>;
   return (
-    <ReactMarkdown
-      remarkPlugins={remarkPlugins}
-      components={components}
-      urlTransform={(value, key, node) =>
-        (key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)) ||
-        (key === 'href' && node.tagName === 'a' && linkKind(value) === 'local')
-          ? value
-          : defaultUrlTransform(value)
-      }
-    />
+    <>
+      <FrontmatterBlock frontmatter={frontmatter} />
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        components={components}
+        urlTransform={(value, key, node) =>
+          (key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)) ||
+          (key === 'href' && node.tagName === 'a' && linkKind(value) === 'local')
+            ? value
+            : defaultUrlTransform(value)
+        }
+      />
+    </>
   );
 });
 
@@ -287,7 +349,9 @@ function captureScrollTop(scroller: HTMLElement, content: HTMLElement) {
   const range = scroller.scrollHeight - scroller.clientHeight;
   const progress = range > 0 ? Math.max(0, Math.min(1, scroller.scrollTop / range)) : 0;
   const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
-  const blocks = Array.from(content.children);
+  const blocks = Array.from(content.children).filter(
+    (child) => !child.classList.contains('reader-frontmatter'),
+  );
   const index = blocks.findIndex((block) => block.getBoundingClientRect().bottom > viewportTop);
   const block = blocks[index];
   const bounds = block?.getBoundingClientRect();
@@ -319,12 +383,13 @@ function captureScrollTop(scroller: HTMLElement, content: HTMLElement) {
 function Reader(props: {
   documentId: string;
   tree: Root | null | undefined;
+  frontmatter?: FrontmatterData | null;
   split?: boolean;
   headingTarget(target: MarkdownHeadingTarget | null): void;
   scrollHandoff: ScrollTopHandoff;
 }): React.ReactElement {
   const t = useTranslation();
-  const { documentId, tree, split, headingTarget, scrollHandoff } = props;
+  const { documentId, tree, frontmatter, split, headingTarget, scrollHandoff } = props;
   const paneRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
@@ -373,7 +438,7 @@ function Reader(props: {
         aria-label={t('markdownReadingArea')}
       >
         <div className="reader" ref={readerRef} style={{ maxWidth: 'var(--reading-width, 100%)' }}>
-          <MarkdownContent tree={tree} documentId={documentId} />
+          <MarkdownContent tree={tree} frontmatter={frontmatter} documentId={documentId} />
         </div>
       </div>
     </div>

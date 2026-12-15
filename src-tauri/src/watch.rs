@@ -2,24 +2,292 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter, EventTarget};
 
-use crate::error::{FileError, FileErrorCode};
+use crate::error::FileError;
 
-/// Watches parent directories so atomic replacements at a document path are
-/// still observable. Each window supplies the paths of its current tabs.
+/// Watches subscribed document paths for external edits and atomic replacements.
+/// Each window supplies the paths of its current tabs.
+///
+/// On Windows, `ReadDirectoryChangesW` holds an OS directory handle that blocks
+/// moving or renaming the watched directory (and its ancestors) from both the
+/// app and Windows Explorer. Windows therefore polls subscribed file metadata
+/// directly without retaining any directory or file handles.
 pub struct WatchService {
     backend: Mutex<WatchBackend>,
     windows: Arc<Mutex<WindowPaths>>,
 }
 
 type WindowPaths = HashMap<String, HashSet<PathBuf>>;
+type ChangeCallback = Arc<dyn Fn(&Path, &[String]) + Send + Sync>;
 
-struct WatchBackend {
-    watcher: RecommendedWatcher,
-    directories: HashSet<PathBuf>,
+fn dispatch_path_change(
+    subscribed: &Mutex<WindowPaths>,
+    on_change: &(impl Fn(&Path, &[String]) + ?Sized),
+    path: &Path,
+) {
+    let targets: Vec<_> = subscribed
+        .lock()
+        .expect("watch windows poisoned")
+        .iter()
+        .filter(|(_, paths)| paths.contains(path))
+        .map(|(label, _)| label.clone())
+        .collect();
+    if !targets.is_empty() {
+        on_change(path, &targets);
+    }
 }
+
+#[cfg(not(target_os = "windows"))]
+mod native_backend {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+    use super::{ChangeCallback, WindowPaths, dispatch_path_change};
+    use crate::error::{FileError, FileErrorCode};
+
+    pub(super) struct WatchBackend {
+        watcher: RecommendedWatcher,
+        pub(super) directories: HashSet<PathBuf>,
+    }
+
+    impl WatchBackend {
+        pub(super) fn new(
+            subscribed: Arc<Mutex<WindowPaths>>,
+            on_change: ChangeCallback,
+        ) -> Result<Self, FileError> {
+            let watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+                let Ok(event) = res else { return };
+                if !matches!(
+                    event.kind,
+                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+                ) {
+                    return;
+                }
+                for path in event.paths {
+                    dispatch_path_change(&subscribed, on_change.as_ref(), &path);
+                }
+            })
+            .map_err(|e| {
+                FileError::new(FileErrorCode::Unknown, format!("watcher init: {e}"), true)
+            })?;
+            Ok(Self {
+                watcher,
+                directories: HashSet::new(),
+            })
+        }
+
+        pub(super) fn sync(&mut self, _paths: &HashSet<PathBuf>, needed: &HashSet<PathBuf>) {
+            let added: Vec<_> = needed.difference(&self.directories).cloned().collect();
+            let removed: Vec<_> = self.directories.difference(needed).cloned().collect();
+            for directory in added {
+                match self.watcher.watch(&directory, RecursiveMode::NonRecursive) {
+                    Ok(()) => {
+                        self.directories.insert(directory);
+                    }
+                    Err(error) => {
+                        eprintln!("watch unavailable for {}: {error}", directory.display())
+                    }
+                }
+            }
+            for directory in removed {
+                match self.watcher.unwatch(&directory) {
+                    Ok(()) => {
+                        self.directories.remove(&directory);
+                    }
+                    Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => {
+                        self.directories.remove(&directory);
+                    }
+                    Err(error) => eprintln!("unwatch failed for {}: {error}", directory.display()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+mod poll_backend {
+    use std::collections::{HashMap, HashSet};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, SystemTime};
+
+    use super::{ChangeCallback, WindowPaths, dispatch_path_change};
+    use crate::error::FileError;
+
+    const POLL_INTERVAL: Duration = Duration::from_millis(150);
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum FileSnapshot {
+        Missing,
+        Present {
+            is_file: bool,
+            len: u64,
+            modified: Option<SystemTime>,
+            created: Option<SystemTime>,
+            #[cfg(unix)]
+            inode: u64,
+        },
+    }
+
+    fn snapshot_file(path: &Path) -> FileSnapshot {
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                #[cfg(unix)]
+                let inode = {
+                    use std::os::unix::fs::MetadataExt;
+                    meta.ino()
+                };
+                FileSnapshot::Present {
+                    is_file: meta.is_file(),
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    created: meta.created().ok(),
+                    #[cfg(unix)]
+                    inode,
+                }
+            }
+            Err(_) => FileSnapshot::Missing,
+        }
+    }
+
+    struct PollState {
+        snapshots: HashMap<PathBuf, FileSnapshot>,
+        stopped: bool,
+    }
+
+    pub(super) struct PollBackend {
+        shared: Arc<(Mutex<PollState>, Condvar)>,
+        worker: Option<JoinHandle<()>>,
+        pub(super) directories: HashSet<PathBuf>,
+    }
+
+    impl PollBackend {
+        pub(super) fn new(
+            subscribed: Arc<Mutex<WindowPaths>>,
+            on_change: ChangeCallback,
+        ) -> Result<Self, FileError> {
+            let shared = Arc::new((
+                Mutex::new(PollState {
+                    snapshots: HashMap::new(),
+                    stopped: false,
+                }),
+                Condvar::new(),
+            ));
+            let thread_shared = Arc::clone(&shared);
+            let worker = thread::Builder::new()
+                .name("mivark-watch-poll".into())
+                .spawn(move || poll_loop(&thread_shared, &subscribed, on_change))
+                .expect("watch poll thread spawn");
+            Ok(Self {
+                shared,
+                worker: Some(worker),
+                directories: HashSet::new(),
+            })
+        }
+
+        pub(super) fn sync(&mut self, paths: &HashSet<PathBuf>, needed: &HashSet<PathBuf>) {
+            self.directories = needed.clone();
+            let (lock, cvar) = &*self.shared;
+            let mut state = lock.lock().expect("watch poll state poisoned");
+            state.snapshots.retain(|path, _| paths.contains(path));
+            let was_empty = state.snapshots.is_empty();
+            for path in paths {
+                state
+                    .snapshots
+                    .entry(path.clone())
+                    .or_insert_with(|| snapshot_file(path));
+            }
+            if was_empty && !state.snapshots.is_empty() {
+                cvar.notify_all();
+            }
+        }
+    }
+
+    impl Drop for PollBackend {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*self.shared;
+            {
+                let mut state = lock.lock().expect("watch poll state poisoned");
+                state.stopped = true;
+            }
+            cvar.notify_all();
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn poll_loop(
+        shared: &Arc<(Mutex<PollState>, Condvar)>,
+        subscribed: &Arc<Mutex<WindowPaths>>,
+        on_change: ChangeCallback,
+    ) {
+        let (lock, cvar) = &**shared;
+        loop {
+            let entries: Vec<(PathBuf, FileSnapshot)> = {
+                let mut state = lock.lock().expect("watch poll state poisoned");
+                while !state.stopped && state.snapshots.is_empty() {
+                    state = cvar.wait(state).expect("watch poll state poisoned");
+                }
+                if state.stopped {
+                    return;
+                }
+                let (next_state, _) = cvar
+                    .wait_timeout(state, POLL_INTERVAL)
+                    .expect("watch poll state poisoned");
+                state = next_state;
+                if state.stopped {
+                    return;
+                }
+                state
+                    .snapshots
+                    .iter()
+                    .map(|(path, snap)| (path.clone(), snap.clone()))
+                    .collect()
+            };
+
+            let mut changed = Vec::new();
+            for (path, previous) in entries {
+                let current = snapshot_file(&path);
+                if current != previous {
+                    changed.push((path, previous, current));
+                }
+            }
+
+            if changed.is_empty() {
+                continue;
+            }
+
+            let mut confirmed = Vec::new();
+            {
+                let mut state = lock.lock().expect("watch poll state poisoned");
+                if state.stopped {
+                    return;
+                }
+                for (path, previous, current) in changed {
+                    if state.snapshots.get(&path) == Some(&previous) {
+                        state.snapshots.insert(path.clone(), current);
+                        confirmed.push(path);
+                    }
+                }
+            }
+
+            for path in confirmed {
+                dispatch_path_change(subscribed, on_change.as_ref(), &path);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+use native_backend::WatchBackend;
+#[cfg(target_os = "windows")]
+use poll_backend::PollBackend as WatchBackend;
 
 impl WatchService {
     pub fn new(app: AppHandle) -> Result<Self, FileError> {
@@ -35,37 +303,12 @@ impl WatchService {
     }
 
     fn with_callback(
-        on_change: impl Fn(&Path, &[String]) + Send + 'static,
+        on_change: impl Fn(&Path, &[String]) + Send + Sync + 'static,
     ) -> Result<Self, FileError> {
         let windows = Arc::new(Mutex::new(WindowPaths::new()));
-        let subscribed = windows.clone();
-        let watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            let Ok(event) = res else { return };
-            if !matches!(
-                event.kind,
-                EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-            ) {
-                return;
-            }
-            for path in event.paths {
-                let targets: Vec<_> = subscribed
-                    .lock()
-                    .expect("watch windows poisoned")
-                    .iter()
-                    .filter(|(_, paths)| paths.contains(&path))
-                    .map(|(label, _)| label.clone())
-                    .collect();
-                if !targets.is_empty() {
-                    on_change(&path, &targets);
-                }
-            }
-        })
-        .map_err(|e| FileError::new(FileErrorCode::Unknown, format!("watcher init: {e}"), true))?;
+        let backend = WatchBackend::new(Arc::clone(&windows), Arc::new(on_change))?;
         Ok(Self {
-            backend: Mutex::new(WatchBackend {
-                watcher,
-                directories: HashSet::new(),
-            }),
+            backend: Mutex::new(backend),
             windows,
         })
     }
@@ -82,7 +325,7 @@ impl WatchService {
         if !is_live() {
             return Vec::new();
         }
-        let (added, needed) = {
+        let (added, active_paths, needed) = {
             let mut windows = self.windows.lock().expect("watch windows poisoned");
             let added = match windows.get(label) {
                 Some(previous) => paths.difference(previous).cloned().collect(),
@@ -93,47 +336,20 @@ impl WatchService {
             } else {
                 windows.insert(label.to_owned(), paths);
             }
-            let needed = windows
-                .values()
-                .flatten()
+            let active_paths = windows.values().flatten().cloned().collect::<HashSet<_>>();
+            let needed = active_paths
+                .iter()
                 .filter_map(|path| path.parent().map(Path::to_path_buf))
                 .collect::<HashSet<_>>();
-            (added, needed)
+            (added, active_paths, needed)
         };
-        // notify may wait for callbacks while updating its directories. The
-        // callback can read window paths without taking the backend lock.
-        backend.sync_directories(&needed);
+        // Callbacks read window paths without taking the backend lock.
+        backend.sync(&active_paths, &needed);
         added
     }
 
     pub fn remove_window(&self, label: &str) {
         self.sync_window(label, HashSet::new(), || true);
-    }
-}
-
-impl WatchBackend {
-    fn sync_directories(&mut self, needed: &HashSet<PathBuf>) {
-        let added: Vec<_> = needed.difference(&self.directories).cloned().collect();
-        let removed: Vec<_> = self.directories.difference(needed).cloned().collect();
-        for directory in added {
-            match self.watcher.watch(&directory, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    self.directories.insert(directory);
-                }
-                Err(error) => eprintln!("watch unavailable for {}: {error}", directory.display()),
-            }
-        }
-        for directory in removed {
-            match self.watcher.unwatch(&directory) {
-                Ok(()) => {
-                    self.directories.remove(&directory);
-                }
-                Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => {
-                    self.directories.remove(&directory);
-                }
-                Err(error) => eprintln!("unwatch failed for {}: {error}", directory.display()),
-            }
-        }
     }
 }
 
@@ -329,5 +545,66 @@ mod tests {
         assert!(watcher.sync_window("main", paths, || false).is_empty());
         assert!(directories(&watcher).is_empty());
         assert!(watcher.windows.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn moving_a_watched_directory_succeeds_while_documents_are_subscribed() {
+        let root = TestDirectory::new();
+        let source_dir = root.0.join("folder-a");
+        let target_parent = root.0.join("folder-b");
+        fs::create_dir(&source_dir).unwrap();
+        fs::create_dir(&target_parent).unwrap();
+        let doc = source_dir.join("note.md");
+        fs::write(&doc, b"hello").unwrap();
+
+        let (watcher, _receive) = observer();
+        update(&watcher, "main", &[&doc]);
+
+        let moved_dir = target_parent.join("folder-a");
+        crate::files::rename_exclusive(&source_dir, &moved_dir).unwrap();
+        assert!(!source_dir.exists());
+        assert!(moved_dir.join("note.md").is_file());
+        #[cfg(target_os = "windows")]
+        expect_event(&_receive, &doc, None, &["main"]);
+    }
+
+    #[test]
+    fn poll_backend_detects_replacements_and_directory_moves_without_locking() {
+        let root = TestDirectory::new();
+        let sub = root.0.join("sub");
+        let dest_parent = root.0.join("dest");
+        fs::create_dir(&sub).unwrap();
+        fs::create_dir(&dest_parent).unwrap();
+        let doc = sub.join("poll.md");
+        fs::write(&doc, b"v1").unwrap();
+
+        let windows = Arc::new(Mutex::new(WindowPaths::new()));
+        let (send, receive) = mpsc::channel();
+        let mut backend = poll_backend::PollBackend::new(
+            Arc::clone(&windows),
+            Arc::new(move |path, targets| {
+                let _ = send.send(Observation {
+                    path: path.to_owned(),
+                    windows: targets.to_vec(),
+                    bytes: fs::read(path).ok(),
+                });
+            }),
+        )
+        .unwrap();
+
+        let paths = HashSet::from([doc.clone()]);
+        let dirs = HashSet::from([sub.clone()]);
+        windows.lock().unwrap().insert("main".into(), paths.clone());
+        backend.sync(&paths, &dirs);
+
+        replace(&doc, b"v2-updated");
+        expect_event(&receive, &doc, Some(b"v2-updated"), &["main"]);
+
+        let moved = dest_parent.join("sub");
+        crate::files::rename_exclusive(&sub, &moved).unwrap();
+        expect_event(&receive, &doc, None, &["main"]);
+
+        windows.lock().unwrap().clear();
+        backend.sync(&HashSet::new(), &HashSet::new());
     }
 }
