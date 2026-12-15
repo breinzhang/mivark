@@ -10,8 +10,8 @@
 
 export type ImageResolver = (src: string) => Promise<string | null>;
 
-/** Anything with a scheme (http:, data:, mdasset:, `C:` paths, …) is left alone. */
-const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+/** Anything with a URL scheme (http:, data:, mdasset:, …) is left alone; Windows drive paths still resolve. */
+const HAS_SCHEME = /^(?![a-zA-Z]:[/\\])[a-zA-Z][a-zA-Z0-9+.-]*:/;
 /** Marks an img whose current relative src was already resolved. */
 const RESOLVED_ATTR = 'data-mivark-asset-src';
 /** Marks an img whose literal src has a resolution request in flight. */

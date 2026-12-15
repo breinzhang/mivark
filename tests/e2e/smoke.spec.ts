@@ -478,8 +478,14 @@ test('JSON can be edited, replaced, previewed before saving, and saved with inva
 
 test('a new JSON tab explicitly saves incomplete text as JSON and reopens it', async ({ page }) => {
   await page.goto('/?chrome=windows');
+  await page.waitForFunction(() => '__mivark' in window);
   await page.getByRole('menuitem', { name: '文件', exact: true }).click();
-  await page.getByRole('menubar').getByText('新建 JSON', { exact: true }).click();
+  await expect(page.getByRole('menubar').getByText('新建 JSON', { exact: true })).toHaveCount(0);
+  await page.evaluate(() =>
+    (
+      window as unknown as { __mivark: { runMenuAction(action: string): Promise<void> } }
+    ).__mivark.runMenuAction('new-json'),
+  );
   const editor = page.getByRole('textbox', { name: 'JSON 原文' });
   await expect(editor).toContainText('{}');
   const unfinished = '{"中文":';

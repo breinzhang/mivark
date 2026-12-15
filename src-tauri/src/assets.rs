@@ -112,7 +112,12 @@ impl AssetRegistry {
         }
         let raw = Path::new(reference);
         let canonical = if raw.is_absolute() {
-            ensure_authorized(raw)?
+            let decoded = crate::paths::percent_decode(reference);
+            if decoded != reference && !raw.exists() {
+                ensure_authorized(Path::new(&decoded))?
+            } else {
+                ensure_authorized(raw)?
+            }
         } else {
             let decoded = crate::paths::percent_decode(reference);
             let raw = Path::new(&decoded);
@@ -136,7 +141,14 @@ impl AssetRegistry {
                 )
             })?;
             let root = document.parent().expect("bound document has a parent");
-            let joined = root.join(raw);
+            let joined =
+                crate::paths::join_relative_within_root(root, &decoded).ok_or_else(|| {
+                    FileError::new(
+                        FileErrorCode::AssetOutsideRoot,
+                        crate::locale::detail("referenceOutsideRoot", reference),
+                        false,
+                    )
+                })?;
             let canonical = crate::paths::canonicalize_lenient(&joined)?;
             // Containment check AFTER canonicalization (symlink/`..` escape guard).
             if !canonical.starts_with(root) {
@@ -406,6 +418,72 @@ mod tests {
             .unwrap_err();
         assert_eq!(err2.code, FileErrorCode::NotAuthorized);
         let _ = Arc::new(()); // keep import used on all platforms
+    }
+
+    #[test]
+    fn absolute_references_decode_percent_encoded_spaces_and_preserve_authorization() {
+        let (dir, pathreg, assets) = setup("abs_encoded");
+        let space_dir = dir.join("my folder");
+        std::fs::create_dir_all(&space_dir).unwrap();
+        let img = space_dir.join("my pic.png");
+        let literal_pct_img = space_dir.join("literal%20pic.png");
+        let png = b"\x89PNG\r\n\x1a\n12345678";
+        std::fs::write(&img, png).unwrap();
+        std::fs::write(&literal_pct_img, png).unwrap();
+
+        pathreg.authorize(&space_dir).unwrap();
+        let encoded_ref = img.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+        let info = assets
+            .register("d_abs", &encoded_ref, |p| pathreg.ensure_authorized(p))
+            .unwrap();
+        assert_eq!(info.mime, "image/png");
+        let entry = assets.lookup("d_abs", &info.asset_id).unwrap();
+        assert_eq!(AssetRegistry::verified_bytes(&entry).unwrap(), png);
+
+        // Literal %20 in an unencoded local path still resolves directly.
+        let literal_info = assets
+            .register("d_abs", &literal_pct_img.to_string_lossy(), |p| {
+                pathreg.ensure_authorized(p)
+            })
+            .unwrap();
+        assert_eq!(literal_info.mime, "image/png");
+
+        // Percent-encoded unauthorized absolute path must remain NotAuthorized.
+        let err = assets.register("d_abs", &encoded_ref, no_auth).unwrap_err();
+        assert_eq!(err.code, FileErrorCode::NotAuthorized);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_level_relative_image_references_resolve_and_block_escape() {
+        let (dir, pathreg, assets) = setup("nested_img");
+        let nested = dir.join("assets").join("diagrams");
+        std::fs::create_dir_all(&nested).unwrap();
+        let img = nested.join("flow.png");
+        let png = b"\x89PNG\r\n\x1a\n12345678";
+        std::fs::write(&img, png).unwrap();
+        let doc = dir.join("doc.md");
+        std::fs::write(&doc, b"# doc").unwrap();
+
+        let doc_canon = pathreg.authorize(&doc).unwrap();
+        assets.bind_root("d_nested", &doc_canon).unwrap();
+        for reference in [
+            "assets/diagrams/flow.png",
+            "./assets/diagrams/flow.png",
+            "assets\\diagrams\\flow.png",
+        ] {
+            let info = assets
+                .register("d_nested", reference, |p| pathreg.ensure_authorized(p))
+                .unwrap();
+            assert_eq!(info.mime, "image/png");
+        }
+        let err = assets
+            .register("d_nested", "assets/../../outside.png", |p| {
+                pathreg.ensure_authorized(p)
+            })
+            .unwrap_err();
+        assert_eq!(err.code, FileErrorCode::AssetOutsideRoot);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,12 +1,14 @@
 import type { Heading, Root } from 'mdast';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
+import { parseFrontmatter, type FrontmatterData } from './frontmatter';
 import { slugHeadingText, splitFrontmatter, type MarkdownHeading } from './headings';
 import { readerRemarkPlugins, type MdastLikeNode } from './markdownPlugins';
 
 export interface PreparedMarkdown {
   tree: Root;
   headings: MarkdownHeading[];
+  frontmatter: FrontmatterData | null;
 }
 
 const processor = unified().use(remarkParse).use(readerRemarkPlugins);
@@ -21,8 +23,10 @@ function headingText(node: MdastLikeNode): string {
 }
 
 export function prepareMarkdown(text: string): PreparedMarkdown {
-  const tree = processor.runSync(processor.parse(text)) as Root;
-  const headerEnd = splitFrontmatter(text).headerRaw.length;
+  const { headerRaw, body } = splitFrontmatter(text);
+  const frontmatter = parseFrontmatter(headerRaw);
+  const headerLineOffset = headerRaw ? headerRaw.split('\n').length - 1 : 0;
+  const tree = processor.runSync(processor.parse(body), body) as Root;
   const used = new Set<string>();
   const nextSuffix = new Map<string, number>();
   const headings: MarkdownHeading[] = [];
@@ -35,9 +39,7 @@ export function prepareMarkdown(text: string): PreparedMarkdown {
 
     const heading = node as unknown as Heading;
     const position = heading.position?.start;
-    // The display tree is left intact. The rich editor hides the YAML block,
-    // so YAML text interpreted as Setext by Reader is outside the outline.
-    if (!position || (position.offset ?? 0) < headerEnd) return;
+    if (!position) return;
 
     const plainText = headingText(node);
     const base = slugHeadingText(plainText);
@@ -50,7 +52,7 @@ export function prepareMarkdown(text: string): PreparedMarkdown {
       id,
       title: plainText.trim().replace(/\s+/g, ' '),
       level: heading.depth,
-      line: position.line,
+      line: position.line + headerLineOffset,
     });
     heading.data = {
       ...heading.data,
@@ -62,5 +64,5 @@ export function prepareMarkdown(text: string): PreparedMarkdown {
     };
   };
   visit(tree as unknown as MdastLikeNode);
-  return { tree, headings };
+  return { tree, headings, frontmatter };
 }

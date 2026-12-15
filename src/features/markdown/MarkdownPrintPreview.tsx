@@ -130,7 +130,12 @@ export function MarkdownPrintPreview({
           <Suspense fallback={null}>
             {tree && (
               <div data-print-content="">
-                <MarkdownContent documentId={snapshot.documentId} tree={tree} print />
+                <MarkdownContent
+                  documentId={snapshot.documentId}
+                  tree={tree}
+                  frontmatter={prepared?.result?.frontmatter}
+                  print
+                />
               </div>
             )}
           </Suspense>

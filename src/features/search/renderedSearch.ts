@@ -8,7 +8,7 @@ import {
   type SearchMatch,
 } from './indexedSearch';
 
-const BLOCK = 'p, h1, h2, h3, h4, h5, h6, li, td, th, pre, blockquote';
+const BLOCK = 'p, h1, h2, h3, h4, h5, h6, li, td, th, pre, blockquote, dt, dd';
 const EXCLUDED = 'svg, [hidden], .img-placeholder';
 
 type PaintMatches = (matches: Range[], active?: Range) => void;

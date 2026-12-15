@@ -745,7 +745,7 @@ pub fn resolve_relative_target(
             let Some(parent) = base.parent().filter(|parent| parent.is_absolute()) else {
                 return Ok(None);
             };
-            parent.join(target)
+            crate::paths::join_relative_path(parent, &decoded)
         }
     };
     let canonical = canonicalize_lenient(&joined)?;
@@ -1961,6 +1961,49 @@ mod tests {
                 dir.join("sub").canonicalize().unwrap().join("missing.md")
             ))
         );
+
+        // Multi-level relative paths (both forward-slash and Windows backslash) resolve reliably.
+        let deep_doc_dir = dir.join("level1").join("level2");
+        let target_dir = dir.join("shared").join("guides");
+        std::fs::create_dir_all(&deep_doc_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let deep_doc = deep_doc_dir.join("index.md");
+        let target_doc = target_dir.join("intro.md");
+        let nested_child_dir = deep_doc_dir.join("child").join("nested");
+        std::fs::create_dir_all(&nested_child_dir).unwrap();
+        let nested_child = nested_child_dir.join("leaf.md");
+        std::fs::write(&deep_doc, b"# deep").unwrap();
+        std::fs::write(&target_doc, b"# target").unwrap();
+        std::fs::write(&nested_child, b"# leaf").unwrap();
+        let deep_doc_canon = deep_doc.canonicalize().unwrap();
+        let target_doc_canon = target_doc.canonicalize().unwrap();
+        let nested_child_canon = nested_child.canonicalize().unwrap();
+
+        for reference in [
+            "../../shared/guides/intro.md",
+            "../../shared/guides/intro.md#overview",
+            r"..\..\shared\guides\intro.md",
+        ] {
+            assert_eq!(
+                resolve_relative_target(join(deep_doc_canon.clone()), reference.to_string())
+                    .unwrap(),
+                Some(join(target_doc_canon.clone())),
+                "failed to resolve multi-level parent reference: {reference}"
+            );
+        }
+        for reference in [
+            "child/nested/leaf.md",
+            "./child/nested/leaf.md",
+            r"child\nested\leaf.md",
+            r".\child\nested\leaf.md",
+        ] {
+            assert_eq!(
+                resolve_relative_target(join(deep_doc_canon.clone()), reference.to_string())
+                    .unwrap(),
+                Some(join(nested_child_canon.clone())),
+                "failed to resolve multi-level child reference: {reference}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

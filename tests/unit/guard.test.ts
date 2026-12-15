@@ -28,6 +28,13 @@ describe('splitFrontmatter', () => {
     expect(body).toBe(full);
   });
 
+  it('stops empty frontmatter at the first closing delimiter even when a horizontal rule follows', () => {
+    const full = '---\r\n---\r\n\r\n# Heading\r\n\r\n---\r\n';
+    const { headerRaw, body } = splitFrontmatter(full);
+    expect(headerRaw).toBe('---\r\n---\r\n');
+    expect(body).toBe('\r\n# Heading\r\n\r\n---\r\n');
+  });
+
   it('returns body unchanged when there is no frontmatter', () => {
     expect(splitFrontmatter('# hi').body).toBe('# hi');
   });
@@ -120,6 +127,32 @@ describe('assessRichEditEligibility (round-trip comparison)', () => {
     const serialized = '-   a\n-   b\n'; // different spacing, same AST
     const guard = assessRichEditEligibility(original, { serializedBody: serialized });
     expect(guard.semanticEquivalent).toBe(true);
+  });
+
+  it('requires multi-level Windows backslash links to keep their resolved target on round-trip', () => {
+    const original = '[L](..\\..\\shared\\intro.md#sec)\n\nSecond paragraph.\n';
+    const preserved = '[L](../../shared/intro.md#sec)\n\nSecond paragraph.\n';
+    const corrupted = '[L](....\\shared\\intro.md#sec)\n\nSecond paragraph.\n';
+
+    expect(
+      assessRichEditEligibility(original, { serializedBody: preserved }).semanticEquivalent,
+    ).toBe(true);
+    const denied = assessRichEditEligibility(original, { serializedBody: corrupted });
+    expect(denied.semanticEquivalent).toBe(false);
+    expect(denied.allowed).toBe(false);
+  });
+
+  it('normalizes UNC links consistently on round-trip and still denies corrupted extra backslashes', () => {
+    const original = '[Doc](\\\\server\\share\\readme.md#top)\n';
+    const normalized = '[Doc](file://server/share/readme.md#top)\n';
+    const corrupted = '[Doc](\\\\\\server\\share\\readme.md#top)\n';
+
+    expect(
+      assessRichEditEligibility(original, { serializedBody: normalized }).semanticEquivalent,
+    ).toBe(true);
+    const denied = assessRichEditEligibility(original, { serializedBody: corrupted });
+    expect(denied.semanticEquivalent).toBe(false);
+    expect(denied.allowed).toBe(false);
   });
 });
 

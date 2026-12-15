@@ -3,6 +3,7 @@ import { describeFileError } from '../../shared/errors';
 import { absolutePath } from '../../shared/fileActions';
 import { invoke } from '../../shared/ipc';
 import { isFileError } from '../../shared/types';
+export { isWindowsBackslashPath, normalizeWindowsBackslashPath } from './markdownPlugins';
 
 export const externalLink = /^(https?:|mailto:)/i;
 const scheme = /^[a-z][a-z0-9+.-]*:/i;

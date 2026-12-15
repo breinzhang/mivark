@@ -42,7 +42,30 @@ export function findMarkdownHeading(
 
 /** Keep the same leading YAML boundary as the rich editor. */
 export function splitFrontmatter(full: string): { headerRaw: string; body: string } {
-  const match = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(full);
-  const end = match?.[0].length ?? 0;
-  return { headerRaw: full.slice(0, end), body: full.slice(end) };
+  const firstBreak = full.indexOf('\n');
+  if (firstBreak === -1) return { headerRaw: '', body: full };
+
+  const firstEnd = firstBreak > 0 && full[firstBreak - 1] === '\r' ? firstBreak - 1 : firstBreak;
+  if (!/^---[ \t]*$/.test(full.slice(0, firstEnd))) {
+    return { headerRaw: '', body: full };
+  }
+
+  let lineStart = firstBreak + 1;
+  while (lineStart < full.length) {
+    const lineBreak = full.indexOf('\n', lineStart);
+    const lineEnd =
+      lineBreak === -1
+        ? full.length
+        : lineBreak > lineStart && full[lineBreak - 1] === '\r'
+          ? lineBreak - 1
+          : lineBreak;
+    if (/^---[ \t]*$/.test(full.slice(lineStart, lineEnd))) {
+      const end = lineBreak === -1 ? full.length : lineBreak + 1;
+      return { headerRaw: full.slice(0, end), body: full.slice(end) };
+    }
+    if (lineBreak === -1) break;
+    lineStart = lineBreak + 1;
+  }
+
+  return { headerRaw: '', body: full };
 }

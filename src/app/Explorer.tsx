@@ -198,6 +198,7 @@ interface TreeState {
   reveal: { path: string } | null;
   revealChildren: ReadonlyMap<string, string>;
   draggingPath: string | null;
+  cutPath: string | null;
   dropDirectory: string | null;
   yields: ReadonlyMap<string, YieldDirection>;
   dropEdgePath: string | null;
@@ -788,6 +789,7 @@ function TreeRow({
   const editing = tree.editing === entry.path;
   const selected = tree.selected === entry.path;
   const isDraggingSource = tree.draggingPath === entry.path;
+  const isCut = tree.cutPath === entry.path;
   const isDropTarget = tree.dropDirectory === entry.path;
   const yieldDirection = tree.yields.get(entry.path);
   const dropEdge = tree.dropEdgePath === entry.path ? (tree.dropEdge ?? undefined) : undefined;
@@ -835,6 +837,7 @@ function TreeRow({
           data-entry-name={entry.name}
           data-entry-file-kind={entry.fileKind ?? undefined}
           data-dragging-source={isDraggingSource || undefined}
+          data-cut={isCut ? 'true' : undefined}
           data-drop-target={isDropTarget || undefined}
           data-yield={yieldDirection}
           data-drop-edge={dropEdge}
@@ -1571,7 +1574,6 @@ export default function Explorer({
     if (entry.isDir)
       items.push(
         { label: t('newFile'), run: () => create('markdown') },
-        { label: t('newJson'), run: () => create('json') },
         { label: t('newFolder'), run: () => create('directory') },
       );
     if (entry.isDir && onSearchFolder)
@@ -1637,6 +1639,29 @@ export default function Explorer({
           }),
       });
   }
+
+  const copySelected = () => {
+    if (!selected || selected.path === root) return false;
+    setClipboard({ path: selected.path, cut: false, isDir: selected.isDir });
+    return true;
+  };
+
+  const cutSelected = () => {
+    if (!selected || selected.path === root) return false;
+    setClipboard({ path: selected.path, cut: true, isDir: selected.isDir });
+    return true;
+  };
+
+  const pasteIntoSelected = () => {
+    if (!clipboard || pending) return false;
+    const directory = resolveCreateDirectory(root, selected);
+    void transfer(clipboard.path, directory, clipboard.cut, clipboard.isDir, clipboard.cut);
+    return true;
+  };
+
+  const isEditableTarget = (eventTarget: EventTarget | null) =>
+    eventTarget instanceof Element &&
+    eventTarget.closest('input, textarea, select, [contenteditable="true"]') !== null;
 
   return (
     <aside
@@ -1725,6 +1750,49 @@ export default function Explorer({
           suppressClick.current = false;
           clearSuppressClickTimer();
         }}
+        onKeyDown={(event) => {
+          if (editing || pending || event.nativeEvent.isComposing || isEditableTarget(event.target))
+            return;
+          const mod = (event.ctrlKey || event.metaKey) && !(event.ctrlKey && event.metaKey);
+          const key = event.key.toLowerCase();
+          if (
+            !mod &&
+            !event.altKey &&
+            !event.shiftKey &&
+            key === 'escape' &&
+            !dragging &&
+            clipboard
+          ) {
+            event.preventDefault();
+            setClipboard(null);
+            return;
+          }
+          if (!mod || event.altKey || event.shiftKey) return;
+          if (key === 'c' && copySelected()) {
+            event.preventDefault();
+            event.stopPropagation();
+          } else if (key === 'x' && cutSelected()) {
+            event.preventDefault();
+            event.stopPropagation();
+          } else if (key === 'v' && pasteIntoSelected()) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+        onCopy={(event) => {
+          if (editing || pending || isEditableTarget(event.target)) return;
+          if (window.getSelection()?.toString()) return;
+          if (copySelected()) event.preventDefault();
+        }}
+        onCut={(event) => {
+          if (editing || pending || isEditableTarget(event.target)) return;
+          if (window.getSelection()?.toString()) return;
+          if (cutSelected()) event.preventDefault();
+        }}
+        onPaste={(event) => {
+          if (editing || pending || isEditableTarget(event.target)) return;
+          if (pasteIntoSelected()) event.preventDefault();
+        }}
         onClickCapture={(event) => {
           if (suppressClick.current) {
             event.stopPropagation();
@@ -1760,6 +1828,7 @@ export default function Explorer({
             reveal,
             revealChildren,
             draggingPath: dragFeedback?.sourcePath ?? null,
+            cutPath: clipboard?.cut ? clipboard.path : null,
             dropDirectory,
             yields: dragFeedback?.yields ?? EMPTY_YIELD_MAP,
             dropEdgePath: dragFeedback?.dropEdgePath ?? null,

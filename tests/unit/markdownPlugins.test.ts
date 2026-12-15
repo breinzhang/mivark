@@ -1,8 +1,10 @@
+import { prepareMarkdown } from '../../src/features/markdown/prepareMarkdown';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
 import {
+  recoverWindowsBackslashUrls,
   remarkEmptyLinePlaceholder,
   remarkUnderline,
   type MdastLikeNode,
@@ -84,5 +86,28 @@ describe('remarkEmptyLinePlaceholder', () => {
     expect(breakPara.children!.some((c) => c.type === 'break')).toBe(true);
     const code = tree.children![3]!;
     expect(code).toMatchObject({ type: 'code', value: '<br />' });
+  });
+});
+
+describe('prepareMarkdown link labels', () => {
+  it('scans long backslash runs without repeatedly traversing the label', () => {
+    const source = `[${'\\'.repeat(64_000)}](..\\docs\\file.md)`;
+    const tree = runPlugins(source);
+    const start = performance.now();
+    recoverWindowsBackslashUrls(source, tree);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(tree.children![0]!.children![0]!.url).toBe('../docs/file.md');
+  });
+
+  it('preserves link targets after long backslash runs and escaped brackets', () => {
+    const { tree } = prepareMarkdown(`[${'\\'.repeat(32_000)}](file.md)`);
+    expect(tree.children[0]).toMatchObject({ children: [{ type: 'link', url: 'file.md' }] });
+
+    for (const escaped of ['a\\[b', 'a\\]b']) {
+      const prepared = prepareMarkdown(`[${escaped}](..\\docs\\file.md)`);
+      expect(prepared.tree.children[0]).toMatchObject({
+        children: [{ type: 'link', url: '../docs/file.md' }],
+      });
+    }
   });
 });

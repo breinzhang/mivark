@@ -308,15 +308,16 @@ describe('TitleBar and MenuBar integration', () => {
 
     // No open document yet: save actions are disabled, close-tab is enabled because welcome tab is open.
     await user.click(within(menubar).getByRole('menuitem', { name: '文件' }));
+    expect(within(menubar).queryByRole('menuitem', { name: '新建 JSON' })).toBeNull();
     expect(within(menubar).getByRole('menuitem', { name: '保存' })).toBeDisabled();
     expect(within(menubar).getByRole('menuitem', { name: '另存为…' })).toBeDisabled();
     expect(within(menubar).getByRole('menuitem', { name: '全部保存' })).toBeDisabled();
     expect(within(menubar).getByRole('menuitem', { name: '关闭文件夹' })).toBeDisabled();
 
-    // New JSON updates title and enables save actions.
-    await user.click(within(menubar).getByRole('menuitem', { name: '新建 JSON' }));
+    // New file updates title and enables save actions.
+    await user.click(within(menubar).getByRole('menuitem', { name: '新建文件' }));
     await waitFor(() => {
-      expect(within(titlebar).getByText('未命名.json')).toBeInTheDocument();
+      expect(within(titlebar).getByText('未命名')).toBeInTheDocument();
     });
 
     await user.click(within(menubar).getByRole('menuitem', { name: '文件' }));
@@ -505,7 +506,8 @@ describe('TitleBar and MenuBar integration', () => {
     );
 
     await user.click(fileMenuButton);
-    expect(within(menubar).getByRole('menuitem', { name: '新建 JSON' })).toBeInTheDocument();
+    expect(within(menubar).getByRole('menuitem', { name: '新建文件' })).toBeInTheDocument();
+    expect(within(menubar).queryByRole('menuitem', { name: '新建 JSON' })).toBeNull();
 
     await user.click(minimizeBtn);
     expect(windowApiMocks.minimize).toHaveBeenCalledTimes(1);
