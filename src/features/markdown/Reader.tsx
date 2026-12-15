@@ -335,7 +335,9 @@ export const MarkdownContent = memo(function MarkdownContent({
         remarkPlugins={remarkPlugins}
         components={components}
         urlTransform={(value, key, node) =>
-          (key === 'src' && node.tagName === 'img' && isEmbeddedImage(value)) ||
+          (key === 'src' &&
+            node.tagName === 'img' &&
+            (isEmbeddedImage(value) || linkKind(value) === 'local')) ||
           (key === 'href' && node.tagName === 'a' && linkKind(value) === 'local')
             ? value
             : defaultUrlTransform(value)

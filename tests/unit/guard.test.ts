@@ -28,6 +28,13 @@ describe('splitFrontmatter', () => {
     expect(body).toBe(full);
   });
 
+  it('stops empty frontmatter at the first closing delimiter even when a horizontal rule follows', () => {
+    const full = '---\r\n---\r\n\r\n# Heading\r\n\r\n---\r\n';
+    const { headerRaw, body } = splitFrontmatter(full);
+    expect(headerRaw).toBe('---\r\n---\r\n');
+    expect(body).toBe('\r\n# Heading\r\n\r\n---\r\n');
+  });
+
   it('returns body unchanged when there is no frontmatter', () => {
     expect(splitFrontmatter('# hi').body).toBe('# hi');
   });

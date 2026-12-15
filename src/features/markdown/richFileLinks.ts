@@ -14,7 +14,14 @@ import type { EditorView } from '@milkdown/kit/prose/view';
 import { absolutePath, pathName } from '../../shared/fileActions';
 import { invoke } from '../../shared/ipc';
 import { parseToAst } from './guard';
-import { externalLink, fileLinkReference, isWindowsPath, showLinkError } from './fileLinks';
+import {
+  externalLink,
+  fileLinkReference,
+  isWindowsBackslashPath,
+  isWindowsPath,
+  normalizeWindowsBackslashPath,
+  showLinkError,
+} from './fileLinks';
 
 interface MarkdownCandidate {
   isImage: boolean;
@@ -88,6 +95,12 @@ function normalizeTargetReference(destination: string): string {
   const trimmed = destination.trim();
   if (!trimmed) return '';
   if (isWindowsPath(trimmed)) return fileLinkReference(trimmed);
+  if (isWindowsBackslashPath(trimmed)) {
+    return normalizeWindowsBackslashPath(trimmed).replace(
+      /[\s()<>"]/g,
+      (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase(),
+    );
+  }
   if (externalLink.test(trimmed)) return trimmed.replace(/\s+/g, '%20');
   return trimmed.replace(/[\s()<>"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
 }
@@ -186,7 +199,8 @@ function buildReferenceTransaction(
     astNode.position?.end.offset === candidate.raw.length;
 
   const fallbackParsed = splitDestinationAndTitle(candidate.inner);
-  const rawWindowsDestination = isWindowsPath(fallbackParsed.destination);
+  const rawWindowsDestination =
+    isWindowsPath(fallbackParsed.destination) || isWindowsBackslashPath(fallbackParsed.destination);
 
   if (candidate.isImage) {
     if (!rawWindowsDestination && exactAstMatch && astNode && astNode.type === 'image') {

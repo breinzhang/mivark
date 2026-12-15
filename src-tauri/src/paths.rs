@@ -165,6 +165,86 @@ pub fn canonicalize_lenient(raw: &Path) -> Result<PathBuf, FileError> {
     }
 }
 
+/// Join a relative link reference onto a canonical base directory.
+///
+/// On Windows, `std::fs::canonicalize` returns `\\?\` verbatim paths where
+/// Win32 disables `/` separator conversion and `.` / `..` resolution, so
+/// relative segments must be applied lexically onto the base directory.
+pub fn join_relative_path(base_dir: &Path, relative: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        join_windows_relative(base_dir, relative)
+    }
+    #[cfg(not(windows))]
+    {
+        let native = base_dir.join(relative);
+        if !relative.contains('\\') || native.exists() {
+            return native;
+        }
+        base_dir.join(relative.replace('\\', "/"))
+    }
+}
+
+/// Join a relative reference onto an asset root directory without allowing `..`
+/// segments to ascend above `root`. Returns `None` if a segment attempts to
+/// escape `root` or introduces a root/prefix.
+pub fn join_relative_within_root(root: &Path, relative: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut joined = root.to_path_buf();
+        let mut depth: usize = 0;
+        for segment in relative.split(['/', '\\']) {
+            if segment.is_empty() || segment == "." {
+                continue;
+            }
+            if segment == ".." {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+                joined.pop();
+                continue;
+            }
+            joined.push(segment);
+            depth += 1;
+        }
+        Some(joined)
+    }
+    #[cfg(not(windows))]
+    {
+        let candidate = Path::new(relative);
+        if !relative.contains('\\') || root.join(candidate).exists() {
+            return Some(root.join(candidate));
+        }
+        let normalized = relative.replace('\\', "/");
+        let normalized_path = Path::new(&normalized);
+        if normalized_path.has_root() {
+            return None;
+        }
+        Some(root.join(normalized_path))
+    }
+}
+
+#[cfg(windows)]
+fn join_windows_relative(base_dir: &Path, relative: &str) -> PathBuf {
+    let mut joined = base_dir.to_path_buf();
+    let rooted = relative.starts_with('/') || relative.starts_with('\\');
+    if rooted {
+        while joined.pop() {}
+    }
+    for segment in relative.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            joined.pop();
+            continue;
+        }
+        joined.push(segment);
+    }
+    joined
+}
+
 /// Require a regular file (no directories, no fifo fun).
 pub fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
     let meta = std::fs::metadata(path).map_err(|e| io_error(&path.to_string_lossy(), &e))?;

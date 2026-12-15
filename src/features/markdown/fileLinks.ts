@@ -29,6 +29,27 @@ export function isWindowsPath(path: string) {
   return windowsPath.test(path);
 }
 
+const windowsRelativePath = /^\.\.?\\/;
+const nonUrlScheme = /^[a-z][a-z0-9+.-]*:/i;
+
+export function isWindowsBackslashPath(destination: string): boolean {
+  const trimmed = destination.trim();
+  if (!trimmed || !trimmed.includes('\\')) return false;
+  if (externalLink.test(trimmed) || trimmed.startsWith('#')) return false;
+  if (windowsPath.test(trimmed) || windowsRelativePath.test(trimmed)) return true;
+  if (nonUrlScheme.test(trimmed)) return false;
+  // Backslash followed by a path character (not Markdown link syntax punctuation)
+  // indicates a Windows directory separator rather than a CommonMark escape.
+  return /\\[^()<> "'\\]/.test(trimmed);
+}
+
+export function normalizeWindowsBackslashPath(destination: string): string {
+  const trimmed = destination.trim();
+  const unescapedSyntax = trimmed.replace(/\\([()])/g, '$1');
+  if (unescapedSyntax.startsWith('\\\\')) return unescapedSyntax;
+  return unescapedSyntax.replace(/\\+/g, '/');
+}
+
 export function fileLinkReference(path: string) {
   const normalized = isWindowsPath(path) ? absolutePath(path).replaceAll('\\', '/') : path;
   const reference = normalized
