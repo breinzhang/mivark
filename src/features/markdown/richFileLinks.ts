@@ -2,12 +2,13 @@ import { parserCtx } from '@milkdown/kit/core';
 import type { Ctx } from '@milkdown/kit/ctx';
 import { imageBlockSchema } from '@milkdown/kit/component/image-block';
 import { imageSchema } from '@milkdown/kit/preset/commonmark';
-import { InputRule, inputRules } from '@milkdown/kit/prose/inputrules';
-import type { Fragment, Node as ProseNode } from '@milkdown/kit/prose/model';
+import type { Fragment, Mark, Node as ProseNode, Schema } from '@milkdown/kit/prose/model';
 import {
   Plugin,
+  PluginKey,
   TextSelection,
   type EditorState,
+  type Selection,
   type Transaction,
 } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -23,12 +24,16 @@ import {
   showLinkError,
 } from './fileLinks';
 
-interface MarkdownCandidate {
+export interface MarkdownCandidate {
   isImage: boolean;
   start: number;
   raw: string;
   label: string;
   inner: string;
+}
+
+export interface MarkdownReferenceSpan extends MarkdownCandidate {
+  end: number;
 }
 
 function isEscaped(text: string, index: number): boolean {
@@ -67,6 +72,7 @@ function findClosingDestinationParen(text: string, openParen: number): number {
     while (i < text.length) {
       const ch = text[i]!;
       if (ch === '\n' || ch === '\r') return -1;
+      if (ch === '<' && !isEscaped(text, i)) return -1;
       if (ch === '>' && !isEscaped(text, i)) {
         i++;
         break;
@@ -82,8 +88,10 @@ function findClosingDestinationParen(text: string, openParen: number): number {
     if (ch === '\n' || ch === '\r') return -1;
     if (quote !== null) {
       if (ch === quote && !isEscaped(text, i)) {
-        quote = null;
-        afterWhitespace = false;
+        // CommonMark only allows optional whitespace between a closing title quote and `)`.
+        let k = i + 1;
+        while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+        return k < text.length && text[k] === ')' ? k : -1;
       }
       continue;
     }
@@ -134,21 +142,30 @@ function findOpenParenForTrailingClose(text: string, closeParen: number): number
   }
 
   let depth = 0;
+  let noOpenAngleBefore = false;
   for (; i >= 0; i--) {
     const ch = text[i]!;
     if (ch === '\n' || ch === '\r') return -1;
     if (ch !== '>' && ch !== '(' && ch !== ')') continue;
     if (isEscaped(text, i)) continue;
     if (ch === '>' && depth === 0) {
+      if (noOpenAngleBefore) continue;
       // Skip an angle-bracketed destination <...> so unbalanced parens inside it stay inert.
       let j = i - 1;
+      let hitAngleBoundary = false;
       while (j >= 0 && text[j] !== '\n' && text[j] !== '\r') {
         if (text[j] === '<' && !isEscaped(text, j)) {
           i = j;
+          hitAngleBoundary = true;
+          break;
+        }
+        if (text[j] === '>' && !isEscaped(text, j)) {
+          hitAngleBoundary = true;
           break;
         }
         j--;
       }
+      if (!hitAngleBoundary) noOpenAngleBefore = true;
       continue;
     }
     if (ch === ')') {
@@ -214,6 +231,165 @@ export function extractWholeMarkdownReference(text: string): MarkdownCandidate |
     label: text.slice(openBracket + 1, closeBracket),
     inner: text.slice(openParen + 1, closeParen),
   };
+}
+
+export function findMarkdownReferences(text: string): MarkdownReferenceSpan[] {
+  if (!text.includes('](') || !text.includes(')')) return [];
+  const n = text.length;
+  const isEscapedArr = new Uint8Array(n);
+  const matchingOpenBracket = new Int32Array(n).fill(-1);
+  const enclosingOpenParen = new Int32Array(n).fill(-1);
+  const prevDoubleQuote = new Int32Array(n).fill(-1);
+  const prevSingleQuote = new Int32Array(n).fill(-1);
+  const prevOpenAngle = new Int32Array(n).fill(-1);
+  const prevCloseAngle = new Int32Array(n).fill(-1);
+
+  const bracketStack: number[] = [];
+  const parenStack: number[] = [];
+  const openParenHasTitleQuote = new Set<number>();
+  let slashes = 0;
+  let lastDoubleQuote = -1;
+  let lastSingleQuote = -1;
+  let lastOpenAngle = -1;
+  let lastCloseAngle = -1;
+  let hasAnyCloseAngle = false;
+
+  for (let i = 0; i < n; i++) {
+    const ch = text[i]!;
+    const esc = (slashes & 1) === 1;
+    isEscapedArr[i] = esc ? 1 : 0;
+    slashes = ch === '\\' ? slashes + 1 : 0;
+
+    if (ch === '\n' || ch === '\r') {
+      bracketStack.length = 0;
+      parenStack.length = 0;
+      lastDoubleQuote = -1;
+      lastSingleQuote = -1;
+      lastOpenAngle = -1;
+      lastCloseAngle = -1;
+      continue;
+    }
+
+    prevDoubleQuote[i] = lastDoubleQuote;
+    prevSingleQuote[i] = lastSingleQuote;
+    prevOpenAngle[i] = lastOpenAngle;
+    prevCloseAngle[i] = lastCloseAngle;
+
+    if (!esc) {
+      if (ch === '[') {
+        bracketStack.push(i);
+      } else if (ch === ']' && bracketStack.length > 0) {
+        matchingOpenBracket[i] = bracketStack.pop()!;
+      } else if (ch === '(') {
+        parenStack.push(i);
+      } else if (ch === ')' && parenStack.length > 0) {
+        parenStack.pop();
+      } else if (ch === '"') {
+        if (parenStack.length > 0 && i > 0 && (text[i - 1] === ' ' || text[i - 1] === '\t')) {
+          openParenHasTitleQuote.add(parenStack[parenStack.length - 1]!);
+        }
+        lastDoubleQuote = i;
+      } else if (ch === "'") {
+        if (parenStack.length > 0 && i > 0 && (text[i - 1] === ' ' || text[i - 1] === '\t')) {
+          openParenHasTitleQuote.add(parenStack[parenStack.length - 1]!);
+        }
+        lastSingleQuote = i;
+      } else if (ch === '<') {
+        lastOpenAngle = i;
+      } else if (ch === '>') {
+        lastCloseAngle = i;
+        hasAnyCloseAngle = true;
+      }
+    }
+
+    enclosingOpenParen[i] = parenStack.length > 0 ? parenStack[parenStack.length - 1]! : -1;
+  }
+
+  const results: MarkdownReferenceSpan[] = [];
+  const closingByOpen = new Map<number, number>();
+
+  for (let closeParen = 0; closeParen < n; closeParen++) {
+    if (text[closeParen] !== ')' || isEscapedArr[closeParen]) continue;
+    let cursor = closeParen - 1;
+    while (cursor >= 0 && (text[cursor] === ' ' || text[cursor] === '\t')) cursor--;
+    if (cursor < 0) continue;
+
+    if (!isEscapedArr[cursor] && (text[cursor] === '"' || text[cursor] === "'")) {
+      const openQuote = text[cursor] === '"' ? prevDoubleQuote[cursor]! : prevSingleQuote[cursor]!;
+      if (openQuote > 0 && (text[openQuote - 1] === ' ' || text[openQuote - 1] === '\t')) {
+        cursor = openQuote - 1;
+        while (cursor >= 0 && (text[cursor] === ' ' || text[cursor] === '\t')) cursor--;
+      }
+    }
+    if (cursor < 0) continue;
+
+    if (!isEscapedArr[cursor] && text[cursor] === '>') {
+      const openAngle = prevOpenAngle[cursor]!;
+      if (openAngle > 0 && prevCloseAngle[cursor]! < openAngle) {
+        cursor = openAngle - 1;
+        while (cursor >= 0 && (text[cursor] === ' ' || text[cursor] === '\t')) cursor--;
+      }
+    }
+    if (cursor < 0) continue;
+
+    const openParen = enclosingOpenParen[cursor]!;
+    if (openParen < 2 || text[openParen - 1] !== ']' || isEscapedArr[openParen - 1]) continue;
+    const openBracket = matchingOpenBracket[openParen - 1]!;
+    if (openBracket < 0) continue;
+
+    let firstNonWs = openParen + 1;
+    while (firstNonWs < closeParen && (text[firstNonWs] === ' ' || text[firstNonWs] === '\t')) {
+      firstNonWs++;
+    }
+    const startsWithAngle = text[firstNonWs] === '<' && !isEscapedArr[firstNonWs];
+    if (startsWithAngle && !hasAnyCloseAngle) continue;
+
+    // Fast path: without an angle destination or a depth-0 quoted title on this
+    // openParen, enclosingOpenParen already proved paren balance.
+    if (startsWithAngle || openParenHasTitleQuote.has(openParen)) {
+      let verifiedClose = closingByOpen.get(openParen);
+      if (verifiedClose === undefined) {
+        verifiedClose = findClosingDestinationParen(text, openParen);
+        closingByOpen.set(openParen, verifiedClose);
+      }
+      if (verifiedClose !== closeParen) continue;
+    }
+
+    const isImage =
+      openBracket > 0 && text[openBracket - 1] === '!' && !isEscapedArr[openBracket - 1];
+    const start = isImage ? openBracket - 1 : openBracket;
+    const end = closeParen + 1;
+
+    let firstEnclosed = results.length;
+    while (firstEnclosed > 0 && results[firstEnclosed - 1]!.start >= start) {
+      firstEnclosed--;
+    }
+    if (firstEnclosed < results.length) {
+      // Only a link may enclose inner image(s) inside its [label]; never swallow
+      // an inner link or any reference sitting inside the (...) destination.
+      let canEnclose = !isImage;
+      for (let k = firstEnclosed; k < results.length && canEnclose; k++) {
+        const inner = results[k]!;
+        if (!inner.isImage || inner.start < openBracket + 1 || inner.end > openParen - 1) {
+          canEnclose = false;
+        }
+      }
+      if (!canEnclose) continue;
+      results.length = firstEnclosed;
+    }
+    if (results.length > 0 && results[results.length - 1]!.end > start) continue;
+
+    results.push({
+      isImage,
+      start,
+      end,
+      raw: text.slice(start, end),
+      label: text.slice(openBracket + 1, openParen - 1),
+      inner: text.slice(openParen + 1, closeParen),
+    });
+  }
+
+  return results;
 }
 
 function unescapeTitle(raw: string): string {
@@ -294,12 +470,12 @@ function createImageBlockNode(ctx: Ctx, src: string, alt: string, title: string 
 
 function canReplaceWholeParagraphWithImageBlock(
   ctx: Ctx,
-  state: EditorState,
+  doc: ProseNode,
   replaceFrom: number,
   replaceTo: number,
 ): { pos: number; size: number } | null {
-  const $from = state.doc.resolve(replaceFrom);
-  const $to = state.doc.resolve(replaceTo);
+  const $from = doc.resolve(replaceFrom);
+  const $to = doc.resolve(replaceTo);
   if ($from.depth < 1 || !$from.sameParent($to)) return null;
   if ($from.parent.type.name !== 'paragraph') return null;
   if (replaceFrom !== $from.start() || $to.parentOffset !== $to.parent.content.size) return null;
@@ -309,44 +485,55 @@ function canReplaceWholeParagraphWithImageBlock(
   return { pos: $from.before($from.depth), size: $from.parent.nodeSize };
 }
 
-function buildImageTransaction(
+interface ApplyReferenceResult {
+  applied: boolean;
+  replacedWholeBlock: boolean;
+}
+
+function applyImageToTransaction(
   ctx: Ctx,
-  state: EditorState,
+  schema: Schema,
+  tr: Transaction,
   replaceFrom: number,
   replaceTo: number,
   src: string,
   alt: string,
   title: string | null,
-): Transaction {
-  const wholeParagraph = canReplaceWholeParagraphWithImageBlock(ctx, state, replaceFrom, replaceTo);
+  placeCaretAfterBlock: boolean,
+): ApplyReferenceResult {
+  const wholeParagraph = canReplaceWholeParagraphWithImageBlock(
+    ctx,
+    tr.doc,
+    replaceFrom,
+    replaceTo,
+  );
   if (wholeParagraph) {
     const blockNode = createImageBlockNode(ctx, src, alt, title);
-    const tr = state.tr.replaceWith(
-      wholeParagraph.pos,
-      wholeParagraph.pos + wholeParagraph.size,
-      blockNode,
-    );
+    tr.replaceWith(wholeParagraph.pos, wholeParagraph.pos + wholeParagraph.size, blockNode);
     const afterPos = wholeParagraph.pos + blockNode.nodeSize;
     const $after = tr.doc.resolve(Math.min(afterPos, tr.doc.content.size));
-    if (!$after.nodeAfter && state.schema.nodes.paragraph) {
-      tr.insert(afterPos, state.schema.nodes.paragraph.create());
-      tr.setSelection(TextSelection.create(tr.doc, afterPos + 1));
-    } else {
-      tr.setSelection(TextSelection.near($after, 1));
+    if (placeCaretAfterBlock) {
+      if (!$after.nodeAfter && schema.nodes.paragraph) {
+        tr.insert(afterPos, schema.nodes.paragraph.create());
+        tr.setSelection(TextSelection.create(tr.doc, afterPos + 1));
+      } else {
+        tr.setSelection(TextSelection.near($after, 1));
+      }
     }
-    return tr.scrollIntoView();
+    return { applied: true, replacedWholeBlock: true };
   }
   const inlineNode = imageSchema.type(ctx).create({ src, alt, title: title ?? '' });
-  return state.tr.replaceWith(replaceFrom, replaceTo, inlineNode).scrollIntoView();
+  tr.replaceWith(replaceFrom, replaceTo, inlineNode);
+  return { applied: true, replacedWholeBlock: false };
 }
 
 function rewriteFragmentLinkHref(
-  state: EditorState,
+  schema: Schema,
   fragment: Fragment,
   href: string,
   title: string | null,
 ): ProseNode[] {
-  const linkType = state.schema.marks.link!;
+  const linkType = schema.marks.link!;
   const nodes: ProseNode[] = [];
   fragment.forEach((child) => {
     const marks = child.marks.map((mark) =>
@@ -358,12 +545,12 @@ function rewriteFragmentLinkHref(
 }
 
 function applyLinkMarkToFragment(
-  state: EditorState,
+  schema: Schema,
   fragment: Fragment,
   href: string,
   title: string | null,
 ): ProseNode[] | null {
-  const linkType = state.schema.marks.link;
+  const linkType = schema.marks.link;
   if (!linkType || fragment.size === 0) return null;
   const mark = linkType.create({ href, title });
   const nodes: ProseNode[] = [];
@@ -378,14 +565,78 @@ function applyLinkMarkToFragment(
   return valid && nodes.length > 0 ? nodes : null;
 }
 
-function buildReferenceTransaction(
-  ctx: Ctx,
-  state: EditorState,
+const isCodeMark = (mark: Mark) => Boolean(mark.type.spec.code);
+
+function rangeHasMark(
+  doc: ProseNode,
+  from: number,
+  to: number,
+  predicate: (mark: Mark) => boolean,
+): boolean {
+  if (from >= to) return false;
+  let found = false;
+  doc.nodesBetween(from, to, (node) => {
+    if (found) return false;
+    if (node.isInline && node.marks.some(predicate)) {
+      found = true;
+      return false;
+    }
+  });
+  return found;
+}
+
+function hasNestedReferenceViolation(candidate: MarkdownCandidate): boolean {
+  if (findMarkdownReferences(candidate.inner).length > 0) return true;
+  return findMarkdownReferences(candidate.label).some((span) => !span.isImage);
+}
+
+function canConvertDocumentRange(
+  doc: ProseNode,
+  schema: Schema,
   replaceFrom: number,
   replaceTo: number,
   candidate: MarkdownCandidate,
-  fromDocument = false,
-): Transaction | null {
+): boolean {
+  if (replaceFrom < 0 || replaceTo > doc.content.size || replaceFrom >= replaceTo) return false;
+  const $from = doc.resolve(replaceFrom);
+  const $to = doc.resolve(replaceTo);
+  if (!$from.sameParent($to) || $from.parent.type.spec.code) return false;
+
+  const linkType = schema.marks.link;
+  if (linkType && rangeHasMark(doc, replaceFrom, replaceTo, (mark) => mark.type === linkType)) {
+    return false;
+  }
+
+  if (candidate.isImage) {
+    return !rangeHasMark(doc, replaceFrom, replaceTo, isCodeMark);
+  }
+
+  if (!linkType || !$from.parent.type.allowsMarkType(linkType)) return false;
+  const labelFrom = replaceFrom + 1;
+  const labelTo = labelFrom + candidate.label.length;
+  if (labelTo > replaceTo) return false;
+  if (rangeHasMark(doc, replaceFrom, labelFrom, isCodeMark)) return false;
+  if (rangeHasMark(doc, labelTo, replaceTo, isCodeMark)) return false;
+  return true;
+}
+
+function applyReferenceToTransaction(
+  ctx: Ctx,
+  schema: Schema,
+  tr: Transaction,
+  replaceFrom: number,
+  replaceTo: number,
+  candidate: MarkdownCandidate,
+  options: {
+    fromDocument: boolean;
+    allowEmptyImage: boolean;
+    placeCaretAfterBlock: boolean;
+  },
+): ApplyReferenceResult {
+  const notApplied: ApplyReferenceResult = {
+    applied: false,
+    replacedWholeBlock: false,
+  };
   const astBlock = parseToAst(candidate.raw).children.at(-1);
   const astNode =
     astBlock?.type === 'paragraph' && astBlock.children.length === 1
@@ -399,109 +650,541 @@ function buildReferenceTransaction(
   const hasEmbeddedNode = candidate.label.includes('\ufffc');
 
   if (candidate.isImage) {
-    if (hasEmbeddedNode) return null;
+    if (hasEmbeddedNode) return notApplied;
     if (exactAstMatch && astNode && astNode.type === 'image') {
-      return buildImageTransaction(
+      const src = astNode.url ?? '';
+      if (!options.allowEmptyImage && !src.trim()) return notApplied;
+      return applyImageToTransaction(
         ctx,
-        state,
+        schema,
+        tr,
         replaceFrom,
         replaceTo,
-        astNode.url ?? '',
+        src,
         astNode.alt ?? '',
         astNode.title ?? null,
+        options.placeCaretAfterBlock,
       );
     }
+    if (findMarkdownReferences(candidate.inner).length > 0) return notApplied;
     const { destination, title } = splitDestinationAndTitle(candidate.inner);
+    if (!options.allowEmptyImage && !destination) return notApplied;
     const src = destination ? normalizeTargetReference(destination) : '';
-    return buildImageTransaction(ctx, state, replaceFrom, replaceTo, src, candidate.label, title);
+    return applyImageToTransaction(
+      ctx,
+      schema,
+      tr,
+      replaceFrom,
+      replaceTo,
+      src,
+      candidate.label,
+      title,
+      options.placeCaretAfterBlock,
+    );
   }
 
-  const linkType = state.schema.marks.link;
-  if (!linkType || !state.doc.resolve(replaceFrom).parent.type.allowsMarkType(linkType))
-    return null;
+  const linkType = schema.marks.link;
+  if (!linkType || !tr.doc.resolve(replaceFrom).parent.type.allowsMarkType(linkType)) {
+    return notApplied;
+  }
 
-  if (hasEmbeddedNode) {
-    if (!fromDocument) return null;
+  const labelFrom = replaceFrom + 1;
+  const labelTo = labelFrom + candidate.label.length;
+  const hasRichDocumentLabel =
+    options.fromDocument &&
+    labelFrom < labelTo &&
+    labelTo <= replaceTo &&
+    (hasEmbeddedNode || rangeHasMark(tr.doc, labelFrom, labelTo, (mark) => mark.type !== linkType));
+
+  if (hasEmbeddedNode && !options.fromDocument) return notApplied;
+
+  if (hasRichDocumentLabel) {
     let href: string;
     let title: string | null;
     if (exactAstMatch && astNode && astNode.type === 'link') {
       href = astNode.url ?? '';
       title = astNode.title ?? null;
     } else {
+      if (hasNestedReferenceViolation(candidate)) return notApplied;
       const parsedFallback = splitDestinationAndTitle(candidate.inner);
       href = parsedFallback.destination ? normalizeTargetReference(parsedFallback.destination) : '';
       title = parsedFallback.title;
     }
-    if (!href.trim()) return null;
-    const labelFrom = replaceFrom + 1;
-    const labelTo = labelFrom + candidate.label.length;
+    if (!href.trim()) return notApplied;
     if (
       labelTo > replaceTo ||
-      state.doc.textBetween(labelFrom, labelTo, undefined, '\ufffc') !== candidate.label
+      tr.doc.textBetween(labelFrom, labelTo, undefined, '\ufffc') !== candidate.label
     ) {
-      return null;
+      return notApplied;
     }
     const marked = applyLinkMarkToFragment(
-      state,
-      state.doc.slice(labelFrom, labelTo).content,
+      schema,
+      tr.doc.slice(labelFrom, labelTo).content,
       href,
       title,
     );
-    if (!marked) return null;
-    return state.tr
-      .replaceWith(replaceFrom, replaceTo, marked)
-      .removeStoredMark(linkType)
-      .scrollIntoView();
+    if (!marked) return notApplied;
+    tr.replaceWith(replaceFrom, replaceTo, marked).removeStoredMark(linkType);
+    return { applied: true, replacedWholeBlock: false };
   }
 
   if (exactAstMatch && astNode && astNode.type === 'link') {
     const rawUrl = astNode.url ?? '';
-    if (!rawUrl.trim()) return null;
+    if (!rawUrl.trim()) return notApplied;
     const title = astNode.title ?? null;
     const parsed = ctx.get(parserCtx)(candidate.raw);
     const content = parsed?.firstChild?.content;
     if (content && content.size > 0) {
-      return state.tr
-        .replaceWith(replaceFrom, replaceTo, rewriteFragmentLinkHref(state, content, rawUrl, title))
-        .removeStoredMark(linkType)
-        .scrollIntoView();
+      const nodes = rewriteFragmentLinkHref(schema, content, rawUrl, title);
+      tr.replaceWith(replaceFrom, replaceTo, nodes).removeStoredMark(linkType);
+      return { applied: true, replacedWholeBlock: false };
     }
     const display = candidate.label || pathName(rawUrl) || rawUrl;
-    return state.tr
-      .replaceWith(
-        replaceFrom,
-        replaceTo,
-        state.schema.text(display, [linkType.create({ href: rawUrl, title })]),
-      )
-      .removeStoredMark(linkType)
-      .scrollIntoView();
+    const textNode = schema.text(display, [linkType.create({ href: rawUrl, title })]);
+    tr.replaceWith(replaceFrom, replaceTo, textNode).removeStoredMark(linkType);
+    return { applied: true, replacedWholeBlock: false };
   }
 
+  if (hasNestedReferenceViolation(candidate)) return notApplied;
   const { destination, title } = splitDestinationAndTitle(candidate.inner);
-  if (!destination) return null;
+  if (!destination) return notApplied;
   const href = normalizeTargetReference(destination);
   const display = candidate.label || pathName(destination.replaceAll('\\', '/')) || destination;
   const mark = linkType.create({ href, title });
-  return state.tr
-    .replaceWith(replaceFrom, replaceTo, state.schema.text(display, [mark]))
-    .removeStoredMark(linkType)
-    .scrollIntoView();
+  const textNode = schema.text(display, [mark]);
+  tr.replaceWith(replaceFrom, replaceTo, textNode).removeStoredMark(linkType);
+  return { applied: true, replacedWholeBlock: false };
+}
+
+function buildReferenceTransaction(
+  ctx: Ctx,
+  state: EditorState,
+  replaceFrom: number,
+  replaceTo: number,
+  candidate: MarkdownCandidate,
+  fromDocument = false,
+  allowEmptyImage = true,
+): Transaction | null {
+  const tr = state.tr;
+  const result = applyReferenceToTransaction(
+    ctx,
+    state.schema,
+    tr,
+    replaceFrom,
+    replaceTo,
+    candidate,
+    {
+      fromDocument,
+      allowEmptyImage,
+      placeCaretAfterBlock: true,
+    },
+  );
+  if (!result.applied) return null;
+  return tr.scrollIntoView();
+}
+
+interface TextRange {
+  from: number;
+  to: number;
+}
+
+interface LinkAutoRenderState {
+  pending: TextRange[];
+  dirty: TextRange[];
+}
+
+type LinkAutoRenderMeta = LinkAutoRenderState | 'skip';
+
+const MARKDOWN_LINK_AUTO_RENDER_KEY = new PluginKey<LinkAutoRenderState>(
+  'MIVARK_MARKDOWN_LINK_AUTO_RENDER',
+);
+
+function sameRanges(a: readonly TextRange[], b: readonly TextRange[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.from !== b[i]!.from || a[i]!.to !== b[i]!.to) return false;
+  }
+  return true;
+}
+
+function isSelectionInsideSpan(selection: Selection, from: number, to: number): boolean {
+  return selection.to > from && selection.from < to;
+}
+
+function rangeIntersectsSpan(range: TextRange, from: number, to: number): boolean {
+  if (range.from === range.to) return range.from > from && range.from < to;
+  return range.from < to && range.to > from;
+}
+
+function isRenderableCandidate(candidate: MarkdownCandidate, allowEmptyImage: boolean): boolean {
+  if (candidate.isImage) {
+    if (candidate.label.includes('\ufffc')) return false;
+    if (allowEmptyImage) return true;
+    return splitDestinationAndTitle(candidate.inner).destination.length > 0;
+  }
+  return splitDestinationAndTitle(candidate.inner).destination.length > 0;
+}
+
+function collectDirtyRanges(tr: Transaction): TextRange[] {
+  const ranges: TextRange[] = [];
+  for (let i = 0; i < tr.steps.length; i++) {
+    const rest = tr.mapping.slice(i + 1);
+    tr.steps[i]!.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      const from = rest.map(newStart, -1);
+      const to = rest.map(newEnd, 1);
+      ranges.push({ from: Math.min(from, to), to: Math.max(from, to) });
+    });
+  }
+  return ranges;
+}
+
+function findEnclosingPendingCandidate(
+  state: EditorState,
+  pending: readonly TextRange[],
+  pos: number,
+): { from: number; to: number; candidate: MarkdownReferenceSpan } | null {
+  for (const range of pending) {
+    if (pos !== range.to - 1) continue;
+    if (range.from < 0 || range.to > state.doc.content.size) continue;
+    const $from = state.doc.resolve(range.from);
+    const $to = state.doc.resolve(range.to);
+    if (!$from.sameParent($to) || $from.parent.type.spec.code) continue;
+    const blockStart = $from.start();
+    const blockText = $from.parent.textBetween(0, $from.parent.content.size, undefined, '\ufffc');
+    const relFrom = range.from - blockStart;
+    const relTo = range.to - blockStart;
+    for (const span of findMarkdownReferences(blockText)) {
+      if (
+        span.start === relFrom &&
+        span.end === relTo &&
+        isRenderableCandidate(span, false) &&
+        canConvertDocumentRange(state.doc, state.schema, range.from, range.to, span)
+      ) {
+        return { from: range.from, to: range.to, candidate: span };
+      }
+    }
+  }
+  return null;
+}
+
+function flushMarkdownReferences(ctx: Ctx, view: EditorView, forceAllPending: boolean): void {
+  if (view.isDestroyed || view.composing) return;
+  const pluginState = MARKDOWN_LINK_AUTO_RENDER_KEY.getState(view.state);
+  if (!pluginState || (pluginState.dirty.length === 0 && pluginState.pending.length === 0)) {
+    return;
+  }
+
+  const { state } = view;
+  const { doc, schema, selection } = state;
+  const blockPositions = new Set<number>();
+
+  const recordBlockAt = (pos: number) => {
+    if (pos < 0 || pos > doc.content.size) return;
+    const $pos = doc.resolve(pos);
+    if ($pos.parent.isTextblock && !$pos.parent.type.spec.code) {
+      blockPositions.add($pos.start());
+    }
+  };
+
+  for (const range of pluginState.pending) recordBlockAt(range.from);
+  for (const range of pluginState.dirty) {
+    recordBlockAt(range.from);
+    recordBlockAt(range.to);
+  }
+
+  interface MatchEntry {
+    from: number;
+    to: number;
+    candidate: MarkdownReferenceSpan;
+  }
+
+  const ready: MatchEntry[] = [];
+  const stillPending: TextRange[] = [];
+
+  for (const blockStart of blockPositions) {
+    const $start = doc.resolve(blockStart);
+    const parent = $start.parent;
+    const blockEnd = blockStart + parent.content.size;
+    const blockText = parent.textBetween(0, parent.content.size, undefined, '\ufffc');
+    const spans = findMarkdownReferences(blockText);
+    if (spans.length === 0) continue;
+
+    for (const span of spans) {
+      const from = blockStart + span.start;
+      const to = blockStart + span.end;
+      if (to > blockEnd) continue;
+
+      const wasTracked =
+        pluginState.pending.some((p) => p.from === from && p.to === to) ||
+        pluginState.dirty.some((d) => rangeIntersectsSpan(d, from, to));
+      if (!wasTracked) continue;
+      if (!isRenderableCandidate(span, false)) continue;
+      if (!canConvertDocumentRange(doc, schema, from, to, span)) continue;
+
+      if (!forceAllPending && isSelectionInsideSpan(selection, from, to)) {
+        stillPending.push({ from, to });
+      } else {
+        ready.push({ from, to, candidate: span });
+      }
+    }
+  }
+
+  if (ready.length === 0) {
+    if (pluginState.dirty.length > 0 || !sameRanges(stillPending, pluginState.pending)) {
+      const meta: LinkAutoRenderState = { pending: stillPending, dirty: [] };
+      view.dispatch(
+        state.tr.setMeta('addToHistory', false).setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, meta),
+      );
+    }
+    return;
+  }
+
+  ready.sort((a, b) => b.from - a.from);
+  const tr = state.tr;
+  const selWasEmpty = selection.empty;
+  const selPos = selection.from;
+  let selectionBeforeSpan: number | null = null;
+  let handledWholeBlockSelection = false;
+  let appliedCount = 0;
+
+  for (const entry of ready) {
+    const $entryStart = tr.doc.resolve(entry.from);
+    const wholeBlockRange =
+      $entryStart.depth >= 1
+        ? { from: $entryStart.before($entryStart.depth), to: $entryStart.after($entryStart.depth) }
+        : null;
+    const placeCaretAfterBlock =
+      wholeBlockRange !== null &&
+      selection.from >= wholeBlockRange.from &&
+      selection.to <= wholeBlockRange.to;
+
+    const result = applyReferenceToTransaction(
+      ctx,
+      schema,
+      tr,
+      entry.from,
+      entry.to,
+      entry.candidate,
+      {
+        fromDocument: true,
+        allowEmptyImage: false,
+        placeCaretAfterBlock,
+      },
+    );
+    if (!result.applied) continue;
+    appliedCount++;
+
+    if (result.replacedWholeBlock && placeCaretAfterBlock) {
+      handledWholeBlockSelection = true;
+    } else if (selWasEmpty && selPos === entry.from) {
+      selectionBeforeSpan = entry.from;
+    }
+  }
+
+  if (appliedCount === 0) {
+    if (pluginState.dirty.length > 0 || !sameRanges(stillPending, pluginState.pending)) {
+      const meta: LinkAutoRenderState = { pending: stillPending, dirty: [] };
+      view.dispatch(
+        state.tr.setMeta('addToHistory', false).setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, meta),
+      );
+    }
+    return;
+  }
+
+  if (!handledWholeBlockSelection && selectionBeforeSpan !== null) {
+    const mapped = tr.mapping.map(selectionBeforeSpan, -1);
+    tr.setSelection(TextSelection.create(tr.doc, mapped));
+  }
+
+  const mappedPending = stillPending
+    .map((p) => ({ from: tr.mapping.map(p.from, 1), to: tr.mapping.map(p.to, -1) }))
+    .filter((p) => p.from < p.to && p.to <= tr.doc.content.size);
+
+  if (schema.marks.link) tr.removeStoredMark(schema.marks.link);
+  tr.setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, {
+    pending: mappedPending,
+    dirty: [],
+  } satisfies LinkAutoRenderState);
+  view.dispatch(tr);
 }
 
 export function markdownLinkInput(ctx: Ctx) {
-  return inputRules({
-    rules: [
-      new InputRule(
-        /[^\n]*\]\([^\n]*\)$/,
-        (state, match, from, to) => {
-          const input = match[0]!;
-          const candidate = extractTrailingMarkdownReference(input);
-          if (!candidate) return null;
-          return buildReferenceTransaction(ctx, state, from + candidate.start, to, candidate, true);
+  let compositionTimer: ReturnType<typeof setTimeout> | null = null;
+
+  return new Plugin<LinkAutoRenderState>({
+    key: MARKDOWN_LINK_AUTO_RENDER_KEY,
+    state: {
+      init: () => ({ pending: [], dirty: [] }),
+      apply(tr, value) {
+        const meta = tr.getMeta(MARKDOWN_LINK_AUTO_RENDER_KEY) as LinkAutoRenderMeta | undefined;
+        if (meta && meta !== 'skip') return meta;
+        if (tr.getMeta('history$')) return { pending: [], dirty: [] };
+
+        const docSize = tr.doc.content.size;
+        const pending = value.pending
+          .map((range) => ({
+            from: tr.mapping.map(range.from, 1),
+            to: tr.mapping.map(range.to, -1),
+          }))
+          .filter((range) => range.from >= 0 && range.from < range.to && range.to <= docSize);
+
+        const dirty = value.dirty
+          .map((range) => ({
+            from: tr.mapping.map(range.from, -1),
+            to: tr.mapping.map(range.to, 1),
+          }))
+          .filter((range) => range.from >= 0 && range.from <= range.to && range.to <= docSize);
+
+        if (tr.docChanged && meta !== 'skip') {
+          dirty.push(...collectDirtyRanges(tr));
+        }
+
+        return { pending, dirty };
+      },
+    },
+    props: {
+      handleTextInput(view, from, to, text) {
+        if (view.composing) return false;
+        const { state } = view;
+        const $from = state.doc.resolve(from);
+        if (from !== to && !$from.sameParent(state.doc.resolve(to))) return false;
+        if ($from.parent.type.spec.code || $from.marks().some(isCodeMark)) return false;
+
+        // Prevent Milkdown's emphasis/strikethrough input rules from corrupting
+        // file paths containing `_`, `*`, or `~` while typing inside `(...)`.
+        if ((text === '_' || text === '*' || text === '~') && isInsideOpenMarkdownTarget(state)) {
+          view.dispatch(state.tr.insertText(text, from, to).scrollIntoView());
+          return true;
+        }
+
+        if (text !== ')') return false;
+
+        // Overtype closing `)` when cursor sits right before the closing `)` of
+        // a completed skeleton-edited reference like `[xxx](./xxx|)`.
+        if (from === to) {
+          const pluginState = MARKDOWN_LINK_AUTO_RENDER_KEY.getState(state);
+          const enclosing = pluginState
+            ? findEnclosingPendingCandidate(state, pluginState.pending, from)
+            : null;
+          if (enclosing) {
+            const tr = buildReferenceTransaction(
+              ctx,
+              state,
+              enclosing.from,
+              enclosing.to,
+              enclosing.candidate,
+              true,
+              false,
+            );
+            if (tr) {
+              tr.setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, {
+                pending: [],
+                dirty: [],
+              } satisfies LinkAutoRenderState);
+              view.dispatch(tr);
+              return true;
+            }
+          }
+        }
+
+        const blockStart = from - $from.parentOffset;
+        const beforeText =
+          $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc') + text;
+        const candidate = extractTrailingMarkdownReference(beforeText);
+        if (!candidate) return false;
+
+        const replaceFrom = blockStart + candidate.start;
+        if (!canConvertDocumentRange(state.doc, state.schema, replaceFrom, from, candidate)) {
+          return false;
+        }
+
+        const tr = buildReferenceTransaction(ctx, state, replaceFrom, to, candidate, true, true);
+        if (!tr) return false;
+        tr.setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, {
+          pending: [],
+          dirty: [],
+        } satisfies LinkAutoRenderState);
+        view.dispatch(tr);
+        return true;
+      },
+      handleKeyDown(view, event) {
+        if (
+          event.key !== 'Enter' ||
+          event.isComposing ||
+          view.composing ||
+          event.shiftKey ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey
+        ) {
+          return false;
+        }
+        const { state } = view;
+        if (!state.selection.empty) return false;
+        const pluginState = MARKDOWN_LINK_AUTO_RENDER_KEY.getState(state);
+        if (!pluginState || pluginState.pending.length === 0) return false;
+
+        const enclosing = findEnclosingPendingCandidate(
+          state,
+          pluginState.pending,
+          state.selection.from,
+        );
+        if (!enclosing) return false;
+
+        const tr = state.tr;
+        const result = applyReferenceToTransaction(
+          ctx,
+          state.schema,
+          tr,
+          enclosing.from,
+          enclosing.to,
+          enclosing.candidate,
+          {
+            fromDocument: true,
+            allowEmptyImage: false,
+            placeCaretAfterBlock: true,
+          },
+        );
+        if (!result.applied) return false;
+        if (state.schema.marks.link) tr.removeStoredMark(state.schema.marks.link);
+        tr.setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, {
+          pending: [],
+          dirty: [],
+        } satisfies LinkAutoRenderState);
+        view.dispatch(tr.scrollIntoView());
+        // If a standalone image block already created the following paragraph,
+        // consume Enter; otherwise let ProseMirror split into a new line below the link.
+        return result.replacedWholeBlock;
+      },
+      handleDOMEvents: {
+        blur(view) {
+          flushMarkdownReferences(ctx, view, true);
+          return false;
         },
-        { inCodeMark: false },
-      ),
-    ],
+        compositionend(view) {
+          if (compositionTimer !== null) clearTimeout(compositionTimer);
+          // ProseMirror's endComposition flushes DOM changes after 20ms; check after it settles.
+          compositionTimer = setTimeout(() => {
+            compositionTimer = null;
+            flushMarkdownReferences(ctx, view, false);
+          }, 30);
+          return false;
+        },
+      },
+    },
+    view() {
+      return {
+        update(view) {
+          flushMarkdownReferences(ctx, view, false);
+        },
+        destroy() {
+          if (compositionTimer !== null) {
+            clearTimeout(compositionTimer);
+            compositionTimer = null;
+          }
+        },
+      };
+    },
   });
 }
 
@@ -523,10 +1206,35 @@ export function normalizeLinkEditorInput(target: Element) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+export function isInsideOpenMarkdownTargetText(before: string): boolean {
+  let depth = 0;
+  for (let i = before.length - 1; i >= 0; i--) {
+    const ch = before[i]!;
+    if (ch === '\n' || ch === '\r') return false;
+    if (ch !== '(' && ch !== ')') continue;
+    if (isEscaped(before, i)) continue;
+    if (ch === ')') {
+      depth++;
+    } else if (ch === '(') {
+      if (depth > 0) {
+        depth--;
+      } else {
+        return (
+          i >= 2 &&
+          before[i - 1] === ']' &&
+          !isEscaped(before, i - 1) &&
+          findMatchingOpen(before, i - 1, '[', ']') >= 0
+        );
+      }
+    }
+  }
+  return false;
+}
+
 function isInsideOpenMarkdownTarget(state: EditorState): boolean {
   const { $from } = state.selection;
   const before = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
-  return /!?\[[^\n\]]*\]\([^\n)]*$/.test(before);
+  return isInsideOpenMarkdownTargetText(before);
 }
 
 export function windowsPathPaste(ctx: Ctx) {
@@ -566,7 +1274,7 @@ export function windowsPathPaste(ctx: Ctx) {
           const tr = buildReferenceTransaction(ctx, view.state, from, to, candidate);
           if (!tr) return false;
           event.preventDefault();
-          view.dispatch(tr);
+          view.dispatch(tr.setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, 'skip'));
           return true;
         },
       },
@@ -581,6 +1289,7 @@ function insertLink(view: EditorView, label: string, href: string) {
     state.tr
       .replaceSelectionWith(state.schema.text(label, [mark]), false)
       .removeStoredMark(mark.type)
+      .setMeta(MARKDOWN_LINK_AUTO_RENDER_KEY, 'skip')
       .scrollIntoView(),
   );
 }
