@@ -682,3 +682,259 @@ test('WYSIWYG preserves nested image inside linked image across load, character-
     expect(collectLinkedImages(await canonicalText(page))).toEqual([item.expected]);
   }
 });
+
+test('WYSIWYG renders []() skeleton-edited links, inline-code neighbors, underscore paths, partial pastes, and IME commits', async ({
+  page,
+}) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/skeleton.md': { kind: 'markdown', text: '' },
+      '/proj/escaped.md': {
+        kind: 'markdown',
+        text: 'Escaped \\[literal\\](./keep.md) stays text.\n',
+      },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+  await open(page, '/proj/skeleton.md');
+  await page.getByTestId('mode-wysiwyg').click();
+
+  const editor = page.locator('.ProseMirror');
+  await expect(editor).toBeVisible();
+  await editor.locator('p').first().click();
+
+  // 1. Type []() skeleton first, fill [Report] and (./my report.md), then ArrowRight past ')'.
+  await page.keyboard.type('[]()');
+  await expect(editor.locator('p').first()).toHaveText('[]()');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('Report');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('./my report.md');
+  // Still editing inside (...) so it has not converted prematurely.
+  await expect(editor.getByRole('link', { name: 'Report', exact: true })).toHaveCount(0);
+  await page.keyboard.press('ArrowRight');
+  const reportLink = editor.getByRole('link', { name: 'Report', exact: true });
+  await expect(reportLink).toBeVisible();
+  await expect(reportLink).toHaveAttribute('data-file-reference', './my%20report.md');
+  await page.keyboard.type(' tail');
+  await expect(reportLink).toHaveText('Report');
+
+  // 2. Skeleton []() completed by overtyping ')' right before closing ')'.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('[]()');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('Spec');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('./spec.md)');
+  const specLink = editor.getByRole('link', { name: 'Spec', exact: true });
+  await expect(specLink).toBeVisible();
+  await expect(specLink).toHaveAttribute('data-file-reference', './spec.md');
+  await expect(editor.locator('p').nth(1)).toHaveText('Spec');
+
+  // 3. Skeleton []() completed by pressing Enter right before closing ')'.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('[]()');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('Guide');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('./guide.md');
+  await page.keyboard.press('Enter');
+  const guideLink = editor.getByRole('link', { name: 'Guide', exact: true });
+  await expect(guideLink).toBeVisible();
+  await expect(guideLink).toHaveAttribute('data-file-reference', './guide.md');
+
+  // 4. Skeleton []() with destination filled before label, then leaving via ArrowRight.
+  await page.keyboard.type('[]()');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('./readme.md');
+  // Move back into [] without leaving the span; must stay unrendered while typing label.
+  for (let i = 0; i < './readme.md'.length + 2; i++) {
+    await page.keyboard.press('ArrowLeft');
+  }
+  await page.keyboard.type('Readme');
+  await expect(editor.getByRole('link', { name: 'Readme', exact: true })).toHaveCount(0);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+  const readmeLink = editor.getByRole('link', { name: 'Readme', exact: true });
+  await expect(readmeLink).toBeVisible();
+  await expect(readmeLink).toHaveAttribute('data-file-reference', './readme.md');
+
+  // 5. Inline code earlier in the same paragraph and inside link label, plus underscore path.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Use `cmd` then [Draft](./_draft_v1.md) and [`api`](./api.md)');
+  const draftLink = editor.getByRole('link', { name: 'Draft', exact: true });
+  await expect(draftLink).toBeVisible();
+  await expect(draftLink).toHaveAttribute('data-file-reference', './_draft_v1.md');
+  const apiLink = editor.getByRole('link', { name: 'api', exact: true });
+  await expect(apiLink).toBeVisible();
+  await expect(apiLink).toHaveAttribute('data-file-reference', './api.md');
+  await expect.poll(() => canonicalText(page)).toContain('[`api`](./api.md)');
+
+  // 6. Partial paste completing an open Markdown link and mixed-text paste with spaces.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('[Partial](');
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', './part.md)');
+    node.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  const partialLink = editor.getByRole('link', { name: 'Partial', exact: true });
+  await expect(partialLink).toBeVisible();
+  await expect(partialLink).toHaveAttribute('data-file-reference', './part.md');
+
+  await page.keyboard.press('Enter');
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'See [Mixed](./my mixed.md) here');
+    node.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  const mixedLink = editor.getByRole('link', { name: 'Mixed', exact: true });
+  await expect(mixedLink).toBeVisible();
+  await expect(mixedLink).toHaveAttribute('data-file-reference', './my%20mixed.md');
+
+  // 7. IME composition committing a Chinese Markdown file link.
+  await page.keyboard.press('Enter');
+  await editor.evaluate((node) => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    node.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    const textNode = document.createTextNode('[测试](./测试.md)');
+    range.insertNode(textNode);
+    range.setStart(textNode, textNode.data.length);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    node.dispatchEvent(
+      new CompositionEvent('compositionend', { data: '[测试](./测试.md)', bubbles: true }),
+    );
+  });
+  const imeLink = editor.getByRole('link', { name: '测试', exact: true });
+  await expect(imeLink).toBeVisible();
+  await expect(imeLink).toHaveAttribute('data-file-reference', './测试.md');
+
+  // 8. Undo reverts conversion without immediately re-converting on cursor movement.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('[]()');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('UndoMe');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('./undo.md');
+  await page.keyboard.press('ArrowRight');
+  await expect(editor.getByRole('link', { name: 'UndoMe', exact: true })).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor.getByRole('link', { name: 'UndoMe', exact: true })).toHaveCount(0);
+  await page.keyboard.press('ArrowLeft');
+  await expect(editor.getByRole('link', { name: 'UndoMe', exact: true })).toHaveCount(0);
+
+  // 9. Editing unrelated text in a paragraph with an escaped literal does not convert it.
+  await open(page, '/proj/escaped.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  const escapedPara = editor.getByText('Escaped [literal](./keep.md) stays text.');
+  await expect(escapedPara).toBeVisible();
+  await escapedPara.click();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+  await page.keyboard.type(' Always.');
+  await expect(editor.getByRole('link', { name: 'literal', exact: true })).toHaveCount(0);
+  await expect.poll(() => canonicalText(page)).toContain('stays text. Always.');
+  expect(collectParsedReferences(await canonicalText(page))).toEqual([]);
+});
+
+test('WYSIWYG does not swallow nested references on paste or IME commit', async ({ page }) => {
+  await installMockIpc(page, {
+    files: {
+      '/proj/nested-paste.md': { kind: 'markdown', text: '' },
+      '/proj/nested-ime.md': { kind: 'markdown', text: '' },
+    },
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => '__mivark' in window);
+
+  const editor = page.locator('.ProseMirror');
+
+  // 1. Paste nested references: only inner links convert, outer text is preserved.
+  await open(page, '/proj/nested-paste.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(editor).toBeVisible();
+  await editor.locator('p').first().click();
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', '[a](./a.md y [b](./b.md))');
+    node.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect(editor.getByRole('link', { name: 'b', exact: true })).toHaveAttribute(
+    'data-file-reference',
+    './b.md',
+  );
+  await expect(editor.getByRole('link', { name: 'a', exact: true })).toHaveCount(0);
+  await expect(editor.locator('p').first()).toHaveText('[a](./a.md y b)');
+
+  await page.keyboard.press('Enter');
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', '[a [b](c.md) d](e.md)');
+    node.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect(
+    editor.locator('p').nth(1).getByRole('link', { name: 'b', exact: true }),
+  ).toHaveAttribute('data-file-reference', 'c.md');
+  await expect(editor.locator('p').nth(1)).toHaveText('[a b d](e.md)');
+
+  // 2. IME commit of nested references behaves identically to paste and typing.
+  await open(page, '/proj/nested-ime.md');
+  await page.getByTestId('mode-wysiwyg').click();
+  await expect(editor).toBeVisible();
+  await editor.locator('p').first().click();
+  const commitIme = async (text: string) => {
+    await editor.evaluate((node, committed) => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      node.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+      const textNode = document.createTextNode(committed);
+      range.insertNode(textNode);
+      range.setStart(textNode, textNode.data.length);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      node.dispatchEvent(
+        new CompositionEvent('compositionend', { data: committed, bubbles: true }),
+      );
+    }, text);
+  };
+
+  await commitIme('[a](./a.md y [b](./b.md))');
+  await expect(editor.getByRole('link', { name: 'b', exact: true })).toHaveAttribute(
+    'data-file-reference',
+    './b.md',
+  );
+  await expect(editor.getByRole('link', { name: 'a', exact: true })).toHaveCount(0);
+  await expect(editor.locator('p').first()).toHaveText('[a](./a.md y b)');
+
+  await page.keyboard.press('Enter');
+  await commitIme('[a [b](c.md) d](e.md)');
+  await expect(
+    editor.locator('p').nth(1).getByRole('link', { name: 'b', exact: true }),
+  ).toHaveAttribute('data-file-reference', 'c.md');
+  await expect(editor.locator('p').nth(1)).toHaveText('[a b d](e.md)');
+});
