@@ -27,7 +27,7 @@ import type {
 import type { Locale } from './i18n/messages';
 
 export type WorkspaceAction =
-  | { kind: 'create'; parent: string; entry: NewDocumentKind | 'directory' }
+  | { kind: 'create'; parent: string; entry: NewDocumentKind | 'file' | 'directory' }
   | { kind: 'rename'; path: string; name: string }
   | { kind: 'transfer'; path: string; parent: string; cut: boolean }
   | { kind: 'trash'; path: string };
@@ -48,15 +48,53 @@ export interface FolderSearchHit {
   after: string;
 }
 
+export interface FolderReplaceTarget {
+  path: string;
+  line: number;
+  column: number;
+  matched: string;
+}
+
+export interface FolderReplaceFileResult {
+  path: string;
+  identity: FileIdentity;
+  text: string;
+  eol: Eol;
+  hasBom: boolean;
+  mixedEol: boolean;
+  replacements: number;
+}
+
+export interface FolderReplaceSummary {
+  replacedCount: number;
+  fileCount: number;
+  files: FolderReplaceFileResult[];
+  error?: string | null;
+}
+
 interface FolderSearchIpcBackend {
   begin_folder_search(args: { root: string }): Promise<string>;
   scan_folder_search(args: {
     id: string;
     query: string;
     showHiddenFiles: boolean;
+    useRegex?: boolean;
+    include?: string;
+    exclude?: string;
     results: { onmessage(hits: FolderSearchHit[]): void };
   }): Promise<{ truncated: boolean } | null>;
   cancel_folder_search(args: { id: string }): Promise<void>;
+  replace_folder_search(args: {
+    root: string;
+    query: string;
+    replacement: string;
+    showHiddenFiles: boolean;
+    useRegex?: boolean;
+    include?: string;
+    exclude?: string;
+    target?: FolderReplaceTarget;
+    dirtyPaths?: string[];
+  }): Promise<FolderReplaceSummary>;
 }
 
 export function folderSearchChannel(onmessage: (hits: FolderSearchHit[]) => void) {

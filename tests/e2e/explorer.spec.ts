@@ -60,30 +60,31 @@ test.describe('workspace explorer', () => {
     });
   });
 
-  test('a newly created Markdown file opens in WYSIWYG and can still be renamed', async ({
+  test('a newly created file defaults to extensionless untitle and stays open when renamed to md, json, or plain text', async ({
     page,
   }) => {
     await page.goto('/');
     await page.getByRole('button', { name: /打开文件夹/ }).click();
     await page.getByRole('treeitem', { name: 'notes', exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '新建文件', exact: true }).click();
-    const editor = page.locator('.ProseMirror[contenteditable="true"]');
-    await expect(editor).toBeVisible();
-    await expect(page.getByRole('tab', { name: '未命名.md' })).toHaveAttribute(
+    await expect(page.getByRole('tab', { name: 'untitle' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
     const name = page.getByRole('textbox', { name: '项目名称' });
     await expect(name).toBeFocused();
+    await expect(name).toHaveValue('untitle');
     await name.fill('draft.md');
     await name.press('Enter');
     await expect(page.getByRole('tab', { name: 'draft.md' })).toBeVisible();
+    const editor = page.locator('.ProseMirror[contenteditable="true"]');
+    await expect(editor).toBeVisible();
     await editor.locator('p').click();
     await page.keyboard.type('New Markdown');
     await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
   });
 
-  test('the folder context menu uses unified New File without a separate New JSON item', async ({
+  test('the folder context menu uses unified New File and keeps non-md blank tabs open after rename', async ({
     page,
   }) => {
     await page.goto('/');
@@ -96,7 +97,49 @@ test.describe('workspace explorer', () => {
     await name.fill('配置.json');
     await name.press('Enter');
     await expect(page.getByRole('treeitem', { name: '配置.json', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '配置.json' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     expect((await readMockFile(page, '/proj/notes/配置.json'))?.text).toBe('');
+
+    await page.getByRole('treeitem', { name: 'notes', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '新建文件', exact: true }).click();
+    const txtName = page.getByRole('textbox', { name: '项目名称' });
+    await expect(txtName).toBeFocused();
+    await txtName.fill('notes.txt');
+    await txtName.press('Enter');
+    await expect(page.getByRole('tab', { name: 'notes.txt' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  test('never shows .DS_Store while keeping other hidden files controlled by showHiddenFiles', async ({
+    page,
+  }) => {
+    await installMockIpc(page, {
+      files: {
+        '/proj/readme.md': { kind: 'markdown', text: '# Readme\n' },
+        '/proj/.DS_Store': { kind: 'text', text: 'finder' },
+        '/proj/.env': { kind: 'text', text: 'PORT=3000\n' },
+      },
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: /打开文件夹/ }).click();
+    await expect(page.getByRole('treeitem', { name: 'readme.md', exact: true })).toBeVisible();
+    await expect(page.getByRole('treeitem', { name: '.env', exact: true })).toBeVisible();
+    await expect(page.getByRole('treeitem', { name: '.DS_Store', exact: true })).toHaveCount(0);
+
+    await page.evaluate(() =>
+      (
+        window as unknown as {
+          __mivark: { setPref(patch: { showHiddenFiles: boolean }): void };
+        }
+      ).__mivark.setPref({ showHiddenFiles: false }),
+    );
+    await expect(page.getByRole('treeitem', { name: '.env', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('treeitem', { name: '.DS_Store', exact: true })).toHaveCount(0);
   });
 
   test('the root context menu saves the current folder to Projects', async ({ page }) => {

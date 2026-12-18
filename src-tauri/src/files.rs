@@ -26,6 +26,10 @@ pub const JSON_EXTS: &[&str] = &["json"];
 pub const PDF_EXTS: &[&str] = &["pdf"];
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"];
 
+pub fn is_always_hidden_name(name: &std::ffi::OsStr) -> bool {
+    name == ".DS_Store"
+}
+
 #[derive(serde::Deserialize)]
 #[serde(default)]
 #[derive(Default)]

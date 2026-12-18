@@ -1,22 +1,28 @@
+use std::collections::HashSet;
+use std::fs;
 use std::io::Read;
 use std::ops::ControlFlow::{Break, Continue};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use regex::RegexBuilder;
-use serde::Serialize;
-use tauri::{State, WebviewWindow, ipc::Channel};
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Channel};
 
 use crate::asset_file;
 use crate::commands::AppState;
-use crate::error::{FileError, FileErrorCode};
-use crate::files::{self, JSON_INLINE_MAX, MARKDOWN_INLINE_MAX, TEXT_INLINE_MAX};
+use crate::error::{FileError, FileErrorCode, io_error};
+use crate::files::{
+    self, AtomicWrite, JSON_INLINE_MAX, MARKDOWN_INLINE_MAX, TEXT_INLINE_MAX, atomic_write,
+};
+use crate::paths::canonicalize_lenient;
 use crate::quick_open::walk_folder;
-use crate::types::FileKind;
+use crate::types::{Eol, FileIdentity, FileKind};
 
 const MAX_RESULTS: usize = 500;
 const MAX_SEARCH_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_QUERY_BYTES: usize = 1024;
+const MAX_FILTER_BYTES: usize = 2048;
 const BATCH_SIZE: usize = 24;
 
 #[derive(Serialize)]
@@ -37,34 +43,406 @@ pub struct FolderSearchSummary {
     truncated: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderReplaceTarget {
+    path: String,
+    line: usize,
+    column: usize,
+    matched: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderReplaceFileResult {
+    path: String,
+    identity: FileIdentity,
+    text: String,
+    eol: Eol,
+    has_bom: bool,
+    mixed_eol: bool,
+    replacements: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderReplaceSummary {
+    replaced_count: usize,
+    file_count: usize,
+    files: Vec<FolderReplaceFileResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FolderSearchOptions {
+    pub use_regex: bool,
+    pub include: String,
+    pub exclude: String,
+}
+
+struct PathFilter {
+    patterns: Vec<Regex>,
+}
+
+impl PathFilter {
+    fn is_match(&self, relative_path: &str) -> bool {
+        self.patterns
+            .iter()
+            .any(|regex| regex.is_match(relative_path))
+    }
+}
+
+fn split_filter_tokens(input: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    let mut in_slash = false;
+    let mut escaped = false;
+    let bytes = input.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let ch = bytes[index];
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        if ch == b'\\' {
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if in_slash {
+            if ch == b'/' && bracket == 0 {
+                in_slash = false;
+            } else if ch == b'[' {
+                bracket += 1;
+            } else if ch == b']' && bracket > 0 {
+                bracket -= 1;
+            }
+            index += 1;
+            continue;
+        }
+        match ch {
+            b'/' if input[start..index].trim().is_empty() => {
+                in_slash = true;
+            }
+            b'(' if bracket == 0 => paren += 1,
+            b')' if bracket == 0 && paren > 0 => paren -= 1,
+            b'[' => bracket += 1,
+            b']' if bracket > 0 => bracket -= 1,
+            b'{' if bracket == 0 => brace += 1,
+            b'}' if bracket == 0 && brace > 0 => brace -= 1,
+            b',' if paren == 0 && bracket == 0 && brace == 0 => {
+                let token = input[start..index].trim();
+                if !token.is_empty() {
+                    tokens.push(token);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        tokens.push(tail);
+    }
+    tokens
+}
+
+fn parse_slash_regex(token: &str) -> Option<(String, bool)> {
+    if !token.starts_with('/') || token.len() < 2 {
+        return None;
+    }
+    let inner = token
+        .strip_suffix("/i")
+        .or_else(|| token.strip_suffix('/'))?;
+    let body = inner.strip_prefix('/')?;
+    if body.is_empty() {
+        return None;
+    }
+    Some((body.replace("\\/", "/"), true))
+}
+
+fn has_regex_escape(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'\\' {
+            let next = bytes[index + 1];
+            if matches!(
+                next,
+                b'.' | b'+'
+                    | b'*'
+                    | b'?'
+                    | b'^'
+                    | b'$'
+                    | b'('
+                    | b')'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'|'
+            ) {
+                return true;
+            }
+            if matches!(next, b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'b' | b'B') {
+                let after = bytes.get(index + 2).copied();
+                if !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == b'_') {
+                    return true;
+                }
+            }
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn has_regex_syntax(token: &str) -> bool {
+    token.contains(".*")
+        || token.contains(".+")
+        || token.bytes().any(|b| {
+            matches!(
+                b,
+                b'^' | b'$' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'+' | b'|'
+            )
+        })
+        || has_regex_escape(token)
+}
+
+fn is_pure_glob(token: &str) -> bool {
+    (token.contains('*') || token.contains('?')) && !has_regex_syntax(token)
+}
+
+fn glob_to_regex(pattern: &str) -> String {
+    let normalized = pattern.replace('\\', "/");
+    let trimmed = normalized
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    let mut body = String::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '*' {
+            if index + 1 < chars.len() && chars[index + 1] == '*' {
+                if index + 2 < chars.len() && chars[index + 2] == '/' {
+                    body.push_str("(?:.*/)?");
+                    index += 3;
+                } else {
+                    body.push_str(".*");
+                    index += 2;
+                }
+            } else {
+                body.push_str("[^/]*");
+                index += 1;
+            }
+        } else if chars[index] == '?' {
+            body.push_str("[^/]");
+            index += 1;
+        } else {
+            body.push_str(&regex::escape(&chars[index].to_string()));
+            index += 1;
+        }
+    }
+    if trimmed.contains('/') {
+        format!("^{body}(?:/.*)?$")
+    } else {
+        format!("(?:^|/){body}(?:/.*)?$")
+    }
+}
+
+fn compile_filter_token(token: &str, use_regex: bool) -> Result<Option<Regex>, FileError> {
+    if let Some((pattern, case_insensitive)) = parse_slash_regex(token) {
+        let regex = RegexBuilder::new(&pattern)
+            .case_insensitive(case_insensitive)
+            .build()
+            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
+        return Ok(Some(regex));
+    }
+
+    if is_pure_glob(token) {
+        let pattern = glob_to_regex(token);
+        let regex = RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
+        return Ok(Some(regex));
+    }
+
+    if has_regex_syntax(token) {
+        let regex = RegexBuilder::new(token)
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
+        return Ok(Some(regex));
+    }
+
+    if use_regex && !token.contains('\\') {
+        let regex = RegexBuilder::new(token)
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
+        return Ok(Some(regex));
+    }
+
+    let normalized = token.replace('\\', "/");
+    let trimmed = normalized
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let escaped = regex::escape(trimmed);
+    let pattern = if trimmed.contains('/') {
+        format!("^{escaped}(?:/|$)")
+    } else {
+        format!("(?:^|/){escaped}(?:/|$)")
+    };
+    let regex = RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
+    Ok(Some(regex))
+}
+
+fn parse_path_filter(input: &str, use_regex: bool) -> Result<Option<PathFilter>, FileError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_FILTER_BYTES {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            crate::locale::text("folderSearchFilterTooLong"),
+            true,
+        ));
+    }
+    let mut patterns = Vec::new();
+    for token in split_filter_tokens(trimmed) {
+        if let Some(regex) = compile_filter_token(token, use_regex)? {
+            patterns.push(regex);
+        }
+    }
+    Ok((!patterns.is_empty()).then_some(PathFilter { patterns }))
+}
+
+fn build_query_matcher(query: &str, use_regex: bool) -> Result<Regex, FileError> {
+    let pattern = if use_regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))
+}
+
+fn split_lines_with_endings(text: &str) -> Vec<(&str, &str)> {
+    let mut result = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                let end = if index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
+                    index + 2
+                } else {
+                    index + 1
+                };
+                result.push((&text[start..index], &text[index..end]));
+                start = end;
+                index = end;
+            }
+            b'\n' => {
+                result.push((&text[start..index], &text[index..index + 1]));
+                start = index + 1;
+                index += 1;
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+    if start < bytes.len() {
+        result.push((&text[start..], ""));
+    }
+    result
+}
+
+fn matches_filters(
+    relative_path: &str,
+    include: Option<&PathFilter>,
+    exclude: Option<&PathFilter>,
+) -> bool {
+    if let Some(include) = include
+        && !include.is_match(relative_path)
+    {
+        return false;
+    }
+    if let Some(exclude) = exclude
+        && exclude.is_match(relative_path)
+    {
+        return false;
+    }
+    true
+}
+
+fn max_inline_bytes_for_path(path: &Path) -> Option<u64> {
+    match files::kind_for_path(path) {
+        Some(FileKind::Markdown) => Some(MARKDOWN_INLINE_MAX),
+        Some(FileKind::Json) => Some(JSON_INLINE_MAX),
+        Some(FileKind::Image | FileKind::Pdf) => None,
+        Some(FileKind::Text) | None => Some(TEXT_INLINE_MAX),
+    }
+}
+
+fn file_too_large(path: &Path) -> FileError {
+    FileError::new(
+        FileErrorCode::FileTooLarge,
+        crate::locale::detail("fileTooLarge", path.display()),
+        true,
+    )
+}
+
 fn scan(
     root: &Path,
     query: &str,
     cancelled: &AtomicBool,
     show_hidden_files: bool,
+    options: &FolderSearchOptions,
     mut publish: impl FnMut(Vec<FolderSearchHit>) -> bool,
 ) -> Result<Option<FolderSearchSummary>, FileError> {
     if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains(['\r', '\n']) {
         return Ok(Some(FolderSearchSummary { truncated: false }));
     }
-    let matcher = RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-        .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), false))?;
+    let matcher = build_query_matcher(query, options.use_regex)?;
+    let include = parse_path_filter(&options.include, options.use_regex)?;
+    let exclude = parse_path_filter(&options.exclude, options.use_regex)?;
 
     let mut count = 0;
     let mut remaining = MAX_SEARCH_BYTES;
     let mut omitted = false;
     let status = walk_folder(root, cancelled, show_hidden_files, |relative_path| {
+        if !matches_filters(relative_path, include.as_ref(), exclude.as_ref()) {
+            return Continue(());
+        }
         let path = root.join(relative_path.split('/').collect::<PathBuf>());
         let Some(path_text) = path.to_str() else {
             return Continue(());
         };
-        let max_bytes = match files::kind_for_path(&path) {
-            Some(FileKind::Markdown) => MARKDOWN_INLINE_MAX,
-            Some(FileKind::Json) => JSON_INLINE_MAX,
-            Some(FileKind::Image | FileKind::Pdf) => return Continue(()),
-            Some(FileKind::Text) | None => TEXT_INLINE_MAX,
+        let Some(max_bytes) = max_inline_bytes_for_path(&path) else {
+            return Continue(());
         };
         let Ok(file) = asset_file::open(&path) else {
             omitted = true;
@@ -102,13 +480,16 @@ fn scan(
         }
 
         let mut batch = Vec::new();
-        for (index, line) in text.lines().flat_map(|line| line.split('\r')).enumerate() {
+        for (index, (line, _)) in split_lines_with_endings(text).into_iter().enumerate() {
             if cancelled.load(Ordering::Relaxed) {
                 return Break(());
             }
             let mut last_end = 0;
             let mut column = 0;
             for hit in matcher.find_iter(line) {
+                if hit.start() == hit.end() {
+                    continue;
+                }
                 if cancelled.load(Ordering::Relaxed) || count == MAX_RESULTS {
                     return Break(());
                 }
@@ -152,6 +533,429 @@ fn scan(
     }))
 }
 
+fn replace_in_line_all(
+    line: &str,
+    matcher: &Regex,
+    replacement: &str,
+    use_regex: bool,
+    max_len: usize,
+) -> Result<(String, usize), ()> {
+    let mut out = String::with_capacity(line.len().min(max_len));
+    let mut last_end = 0;
+    let mut count = 0;
+    for caps in matcher.captures_iter(line) {
+        let Some(hit) = caps.get(0) else { continue };
+        if hit.start() == hit.end() {
+            continue;
+        }
+        let prefix = &line[last_end..hit.start()];
+        if out.len().saturating_add(prefix.len()) > max_len {
+            return Err(());
+        }
+        out.push_str(prefix);
+        if use_regex {
+            caps.expand(replacement, &mut out);
+        } else {
+            out.push_str(replacement);
+        }
+        if out.len() > max_len {
+            return Err(());
+        }
+        last_end = hit.end();
+        count += 1;
+    }
+    if count == 0 {
+        return if line.len() > max_len {
+            Err(())
+        } else {
+            Ok((line.to_owned(), 0))
+        };
+    }
+    let tail = &line[last_end..];
+    if out.len().saturating_add(tail.len()) > max_len {
+        return Err(());
+    }
+    out.push_str(tail);
+    Ok((out, count))
+}
+
+fn replace_in_line_target(
+    line: &str,
+    matcher: &Regex,
+    replacement: &str,
+    use_regex: bool,
+    target_column: usize,
+    target_matched: &str,
+    max_len: usize,
+) -> Result<Option<String>, ()> {
+    let mut last_end = 0;
+    let mut column = 0;
+    for caps in matcher.captures_iter(line) {
+        let Some(hit) = caps.get(0) else { continue };
+        if hit.start() == hit.end() {
+            continue;
+        }
+        column += line[last_end..hit.start()].encode_utf16().count();
+        if column == target_column && hit.as_str() == target_matched {
+            let mut expanded = String::new();
+            if use_regex {
+                caps.expand(replacement, &mut expanded);
+            } else {
+                expanded.push_str(replacement);
+            }
+            let total = hit
+                .start()
+                .saturating_add(expanded.len())
+                .saturating_add(line.len() - hit.end());
+            if total > max_len {
+                return Err(());
+            }
+            let mut out = String::with_capacity(total);
+            out.push_str(&line[..hit.start()]);
+            out.push_str(&expanded);
+            out.push_str(&line[hit.end()..]);
+            return Ok(Some(out));
+        }
+        column += hit.as_str().encode_utf16().count();
+        last_end = hit.end();
+    }
+    Ok(None)
+}
+
+struct SearchableFile {
+    original_token: String,
+    has_bom: bool,
+    text: String,
+    max_bytes: u64,
+}
+
+fn read_searchable_text(path: &Path) -> Result<Option<SearchableFile>, FileError> {
+    let Some(max_bytes) = max_inline_bytes_for_path(path) else {
+        return Ok(None);
+    };
+    let file = asset_file::open(path).map_err(|err| io_error(&path.to_string_lossy(), &err))?;
+    let metadata = file
+        .metadata()
+        .map_err(|err| io_error(&path.to_string_lossy(), &err))?;
+    if metadata.len() > max_bytes {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| io_error(&path.to_string_lossy(), &err))?;
+    if bytes.len() as u64 > max_bytes {
+        return Ok(None);
+    }
+    let (has_bom, body) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(rest) => (true, rest),
+        None => (false, bytes.as_slice()),
+    };
+    if body.contains(&0) {
+        return Ok(None);
+    }
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Ok(None);
+    };
+    let text = text.to_owned();
+    let original_token = files::token_for_written(path, &bytes)?;
+    Ok(Some(SearchableFile {
+        original_token,
+        has_bom,
+        text,
+        max_bytes,
+    }))
+}
+
+fn verify_replace_target(root: &Path, path: &Path, original_token: &str) -> Result<(), FileError> {
+    let conflict = || {
+        FileError::new(
+            FileErrorCode::ExternalModification,
+            crate::locale::text("fileChangedOnDisk"),
+            true,
+        )
+    };
+    let canonical = canonicalize_lenient(path).map_err(|err| {
+        if err.code == FileErrorCode::NotFound {
+            conflict()
+        } else {
+            err
+        }
+    })?;
+    if canonical != path || !canonical.starts_with(root) {
+        return Err(FileError::not_authorized(&path.to_string_lossy()));
+    }
+    let meta = fs::symlink_metadata(path).map_err(|err| io_error(&path.to_string_lossy(), &err))?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(conflict());
+    }
+    if files::current_token(path)? != original_token {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn commit_replaced_file(
+    root: &Path,
+    path: &Path,
+    original_token: &str,
+    has_bom: bool,
+    new_text: &str,
+    replacements: usize,
+) -> Result<FolderReplaceFileResult, FileError> {
+    verify_replace_target(root, path, original_token)?;
+    let mut encoded = Vec::with_capacity(new_text.len() + if has_bom { 3 } else { 0 });
+    if has_bom {
+        encoded.extend_from_slice(b"\xef\xbb\xbf");
+    }
+    encoded.extend_from_slice(new_text.as_bytes());
+    atomic_write(path, &encoded, AtomicWrite::Replace, || {
+        verify_replace_target(root, path, original_token)
+    })?;
+    let decoded = files::decode_text(&encoded)?;
+    let kind = files::kind_for_path(path).unwrap_or(FileKind::Text);
+    let token = files::token_for_written(path, &encoded)?;
+    let identity = files::file_identity(path, kind, token)?;
+    Ok(FolderReplaceFileResult {
+        path: path.to_string_lossy().into_owned(),
+        identity,
+        text: decoded.text,
+        eol: decoded.eol,
+        has_bom: decoded.has_bom,
+        mixed_eol: decoded.mixed_eol,
+        replacements,
+    })
+}
+
+fn replace_single_in_folder(
+    root: &Path,
+    query: &str,
+    replacement: &str,
+    use_regex: bool,
+    target: &FolderReplaceTarget,
+) -> Result<FolderReplaceSummary, FileError> {
+    if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains(['\r', '\n']) {
+        return Ok(FolderReplaceSummary {
+            replaced_count: 0,
+            file_count: 0,
+            files: Vec::new(),
+            error: None,
+        });
+    }
+    let target_path = Path::new(&target.path);
+    if !target_path.is_absolute() || !target_path.starts_with(root) {
+        return Err(FileError::not_authorized(&target.path));
+    }
+    let matcher = build_query_matcher(query, use_regex)?;
+    let Some(file) = read_searchable_text(target_path)? else {
+        return Err(FileError::new(
+            FileErrorCode::UnsupportedType,
+            crate::locale::detail("unsupportedKindPath", target_path.display()),
+            false,
+        ));
+    };
+    let bom_len = if file.has_bom { 3 } else { 0 };
+    let max_text_bytes = (file.max_bytes as usize).saturating_sub(bom_len);
+    let lines = split_lines_with_endings(&file.text);
+    let Some(line_index) = target.line.checked_sub(1) else {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            crate::locale::text("folderSearchMatchChanged"),
+            true,
+        ));
+    };
+    let Some(&(line, _)) = lines.get(line_index) else {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            crate::locale::text("folderSearchMatchChanged"),
+            true,
+        ));
+    };
+    let other_bytes = file.text.len().saturating_sub(line.len());
+    let max_line_bytes = max_text_bytes.saturating_sub(other_bytes);
+    let replaced_line = replace_in_line_target(
+        line,
+        &matcher,
+        replacement,
+        use_regex,
+        target.column,
+        &target.matched,
+        max_line_bytes,
+    )
+    .map_err(|()| file_too_large(target_path))?
+    .ok_or_else(|| {
+        FileError::new(
+            FileErrorCode::ExternalModification,
+            crate::locale::text("folderSearchMatchChanged"),
+            true,
+        )
+    })?;
+    let mut new_text = String::with_capacity(other_bytes + replaced_line.len());
+    for (idx, (content, ending)) in lines.into_iter().enumerate() {
+        if idx == line_index {
+            new_text.push_str(&replaced_line);
+        } else {
+            new_text.push_str(content);
+        }
+        new_text.push_str(ending);
+    }
+    let result = commit_replaced_file(
+        root,
+        target_path,
+        &file.original_token,
+        file.has_bom,
+        &new_text,
+        1,
+    )?;
+    Ok(FolderReplaceSummary {
+        replaced_count: 1,
+        file_count: 1,
+        files: vec![result],
+        error: None,
+    })
+}
+
+struct PlannedReplacement {
+    path: PathBuf,
+    original_token: String,
+    has_bom: bool,
+    new_text: String,
+    replacements: usize,
+}
+
+fn replace_all_in_folder(
+    root: &Path,
+    query: &str,
+    replacement: &str,
+    show_hidden_files: bool,
+    options: &FolderSearchOptions,
+    dirty_paths: &HashSet<String>,
+) -> Result<FolderReplaceSummary, FileError> {
+    if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains(['\r', '\n']) {
+        return Ok(FolderReplaceSummary {
+            replaced_count: 0,
+            file_count: 0,
+            files: Vec::new(),
+            error: None,
+        });
+    }
+    let matcher = build_query_matcher(query, options.use_regex)?;
+    let include = parse_path_filter(&options.include, options.use_regex)?;
+    let exclude = parse_path_filter(&options.exclude, options.use_regex)?;
+
+    let cancelled = AtomicBool::new(false);
+    let mut candidates = Vec::new();
+    walk_folder(root, &cancelled, show_hidden_files, |relative_path| {
+        if !matches_filters(relative_path, include.as_ref(), exclude.as_ref()) {
+            return Continue(());
+        }
+        let path = root.join(relative_path.split('/').collect::<PathBuf>());
+        if max_inline_bytes_for_path(&path).is_some() {
+            candidates.push(path);
+        }
+        Continue(())
+    })?;
+
+    // Phase 1: plan all replacements in memory and verify dirty-file & output-size budgets
+    // before mutating any file on disk.
+    let mut remaining_input = MAX_SEARCH_BYTES;
+    let mut total_output_bytes = 0u64;
+    let mut planned = Vec::new();
+    for path in candidates {
+        if remaining_input == 0 {
+            break;
+        }
+        let Ok(Some(file)) = read_searchable_text(&path) else {
+            continue;
+        };
+        let bom_len = if file.has_bom { 3 } else { 0 };
+        let input_len = (file.text.len() + bom_len) as u64;
+        if input_len > remaining_input {
+            continue;
+        }
+        remaining_input = remaining_input.saturating_sub(input_len);
+
+        let max_text_bytes = (file.max_bytes as usize).saturating_sub(bom_len);
+        let lines = split_lines_with_endings(&file.text);
+        let mut file_replacements = 0usize;
+        let mut new_text = String::with_capacity(file.text.len().min(max_text_bytes));
+        for (content, ending) in lines {
+            let line_budget = max_text_bytes
+                .saturating_sub(new_text.len())
+                .saturating_sub(ending.len());
+            let (updated, count) = replace_in_line_all(
+                content,
+                &matcher,
+                replacement,
+                options.use_regex,
+                line_budget,
+            )
+            .map_err(|()| file_too_large(&path))?;
+            file_replacements += count;
+            new_text.push_str(&updated);
+            new_text.push_str(ending);
+        }
+        if file_replacements == 0 {
+            continue;
+        }
+        if dirty_paths.contains(path.to_string_lossy().as_ref()) {
+            return Err(FileError::new(
+                FileErrorCode::ExternalModification,
+                crate::locale::text("saveAffectedDocuments"),
+                true,
+            ));
+        }
+        let output_len = (new_text.len() + bom_len) as u64;
+        total_output_bytes = total_output_bytes.saturating_add(output_len);
+        if total_output_bytes > MAX_SEARCH_BYTES {
+            return Err(file_too_large(&path));
+        }
+        planned.push(PlannedReplacement {
+            path,
+            original_token: file.original_token,
+            has_bom: file.has_bom,
+            new_text,
+            replacements: file_replacements,
+        });
+    }
+
+    // Phase 2: commit atomically with pre-commit path & version verification.
+    // If a later write fails after earlier files succeeded, return the partial
+    // results along with the error so open tabs stay synchronized.
+    let mut replaced_count = 0usize;
+    let mut files_out = Vec::new();
+    let mut partial_error: Option<String> = None;
+    for item in planned {
+        match commit_replaced_file(
+            root,
+            &item.path,
+            &item.original_token,
+            item.has_bom,
+            &item.new_text,
+            item.replacements,
+        ) {
+            Ok(file_result) => {
+                replaced_count += item.replacements;
+                files_out.push(file_result);
+            }
+            Err(err) => {
+                if files_out.is_empty() {
+                    return Err(err);
+                }
+                partial_error = Some(err.message);
+                break;
+            }
+        }
+    }
+
+    Ok(FolderReplaceSummary {
+        replaced_count,
+        file_count: files_out.len(),
+        files: files_out,
+        error: partial_error,
+    })
+}
+
 #[tauri::command]
 pub fn begin_folder_search(
     root: String,
@@ -167,11 +971,15 @@ pub fn begin_folder_search(
         .begin(window.label(), path.to_path_buf()))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn scan_folder_search(
     id: String,
     query: String,
     show_hidden_files: bool,
+    use_regex: Option<bool>,
+    include: Option<String>,
+    exclude: Option<String>,
     results: Channel<Vec<FolderSearchHit>>,
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -179,12 +987,18 @@ pub async fn scan_folder_search(
     let Some(search) = state.folder_search.start(window.label(), &id) else {
         return Ok(None);
     };
+    let options = FolderSearchOptions {
+        use_regex: use_regex.unwrap_or(false),
+        include: include.unwrap_or_default(),
+        exclude: exclude.unwrap_or_default(),
+    };
     let result = tauri::async_runtime::spawn_blocking(move || {
         scan(
             &search.root,
             &query,
             &search.cancelled,
             show_hidden_files,
+            &options,
             |hits| results.send(hits).is_ok(),
         )
     })
@@ -202,6 +1016,63 @@ pub async fn scan_folder_search(
 #[tauri::command]
 pub fn cancel_folder_search(id: String, window: WebviewWindow, state: State<'_, AppState>) {
     state.folder_search.cancel(window.label(), Some(&id));
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn replace_folder_search(
+    root: String,
+    query: String,
+    replacement: String,
+    show_hidden_files: bool,
+    use_regex: Option<bool>,
+    include: Option<String>,
+    exclude: Option<String>,
+    target: Option<FolderReplaceTarget>,
+    dirty_paths: Option<Vec<String>>,
+    app: AppHandle,
+) -> Result<FolderReplaceSummary, FileError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _lock = state
+            .workspace_files
+            .lock()
+            .expect("workspace files poisoned");
+        let root_path = Path::new(&root);
+        if !root_path.is_absolute() || state.paths.ensure_authorized(root_path)? != root_path {
+            return Err(FileError::not_authorized(&root));
+        }
+        if let Some(target) = target {
+            let target_path = Path::new(&target.path);
+            let canonical = state.paths.ensure_authorized(target_path)?;
+            if canonical != target_path || !canonical.starts_with(root_path) {
+                return Err(FileError::not_authorized(&target.path));
+            }
+            return replace_single_in_folder(
+                root_path,
+                &query,
+                &replacement,
+                use_regex.unwrap_or(false),
+                &target,
+            );
+        }
+        let options = FolderSearchOptions {
+            use_regex: use_regex.unwrap_or(false),
+            include: include.unwrap_or_default(),
+            exclude: exclude.unwrap_or_default(),
+        };
+        let dirty: HashSet<String> = dirty_paths.unwrap_or_default().into_iter().collect();
+        replace_all_in_folder(
+            root_path,
+            &query,
+            &replacement,
+            show_hidden_files,
+            &options,
+            &dirty,
+        )
+    })
+    .await
+    .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?
 }
 
 #[cfg(test)]
@@ -229,10 +1100,17 @@ mod tests {
         std::os::unix::fs::symlink(workspace.join("other.md"), root.join("linked.md")).unwrap();
         let cancelled = AtomicBool::new(false);
         let mut matches = Vec::new();
-        let summary = scan(&root, "key", &cancelled, false, |hits| {
-            matches.extend(hits);
-            true
-        })
+        let summary = scan(
+            &root,
+            "key",
+            &cancelled,
+            false,
+            &FolderSearchOptions::default(),
+            |hits| {
+                matches.extend(hits);
+                true
+            },
+        )
         .unwrap()
         .unwrap();
         assert!(!summary.truncated);
@@ -264,23 +1142,264 @@ mod tests {
         fs::write(root.join("hits.md"), "needle ".repeat(MAX_RESULTS + 1)).unwrap();
         let cancelled = AtomicBool::new(false);
         let mut count = 0;
-        let summary = scan(&root, "needle", &cancelled, false, |hits| {
-            count += hits.len();
-            true
-        })
+        let summary = scan(
+            &root,
+            "needle",
+            &cancelled,
+            false,
+            &FolderSearchOptions::default(),
+            |hits| {
+                count += hits.len();
+                true
+            },
+        )
         .unwrap()
         .unwrap();
         assert!(summary.truncated);
         assert_eq!(count, MAX_RESULTS);
 
         let mut count = 0;
-        let summary = scan(&root, "needle", &cancelled, false, |hits| {
-            count += hits.len();
-            cancelled.store(true, Ordering::Relaxed);
-            true
-        })
+        let summary = scan(
+            &root,
+            "needle",
+            &cancelled,
+            false,
+            &FolderSearchOptions::default(),
+            |hits| {
+                count += hits.len();
+                cancelled.store(true, Ordering::Relaxed);
+                true
+            },
+        )
         .unwrap();
         assert!(summary.is_none());
         assert_eq!(count, BATCH_SIZE);
+    }
+
+    #[test]
+    fn filters_by_include_and_exclude_paths_globs_windows_paths_and_regex() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("src/app.ts"), "target 123\n").unwrap();
+        fs::write(root.join("src/nested/util.ts"), "target 456\n").unwrap();
+        fs::write(root.join("src/app.test.ts"), "target 789\n").unwrap();
+        fs::write(root.join("docs/guide.md"), "target 000\n").unwrap();
+
+        let run = |query: &str, options: FolderSearchOptions| {
+            let cancelled = AtomicBool::new(false);
+            let mut hits = Vec::new();
+            scan(&root, query, &cancelled, false, &options, |batch| {
+                hits.extend(batch);
+                true
+            })
+            .unwrap()
+            .unwrap();
+            hits.into_iter()
+                .map(|hit| (hit.relative_path, hit.matched))
+                .collect::<Vec<_>>()
+        };
+
+        let mut ts_only = run(
+            r"target \d+",
+            FolderSearchOptions {
+                use_regex: true,
+                include: "*.ts".into(),
+                exclude: "*.test.ts".into(),
+            },
+        );
+        ts_only.sort();
+        assert_eq!(
+            ts_only,
+            vec![
+                ("src/app.ts".into(), "target 123".into()),
+                ("src/nested/util.ts".into(), "target 456".into()),
+            ]
+        );
+
+        let regex_filter = run(
+            "target",
+            FolderSearchOptions {
+                use_regex: false,
+                include: r"^src/.*\.ts$".into(),
+                exclude: r"/nested|\.test\./".into(),
+            },
+        );
+        assert_eq!(regex_filter, vec![("src/app.ts".into(), "target".into())]);
+
+        let windows_path = run(
+            "target",
+            FolderSearchOptions {
+                use_regex: true,
+                include: r"src\nested\util.ts".into(),
+                exclude: String::new(),
+            },
+        );
+        assert_eq!(
+            windows_path,
+            vec![("src/nested/util.ts".into(), "target".into())]
+        );
+
+        let windows_dir = run(
+            "target",
+            FolderSearchOptions {
+                use_regex: false,
+                include: r"src\nested".into(),
+                exclude: String::new(),
+            },
+        );
+        assert_eq!(
+            windows_dir,
+            vec![("src/nested/util.ts".into(), "target".into())]
+        );
+
+        let dir_filter = run(
+            "target",
+            FolderSearchOptions {
+                use_regex: false,
+                include: "docs".into(),
+                exclude: String::new(),
+            },
+        );
+        assert_eq!(dir_filter, vec![("docs/guide.md".into(), "target".into())]);
+    }
+
+    #[test]
+    fn replaces_single_and_all_matches_preserving_bom_eol_and_regex_captures() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let first = root.join("first.md");
+        let second = root.join("second.txt");
+        fs::write(&first, b"\xef\xbb\xbfitem-1 and item-2\r\nitem-3\r\n").unwrap();
+        fs::write(&second, "item-4\n").unwrap();
+
+        let single = replace_single_in_folder(
+            &root,
+            r"item-(\d+)",
+            "num_$1",
+            true,
+            &FolderReplaceTarget {
+                path: first.to_string_lossy().into_owned(),
+                line: 1,
+                column: 11,
+                matched: "item-2".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(single.replaced_count, 1);
+        assert_eq!(single.file_count, 1);
+        assert!(single.error.is_none());
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            b"\xef\xbb\xbfitem-1 and num_2\r\nitem-3\r\n"
+        );
+
+        let dirty = HashSet::from([first.to_string_lossy().into_owned()]);
+        let blocked = replace_all_in_folder(
+            &root,
+            r"item-(\d+)",
+            "[$1]",
+            false,
+            &FolderSearchOptions {
+                use_regex: true,
+                include: String::new(),
+                exclude: "*.txt".into(),
+            },
+            &dirty,
+        )
+        .unwrap_err();
+        assert_eq!(blocked.code, FileErrorCode::ExternalModification);
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            b"\xef\xbb\xbfitem-1 and num_2\r\nitem-3\r\n"
+        );
+
+        let all = replace_all_in_folder(
+            &root,
+            r"item-(\d+)",
+            "[$1]",
+            false,
+            &FolderSearchOptions {
+                use_regex: true,
+                include: String::new(),
+                exclude: "*.txt".into(),
+            },
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(all.replaced_count, 2);
+        assert_eq!(all.file_count, 1);
+        assert!(all.error.is_none());
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            b"\xef\xbb\xbf[1] and num_2\r\n[3]\r\n"
+        );
+        assert_eq!(fs::read_to_string(&second).unwrap(), "item-4\n");
+    }
+
+    #[test]
+    fn enforces_output_size_budget_and_rejects_external_modification_before_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let big = root.join("expand.md");
+        fs::write(&big, "a".repeat(30_000)).unwrap();
+        let huge_replacement = "x".repeat(256);
+        let err = replace_all_in_folder(
+            &root,
+            "a",
+            &huge_replacement,
+            false,
+            &FolderSearchOptions::default(),
+            &HashSet::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, FileErrorCode::FileTooLarge);
+        assert_eq!(fs::read(&big).unwrap().len(), 30_000);
+
+        let verified = root.join("verified.md");
+        fs::write(&verified, "before").unwrap();
+        let token = files::current_token(&verified).unwrap();
+        fs::write(&verified, "external edit").unwrap();
+        let conflict = verify_replace_target(&root, &verified, &token).unwrap_err();
+        assert_eq!(conflict.code, FileErrorCode::ExternalModification);
+    }
+
+    #[test]
+    fn rejects_invalid_regex_in_query_or_filters() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("a.md"), "hello").unwrap();
+        let cancelled = AtomicBool::new(false);
+        assert!(
+            scan(
+                &root,
+                "[unclosed",
+                &cancelled,
+                false,
+                &FolderSearchOptions {
+                    use_regex: true,
+                    include: String::new(),
+                    exclude: String::new(),
+                },
+                |_| true,
+            )
+            .is_err()
+        );
+        assert!(
+            scan(
+                &root,
+                "hello",
+                &cancelled,
+                false,
+                &FolderSearchOptions {
+                    use_regex: false,
+                    include: "/[unclosed/".into(),
+                    exclude: String::new(),
+                },
+                |_| true,
+            )
+            .is_err()
+        );
     }
 }

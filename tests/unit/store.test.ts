@@ -2211,4 +2211,184 @@ describe('extensionless and unknown-extension text files', () => {
     expect(await store().save(doc.id)).toBe(true);
     expect(files.get(renamed)?.bytes).toBe('edited note\n');
   });
+
+  it('keeps newly created untitled file open when renamed to markdown, json, or plain text', async () => {
+    const initial = '/workspace/untitle';
+    const files = new Map<string, MockFile>([[initial, { bytes: '', eol: 'lf', hasBom: false }]]);
+    const backend = makeBackend(files);
+    backend.open_document = ({ path }) => {
+      const f = files.get(path);
+      if (!f) return Promise.reject({ code: 'NOT_FOUND', message: path, recoverable: false });
+      const kind = fileKindForPath(path) ?? 'text';
+      return Promise.resolve({
+        identity: { ...ident(path, f.bytes), kind },
+        kind,
+        eol: f.eol,
+        hasBom: f.hasBom,
+        mixedEol: false,
+        text: f.bytes,
+        paged: false,
+      });
+    };
+    backend.workspace_file_action = async ({ action }) => {
+      if (action.kind === 'rename') {
+        const entry = files.get(action.path)!;
+        const next = `${action.path.slice(0, action.path.lastIndexOf('/'))}/${action.name}`;
+        files.delete(action.path);
+        files.set(next, entry);
+        return next;
+      }
+      return null;
+    };
+    setIpcBackend(backend);
+
+    const store = useAppStore.getState;
+    await store().switchFolder('/workspace');
+    await store().openPaths([initial]);
+    expect(store().docs).toHaveLength(1);
+    expect(store().docs[0]?.kind).toBe('text');
+
+    await store().workspaceAction('/workspace', {
+      kind: 'rename',
+      path: initial,
+      name: 'draft.md',
+    });
+    expect(store().docs).toHaveLength(1);
+    expect(store().docs[0]?.kind).toBe('markdown');
+    expect(store().docs[0]?.mode).toBe('wysiwyg');
+    expect(store().docs[0]?.file?.displayName).toBe('draft.md');
+
+    await store().workspaceAction('/workspace', {
+      kind: 'rename',
+      path: '/workspace/draft.md',
+      name: 'config.json',
+    });
+    expect(store().docs).toHaveLength(1);
+    expect(store().docs[0]?.kind).toBe('json');
+    expect(store().docs[0]?.jsonMode).toBe('raw');
+    expect(store().docs[0]?.file?.displayName).toBe('config.json');
+
+    await store().workspaceAction('/workspace', {
+      kind: 'rename',
+      path: '/workspace/config.json',
+      name: 'notes.txt',
+    });
+    expect(store().docs).toHaveLength(1);
+    expect(store().docs[0]?.kind).toBe('text');
+    expect(store().docs[0]?.file?.displayName).toBe('notes.txt');
+  });
+
+  it('syncs open clean documents on replaceInFolder and blocks replacing dirty open documents', async () => {
+    const filePath = '/workspace/notes.md';
+    const files = new Map<string, MockFile>([
+      [filePath, { bytes: 'hello old world\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    backend.replace_folder_search = async () => {
+      const updated = 'hello new world\n';
+      files.set(filePath, { bytes: updated, eol: 'lf', hasBom: false });
+      return {
+        replacedCount: 1,
+        fileCount: 1,
+        files: [
+          {
+            path: filePath,
+            identity: { ...ident(filePath, updated), kind: 'markdown' },
+            text: updated,
+            eol: 'lf',
+            hasBom: false,
+            mixedEol: false,
+            replacements: 1,
+          },
+        ],
+      };
+    };
+    setIpcBackend(backend);
+
+    const store = useAppStore.getState;
+    await store().switchFolder('/workspace');
+    await store().openPaths([filePath]);
+    const doc = store().docs[0]!;
+    expect(doc.canonicalText).toBe('hello old world\n');
+
+    const summary = await store().replaceInFolder({
+      root: '/workspace',
+      query: 'old',
+      replacement: 'new',
+      useRegex: false,
+      include: '',
+      exclude: '',
+      candidatePaths: [filePath],
+    });
+    expect(summary.replacedCount).toBe(1);
+    expect(store().docs[0]?.canonicalText).toBe('hello new world\n');
+    expect(store().docs[0]?.externalChanged).toBeNull();
+    expect(isDirty(store().docs[0]!)).toBe(false);
+
+    store().applyEdit(doc.id, 'unsaved edit\n');
+    await expect(
+      store().replaceInFolder({
+        root: '/workspace',
+        query: 'new',
+        replacement: 'latest',
+        useRegex: false,
+        include: '',
+        exclude: '',
+        candidatePaths: [filePath],
+      }),
+    ).rejects.toThrow();
+    expect(store().docs[0]?.canonicalText).toBe('unsaved edit\n');
+  });
+
+  it('preserves edits typed while replaceInFolder IPC is in flight instead of clobbering them', async () => {
+    const filePath = '/workspace/notes.md';
+    const files = new Map<string, MockFile>([
+      [filePath, { bytes: 'hello old world\n', eol: 'lf', hasBom: false }],
+    ]);
+    const backend = makeBackend(files);
+    let pendingText = 'hello old world\n';
+    backend.replace_folder_search = async () => {
+      // Simulate user typing into the editor while the IPC replace is running.
+      pendingText = 'typed during ipc\n';
+      const updated = 'hello new world\n';
+      files.set(filePath, { bytes: updated, eol: 'lf', hasBom: false });
+      return {
+        replacedCount: 1,
+        fileCount: 1,
+        files: [
+          {
+            path: filePath,
+            identity: { ...ident(filePath, updated), kind: 'markdown' },
+            text: updated,
+            eol: 'lf',
+            hasBom: false,
+            mixedEol: false,
+            replacements: 1,
+          },
+        ],
+      };
+    };
+    setIpcBackend(backend);
+
+    const store = useAppStore.getState;
+    await store().switchFolder('/workspace');
+    await store().openPaths([filePath]);
+    const doc = store().docs[0]!;
+    const unregister = registerFlush(doc.id, () => pendingText);
+    try {
+      await store().replaceInFolder({
+        root: '/workspace',
+        query: 'old',
+        replacement: 'new',
+        useRegex: false,
+        include: '',
+        exclude: '',
+        candidatePaths: [filePath],
+      });
+      expect(store().docs[0]?.canonicalText).toBe('typed during ipc\n');
+      expect(isDirty(store().docs[0]!)).toBe(true);
+    } finally {
+      unregister();
+    }
+  });
 });

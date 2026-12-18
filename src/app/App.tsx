@@ -24,11 +24,9 @@ export default function App(): React.ReactElement {
     document.documentElement.lang = locale;
   }, [locale]);
   const explorerRoot = useAppStore((s) => s.explorerReveal?.root ?? s.workspaceDir);
-  const [folderSearch, setFolderSearch] = useState<{
-    workspace: string;
-    path: string;
-    request: number;
-  } | null>(null);
+  const folderSearch = useAppStore((s) => s.folderSearch);
+  const openFolderSearch = useAppStore((s) => s.openFolderSearch);
+  const closeFolderSearch = useAppStore((s) => s.closeFolderSearch);
   const split = useAppStore((s) => s.split !== null);
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
@@ -175,13 +173,7 @@ export default function App(): React.ReactElement {
             <Explorer
               key={explorerRoot}
               root={explorerRoot}
-              onSearchFolder={(path) =>
-                setFolderSearch((previous) => ({
-                  workspace: explorerRoot,
-                  path,
-                  request: (previous?.request ?? 0) + 1,
-                }))
-              }
+              onSearchFolder={(path) => openFolderSearch({ path, source: 'context-menu' })}
             />
           )}
           <div className="app-column" data-workbench-split={split || undefined}>
@@ -189,9 +181,13 @@ export default function App(): React.ReactElement {
           </div>
           {folderSearch && folderSearch.workspace === explorerRoot && (
             <FolderSearch
-              key={folderSearch.request}
+              key={`${folderSearch.path}\0${folderSearch.source}`}
+              workspace={folderSearch.workspace}
               root={folderSearch.path}
-              close={() => setFolderSearch(null)}
+              request={folderSearch.request}
+              source={folderSearch.source}
+              focusTarget={folderSearch.focusTarget}
+              close={closeFolderSearch}
             />
           )}
         </div>

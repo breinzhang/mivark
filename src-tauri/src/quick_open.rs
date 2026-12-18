@@ -148,6 +148,9 @@ impl Walker<'_> {
                 continue;
             };
             let name = item.file_name();
+            if crate::files::is_always_hidden_name(&name) {
+                continue;
+            }
             let Some(name) = name.to_str() else {
                 self.status.skipped += 1;
                 continue;
@@ -346,6 +349,8 @@ mod tests {
         fs::write(nested.join("archive.bin"), [0u8, 1, 2]).unwrap();
         fs::write(nested.join("server.log"), "").unwrap();
         fs::write(root.join(".env.local"), "").unwrap();
+        fs::write(root.join(".DS_Store"), "").unwrap();
+        fs::write(nested.join(".DS_Store"), "").unwrap();
         fs::create_dir(root.join(".hidden")).unwrap();
         fs::write(root.join(".hidden/settings.toml"), "").unwrap();
         registry.authorize(&root).unwrap();
@@ -389,6 +394,12 @@ mod tests {
                 .files
                 .iter()
                 .any(|file| file.relative_path == ".env.local")
+        );
+        assert!(
+            !with_hidden
+                .files
+                .iter()
+                .any(|file| file.relative_path.ends_with(".DS_Store"))
         );
         assert!(
             !with_hidden

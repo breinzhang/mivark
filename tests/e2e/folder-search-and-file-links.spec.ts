@@ -84,6 +84,62 @@ test('searches a nested folder from its context menu and selects the exact occur
   await expect(panel).toBeHidden();
 });
 
+test('opens folder search via shortcut, remembers Include/Exclude filters, and supports regex single/batch replace', async ({
+  page,
+}) => {
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('open-folder'));
+  await page.keyboard.press('ControlOrMeta+Shift+F');
+  const panel = page.getByRole('complementary', { name: '在文件夹中搜索' });
+  await expect(panel).toBeVisible();
+  const query = panel.getByRole('searchbox');
+  const include = panel.getByLabel('Include');
+  const exclude = panel.getByLabel('Exclude');
+  const replaceInput = panel.getByRole('textbox', { name: '替换' });
+  const regexBtn = panel.getByRole('button', { name: '正则表达式' });
+  const replaceOneBtn = panel.getByRole('button', { name: '替换', exact: true });
+  const replaceAllBtn = panel.getByRole('button', { name: '全部替换', exact: true });
+
+  await expect(query).toBeFocused();
+  await expect(include).toHaveValue('');
+  await expect(exclude).toHaveValue('');
+
+  await include.fill('notes/**');
+  await exclude.fill('main.md');
+  await regexBtn.click();
+  await expect(regexBtn).toHaveAttribute('aria-pressed', 'true');
+  await query.fill('(KEY)');
+
+  const hits = panel.getByRole('list').getByRole('button');
+  await expect(hits).toHaveCount(2);
+
+  // Close and re-open via shortcut: Include and Exclude restore last values.
+  await query.press('Escape');
+  await expect(panel).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+Shift+F');
+  await expect(panel).toBeVisible();
+  await expect(include).toHaveValue('notes/**');
+  await expect(exclude).toHaveValue('main.md');
+
+  // Open find.md first to verify live sync without conflict when replacing.
+  await open(page, '/proj/notes/find.md');
+  await regexBtn.click();
+  await query.fill('(K)(EY)');
+  await expect(hits).toHaveCount(2);
+
+  // Single replace on the second occurrence using regex capture groups.
+  await hits.last().click();
+  await replaceInput.fill('$1-$2');
+  await replaceOneBtn.click();
+  await expect(hits).toHaveCount(1);
+  await expect.poll(() => text(page)).toContain('🍎 KEY and K-EY');
+
+  // Batch replace remaining matches in filtered scope.
+  await replaceInput.fill('DONE');
+  await replaceAllBtn.click();
+  await expect(hits).toHaveCount(0);
+  await expect.poll(() => text(page)).toContain('🍎 DONE and K-EY');
+});
+
 test('Enter in a table cell survives source and reader mode switches', async ({ page }) => {
   await open(page, '/proj/notes/main.md');
   await page.getByTestId('mode-wysiwyg').click();

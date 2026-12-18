@@ -147,7 +147,21 @@ export function useShortcuts(): void {
           fontSize: key === '0' ? 16 : store.prefs.fontSize + (key === '-' ? -1 : 1),
         });
       } else if (key === 'f' || key === 'h') {
-        if (e.shiftKey) return;
+        if (e.shiftKey) {
+          if ((!store.workspaceDir && !store.explorerReveal) || e.isComposing) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) {
+            if (key === 'f') {
+              fireOnce('search-in-folder', () => void store.runMenuAction('search-in-folder'));
+            } else {
+              fireOnce('replace-in-folder', () =>
+                store.openFolderSearch({ source: 'shortcut', focusTarget: 'replace' }),
+              );
+            }
+          }
+          return;
+        }
         const doc = store.docs.find((entry) => entry.id === activeId);
         if (key === 'h' && doc?.kind === 'json' && doc.jsonMode === 'visual' && !doc.paged) {
           requestDocumentSearch(true, 'raw');

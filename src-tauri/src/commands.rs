@@ -1561,10 +1561,11 @@ fn list_dir_entries(
         ));
     }
     let visible = |child: &Path| {
-        show_hidden_files
-            || !child
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+        let name = child.file_name();
+        if name.is_some_and(files::is_always_hidden_name) {
+            return false;
+        }
+        show_hidden_files || !name.is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
     };
     // Include the reveal target even when it is outside the listing cap.
     let revealed = reveal_child
@@ -2215,6 +2216,12 @@ mod tests {
                 "z.txt"
             ]
         );
+        std::fs::write(dir.join(".DS_Store"), b"finder metadata").unwrap();
+        for show_hidden in [false, true] {
+            let listing =
+                list_dir_entries(&dir, Some(&dir.join(".DS_Store")), show_hidden).unwrap();
+            assert!(listing.entries.iter().all(|e| e.name != ".DS_Store"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

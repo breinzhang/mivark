@@ -942,6 +942,15 @@ export function MenuBar(): React.ReactElement {
             shortcut: 'Ctrl+A',
             command: { type: 'edit', command: 'selectAll' },
           },
+          { kind: 'separator', id: 'edit-sep-2' },
+          {
+            kind: 'item',
+            id: 'search-in-folder',
+            label: t('searchInFolder'),
+            shortcut: 'Ctrl+Shift+F',
+            disabled: !hasExplorer,
+            command: { type: 'action', action: 'search-in-folder' },
+          },
         ],
       },
       {

@@ -237,6 +237,11 @@ mod native_menu {
             .item(&close_folder)
             .build()?;
 
+        let search_in_folder =
+            MenuItemBuilder::with_id("mivark-search-in-folder", t("searchInFolder"))
+                .accelerator("Shift+CmdOrCtrl+F")
+                .build(app)?;
+
         let edit = SubmenuBuilder::new(app, t("edit"))
             .undo_with_text(t("undo"))
             .redo_with_text(t("redo"))
@@ -245,6 +250,8 @@ mod native_menu {
             .copy_with_text(t("copyStandard"))
             .paste_with_text(t("paste"))
             .select_all_with_text(t("selectAll"))
+            .separator()
+            .item(&search_in_folder)
             .build()?;
 
         let view = SubmenuBuilder::new(app, t("view"))
@@ -294,6 +301,7 @@ mod native_menu {
                 "mivark-close-folder" => Some("close-folder"),
                 "mivark-open-welcome" => Some("open-welcome"),
                 "mivark-toggle-sidebar" => Some("toggle-sidebar"),
+                "mivark-search-in-folder" => Some("search-in-folder"),
                 "mivark-split-right" => Some("split-right"),
                 "mivark-split-down" => Some("split-down"),
                 "mivark-focus-other-pane" => Some("focus-other-pane"),
