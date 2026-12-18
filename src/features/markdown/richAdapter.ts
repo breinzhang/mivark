@@ -47,6 +47,7 @@ import {
 } from './richImages';
 import {
   listGutterSelectionPlugin,
+  mivarkListItemSchema,
   mivarkListItemView,
   mivarkOrderedListView,
 } from './listItemView';
@@ -437,7 +438,7 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
     // milkdown resolves node views last-entry-wins, so this replaces crepe's
     // code-block view with the token-bound variant (round-7 I01).
     crepe.editor.use(mermaidPreviewCodeBlockView);
-    crepe.editor.use(mivarkListItemView).use(mivarkOrderedListView);
+    crepe.editor.use(mivarkListItemSchema).use(mivarkListItemView).use(mivarkOrderedListView);
     // We use the synchronous transaction tap below, not Crepe.on(). Its
     // unused listener plugin serializes the whole document once at startup.
     await crepe.editor.remove([syncHeadingIdPlugin, listener]);

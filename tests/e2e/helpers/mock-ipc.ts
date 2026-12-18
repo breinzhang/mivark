@@ -1,5 +1,10 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import type { FolderSearchHit, WorkspaceAction } from '../../../src/shared/ipc';
+import type {
+  FolderReplaceSummary,
+  FolderReplaceTarget,
+  FolderSearchHit,
+  WorkspaceAction,
+} from '../../../src/shared/ipc';
 import type {
   FileKind,
   TextFileKind,
@@ -106,6 +111,198 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       if (files[p]?.kind === 'text') return 'text';
       return null;
     };
+    const isAlwaysHidden = (name: string) => name === '.DS_Store';
+    const splitFilterTokens = (input: string): string[] => {
+      const tokens: string[] = [];
+      let start = 0;
+      let paren = 0;
+      let bracket = 0;
+      let brace = 0;
+      let inSlash = false;
+      let escaped = false;
+      for (let i = 0; i < input.length; i++) {
+        const ch = input[i]!;
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\') {
+          escaped = true;
+          continue;
+        }
+        if (inSlash) {
+          if (ch === '/' && bracket === 0) inSlash = false;
+          else if (ch === '[') bracket++;
+          else if (ch === ']' && bracket > 0) bracket--;
+          continue;
+        }
+        if (ch === '/' && !input.slice(start, i).trim()) {
+          inSlash = true;
+        } else if (ch === '(' && bracket === 0) paren++;
+        else if (ch === ')' && bracket === 0 && paren > 0) paren--;
+        else if (ch === '[') bracket++;
+        else if (ch === ']' && bracket > 0) bracket--;
+        else if (ch === '{' && bracket === 0) brace++;
+        else if (ch === '}' && bracket === 0 && brace > 0) brace--;
+        else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+          const token = input.slice(start, i).trim();
+          if (token) tokens.push(token);
+          start = i + 1;
+        }
+      }
+      const tail = input.slice(start).trim();
+      if (tail) tokens.push(tail);
+      return tokens;
+    };
+    const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hasRegexEscape = (token: string): boolean => {
+      for (let i = 0; i + 1 < token.length; i++) {
+        if (token[i] !== '\\') continue;
+        const next = token[i + 1]!;
+        if ('.+*?^$()[]{}|'.includes(next)) return true;
+        if ('dDwWsSbB'.includes(next)) {
+          const after = token[i + 2];
+          if (!after || !/[A-Za-z0-9_]/.test(after)) return true;
+        }
+        i++;
+      }
+      return false;
+    };
+    const compileFilter = (input: string, useRegex: boolean): RegExp[] | null => {
+      const trimmed = input.trim();
+      if (!trimmed) return null;
+      const compiled: RegExp[] = [];
+      for (const token of splitFilterTokens(trimmed)) {
+        if (token.startsWith('/') && token.length >= 2) {
+          const inner = token.endsWith('/i')
+            ? token.slice(1, -2)
+            : token.endsWith('/')
+              ? token.slice(1, -1)
+              : null;
+          if (inner) {
+            compiled.push(new RegExp(inner.replaceAll('\\/', '/'), 'i'));
+            continue;
+          }
+        }
+        const hasRegex =
+          token.includes('.*') ||
+          token.includes('.+') ||
+          /[\^$()[\]{}+|]/.test(token) ||
+          hasRegexEscape(token);
+        const isGlob = (token.includes('*') || token.includes('?')) && !hasRegex;
+        if (isGlob) {
+          const norm = token
+            .replaceAll('\\', '/')
+            .replace(/^\.\//, '')
+            .replace(/^\/+/, '')
+            .replace(/\/+$/, '');
+          let body = '';
+          for (let i = 0; i < norm.length; i++) {
+            if (norm[i] === '*') {
+              if (norm[i + 1] === '*') {
+                if (norm[i + 2] === '/') {
+                  body += '(?:.*/)?';
+                  i += 2;
+                } else {
+                  body += '.*';
+                  i += 1;
+                }
+              } else {
+                body += '[^/]*';
+              }
+            } else if (norm[i] === '?') {
+              body += '[^/]';
+            } else {
+              body += escapeRegex(norm[i]!);
+            }
+          }
+          compiled.push(
+            new RegExp(norm.includes('/') ? `^${body}(?:/.*)?$` : `(?:^|/)${body}(?:/.*)?$`, 'i'),
+          );
+        } else if (hasRegex || (useRegex && !token.includes('\\'))) {
+          compiled.push(new RegExp(token, 'i'));
+        } else {
+          const norm = token
+            .replaceAll('\\', '/')
+            .replace(/^\.\//, '')
+            .replace(/^\/+/, '')
+            .replace(/\/+$/, '');
+          if (!norm) continue;
+          const escaped = escapeRegex(norm);
+          compiled.push(
+            new RegExp(norm.includes('/') ? `^${escaped}(?:/|$)` : `(?:^|/)${escaped}(?:/|$)`, 'i'),
+          );
+        }
+      }
+      return compiled.length ? compiled : null;
+    };
+    const matchesFilters = (
+      relativePath: string,
+      include: RegExp[] | null,
+      exclude: RegExp[] | null,
+    ) => {
+      if (include && !include.some((re) => re.test(relativePath))) return false;
+      if (exclude && exclude.some((re) => re.test(relativePath))) return false;
+      return true;
+    };
+    const buildQueryRegex = (query: string, useRegex: boolean) =>
+      new RegExp(useRegex ? query : escapeRegex(query), 'gi');
+    const splitLinesWithEndings = (text: string): Array<[string, string]> => {
+      const out: Array<[string, string]> = [];
+      let start = 0;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '\r') {
+          const end = text[i + 1] === '\n' ? i + 2 : i + 1;
+          out.push([text.slice(start, i), text.slice(i, end)]);
+          start = end;
+          i = end - 1;
+        } else if (ch === '\n') {
+          out.push([text.slice(start, i), '\n']);
+          start = i + 1;
+        }
+      }
+      if (start < text.length) out.push([text.slice(start), '']);
+      return out;
+    };
+    const analyzeTextMeta = (raw: string) => {
+      const hasBom = raw.startsWith('\uFEFF');
+      const body = hasBom ? raw.slice(1) : raw;
+      const hasCrlf = body.includes('\r\n');
+      const stripped = body.replaceAll('\r\n', '');
+      const hasBareLf = stripped.includes('\n');
+      const hasBareCr = stripped.includes('\r');
+      return {
+        hasBom,
+        body,
+        eol: (hasCrlf ? 'crlf' : 'lf') as 'lf' | 'crlf',
+        mixedEol: (hasCrlf && hasBareLf) || hasBareCr,
+      };
+    };
+    const expandReplacement = (
+      match: RegExpExecArray,
+      replacement: string,
+      useRegex: boolean,
+    ): string => {
+      if (!useRegex) return replacement;
+      return replacement.replace(
+        /\$(?:\$|&|\{([A-Za-z0-9_]+)\}|(\d+))/g,
+        (token, braced: string | undefined, digits: string | undefined) => {
+          if (token === '$$') return '$';
+          if (token === '$&') return match[0] ?? '';
+          if (braced !== undefined) {
+            if (/^\d+$/.test(braced)) {
+              const idx = Number(braced);
+              return idx < match.length ? (match[idx] ?? '') : '';
+            }
+            return match.groups?.[braced] ?? '';
+          }
+          const idx = Number(digits);
+          return idx < match.length ? (match[idx] ?? '') : '';
+        },
+      );
+    };
+
     const listDir = (dir: string, showHiddenFiles = true) => {
       const dirs = new Set<string>();
       const filesIn = new Map<string, MockFile>();
@@ -146,7 +343,10 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       ];
       return {
         path: dir,
-        entries: showHiddenFiles ? entries : entries.filter((entry) => !entry.name.startsWith('.')),
+        entries: entries.filter(
+          (entry) =>
+            !isAlwaysHidden(entry.name) && (showHiddenFiles || !entry.name.startsWith('.')),
+        ),
         truncated: false,
       };
     };
@@ -184,6 +384,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
             const relativePath = path.slice(prefix.length);
             const parts = relativePath.split('/');
             return path.startsWith(prefix) &&
+              !parts.some(isAlwaysHidden) &&
               (showHiddenFiles || !parts.at(-1)?.startsWith('.')) &&
               !parts.slice(0, -1).some((part) => part.startsWith('.'))
               ? [{ path, relativePath }]
@@ -205,42 +406,67 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         id,
         query,
         showHiddenFiles,
+        useRegex = false,
+        include = '',
+        exclude = '',
         results,
       }: {
         id: string;
         query: string;
         showHiddenFiles: boolean;
+        useRegex?: boolean;
+        include?: string;
+        exclude?: string;
         results: { onmessage(hits: FolderSearchHit[]): void };
       }) => {
         const root = scans.get(id);
         if (!root) return null;
         scans.delete(id);
+        let matcher: RegExp;
+        let includeRe: RegExp[] | null;
+        let excludeRe: RegExp[] | null;
+        try {
+          matcher = buildQueryRegex(query, useRegex);
+          includeRe = compileFilter(include, useRegex);
+          excludeRe = compileFilter(exclude, useRegex);
+        } catch (error) {
+          return Promise.reject(
+            err('INVALID_PATH', error instanceof Error ? error.message : String(error), true),
+          );
+        }
         const prefix = root + '/';
         for (const [path, file] of Object.entries(files)) {
           if (!path.startsWith(prefix) || file.kind === 'pdf' || file.kind === 'image') continue;
           const relativePath = path.slice(prefix.length);
           const parts = relativePath.split('/');
           if (
+            parts.some(isAlwaysHidden) ||
             (!showHiddenFiles && parts.at(-1)?.startsWith('.')) ||
-            parts.slice(0, -1).some((part) => part.startsWith('.'))
+            parts.slice(0, -1).some((part) => part.startsWith('.')) ||
+            !matchesFilters(relativePath, includeRe, excludeRe)
           )
             continue;
-          const hits = file.text.split(/\r\n|[\r\n]/).flatMap((line, index) => {
-            const lower = line.toLowerCase();
+          const hits = splitLinesWithEndings(file.text).flatMap(([line], index) => {
             const matches: FolderSearchHit[] = [];
-            let column = lower.indexOf(query.toLowerCase());
-            while (column >= 0) {
-              const end = column + query.length;
-              matches.push({
-                path,
-                relativePath,
-                line: index + 1,
-                column,
-                before: line.slice(0, column),
-                matched: line.slice(column, end),
-                after: line.slice(end),
-              });
-              column = lower.indexOf(query.toLowerCase(), end);
+            matcher.lastIndex = 0;
+            let match = matcher.exec(line);
+            while (match) {
+              if (match[0].length === 0) {
+                matcher.lastIndex++;
+              } else {
+                const column = match.index;
+                const end = column + match[0].length;
+                matches.push({
+                  path,
+                  relativePath,
+                  line: index + 1,
+                  column,
+                  before: line.slice(0, column),
+                  matched: match[0],
+                  after: line.slice(end),
+                });
+              }
+              match = matcher.exec(line);
             }
             return matches;
           });
@@ -250,6 +476,170 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       },
       cancel_folder_search: async ({ id }: { id: string }) => {
         scans.delete(id);
+      },
+      replace_folder_search: async ({
+        root,
+        query,
+        replacement,
+        showHiddenFiles,
+        useRegex = false,
+        include = '',
+        exclude = '',
+        target,
+        dirtyPaths = [],
+      }: {
+        root: string;
+        query: string;
+        replacement: string;
+        showHiddenFiles: boolean;
+        useRegex?: boolean;
+        include?: string;
+        exclude?: string;
+        target?: FolderReplaceTarget;
+        dirtyPaths?: string[];
+      }): Promise<FolderReplaceSummary> => {
+        let matcher: RegExp;
+        let includeRe: RegExp[] | null;
+        let excludeRe: RegExp[] | null;
+        try {
+          matcher = buildQueryRegex(query, useRegex);
+          includeRe = compileFilter(include, useRegex);
+          excludeRe = compileFilter(exclude, useRegex);
+        } catch (error) {
+          return Promise.reject(
+            err('INVALID_PATH', error instanceof Error ? error.message : String(error), true),
+          );
+        }
+        const prefix = root.endsWith('/') ? root : `${root}/`;
+        if (target) {
+          const file = files[target.path];
+          if (!file || !target.path.startsWith(prefix)) {
+            return Promise.reject(err('NOT_AUTHORIZED', target.path));
+          }
+          const meta = analyzeTextMeta(file.text);
+          const lines = splitLinesWithEndings(meta.body);
+          const pair = lines[target.line - 1];
+          if (!pair) return Promise.reject(err('EXTERNAL_MODIFICATION', 'match changed', true));
+          const [line] = pair;
+          matcher.lastIndex = 0;
+          let replacedLine: string | null = null;
+          let match = matcher.exec(line);
+          while (match) {
+            if (match[0].length === 0) {
+              matcher.lastIndex++;
+            } else if (match.index === target.column && match[0] === target.matched) {
+              const value = expandReplacement(match, replacement, useRegex);
+              replacedLine =
+                line.slice(0, match.index) + value + line.slice(match.index + match[0].length);
+              break;
+            }
+            match = matcher.exec(line);
+          }
+          if (replacedLine === null) {
+            return Promise.reject(err('EXTERNAL_MODIFICATION', 'match changed', true));
+          }
+          const newBody = lines
+            .map(
+              ([content, ending], idx) =>
+                (idx === target.line - 1 ? replacedLine : content) + ending,
+            )
+            .join('');
+          const rawNext = (meta.hasBom ? '\uFEFF' : '') + newBody;
+          file.text = rawNext;
+          const nextMeta = analyzeTextMeta(rawNext);
+          return {
+            replacedCount: 1,
+            fileCount: 1,
+            files: [
+              {
+                path: target.path,
+                identity: { ...ident(target.path), kind: file.kind ?? 'text' },
+                text: nextMeta.body,
+                eol: nextMeta.eol,
+                hasBom: nextMeta.hasBom,
+                mixedEol: nextMeta.mixedEol,
+                replacements: 1,
+              },
+            ],
+          };
+        }
+        const dirtySet = new Set(dirtyPaths);
+        const planned: Array<{
+          path: string;
+          file: MockFile;
+          rawNext: string;
+          replacements: number;
+        }> = [];
+        for (const [path, file] of Object.entries(files)) {
+          if (!path.startsWith(prefix) || file.kind === 'pdf' || file.kind === 'image') continue;
+          const relativePath = path.slice(prefix.length);
+          const parts = relativePath.split('/');
+          if (
+            parts.some(isAlwaysHidden) ||
+            (!showHiddenFiles && parts.at(-1)?.startsWith('.')) ||
+            parts.slice(0, -1).some((part) => part.startsWith('.')) ||
+            !matchesFilters(relativePath, includeRe, excludeRe)
+          )
+            continue;
+          const meta = analyzeTextMeta(file.text);
+          const lines = splitLinesWithEndings(meta.body);
+          let fileReplacements = 0;
+          const newBody = lines
+            .map(([line, ending]) => {
+              matcher.lastIndex = 0;
+              let out = '';
+              let lastEnd = 0;
+              let lineReplaced = false;
+              let match = matcher.exec(line);
+              while (match) {
+                if (match[0].length === 0) {
+                  matcher.lastIndex++;
+                } else {
+                  out += line.slice(lastEnd, match.index);
+                  out += expandReplacement(match, replacement, useRegex);
+                  lastEnd = match.index + match[0].length;
+                  fileReplacements++;
+                  lineReplaced = true;
+                }
+                match = matcher.exec(line);
+              }
+              return (lineReplaced ? out + line.slice(lastEnd) : line) + ending;
+            })
+            .join('');
+          if (fileReplacements === 0) continue;
+          if (dirtySet.has(path)) {
+            return Promise.reject(
+              err('EXTERNAL_MODIFICATION', 'Save changes to the affected documents first', true),
+            );
+          }
+          planned.push({
+            path,
+            file,
+            rawNext: (meta.hasBom ? '\uFEFF' : '') + newBody,
+            replacements: fileReplacements,
+          });
+        }
+        let replacedCount = 0;
+        const updatedFiles: FolderReplaceSummary['files'] = [];
+        for (const item of planned) {
+          item.file.text = item.rawNext;
+          const nextMeta = analyzeTextMeta(item.rawNext);
+          replacedCount += item.replacements;
+          updatedFiles.push({
+            path: item.path,
+            identity: { ...ident(item.path), kind: item.file.kind ?? 'text' },
+            text: nextMeta.body,
+            eol: nextMeta.eol,
+            hasBom: nextMeta.hasBom,
+            mixedEol: nextMeta.mixedEol,
+            replacements: item.replacements,
+          });
+        }
+        return {
+          replacedCount,
+          fileCount: updatedFiles.length,
+          files: updatedFiles,
+        };
       },
       pick_markdown_file: () => Promise.resolve(markdownFilePick ?? null),
       list_system_fonts: () => Promise.resolve(['Arial', 'Menlo']),
@@ -334,6 +724,11 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
             emptyDirs.add(path);
             return Promise.resolve(path);
           }
+          if (action.entry === 'file') {
+            const path = uniquePath(action.parent, 'untitle', '');
+            files[path] = { kind: 'text', text: '' };
+            return Promise.resolve(path);
+          }
           const extension = action.entry === 'json' ? '.json' : '.md';
           const path = uniquePath(action.parent, '未命名', extension);
           files[path] = { kind: action.entry, text: action.entry === 'json' ? '{}\n' : '' };
@@ -343,7 +738,13 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
           const path = `${action.path.slice(0, action.path.lastIndexOf('/'))}/${action.name}`;
           if (files[action.path]) {
             if (exists(path)) return Promise.reject(err('PATH_EXISTS', path));
-            files[path] = files[action.path]!;
+            const moved = files[action.path]!;
+            const nextKind = kindOf(path) as FileKind | null;
+            files[path] = {
+              ...moved,
+              kind:
+                nextKind ?? (moved.kind === 'image' || moved.kind === 'pdf' ? moved.kind : 'text'),
+            };
             delete files[action.path];
             return Promise.resolve(path);
           }

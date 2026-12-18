@@ -1,7 +1,13 @@
 import { t } from '../shared/i18n/locale';
 import type { MessageKey } from '../shared/i18n/messages';
 import { create } from 'zustand';
-import { invoke, isTauriRuntime, type WorkspaceAction } from '../shared/ipc';
+import {
+  invoke,
+  isTauriRuntime,
+  type FolderReplaceSummary,
+  type FolderReplaceTarget,
+  type WorkspaceAction,
+} from '../shared/ipc';
 import {
   INITIAL_UPDATE_STATE,
   isFileError,
@@ -46,6 +52,7 @@ import {
   isTextDocument,
   newUntitledDocument,
   newUntitledMarkdown,
+  normalizeToLf,
   PDF_MIN_ZOOM,
   PDF_MAX_ZOOM,
   type DiskChange,
@@ -253,6 +260,14 @@ export interface MarkdownPrintSnapshot {
   text: string;
 }
 
+export interface FolderSearchState {
+  workspace: string;
+  path: string;
+  request: number;
+  source: 'shortcut' | 'context-menu';
+  focusTarget: 'query' | 'replace';
+}
+
 export type SplitDirection = 'right' | 'down';
 export type PaneIndex = 0 | 1;
 
@@ -291,6 +306,24 @@ export interface AppStore {
   workspaceDir: string | null;
   explorerReveal: { root: string; path: string } | null;
   explorerVisible: boolean;
+  folderSearch: FolderSearchState | null;
+  openFolderSearch(opts?: {
+    path?: string;
+    source?: 'shortcut' | 'context-menu';
+    focusTarget?: 'query' | 'replace';
+  }): void;
+  closeFolderSearch(): void;
+  replaceInFolder(args: {
+    root: string;
+    query: string;
+    replacement: string;
+    useRegex: boolean;
+    include: string;
+    exclude: string;
+    target?: FolderReplaceTarget;
+    candidatePaths?: string[];
+    truncated?: boolean;
+  }): Promise<FolderReplaceSummary>;
   settingsOpen: boolean;
   appUpdate: UpdateState;
   updateConfig: UpdateConfigSnapshot | null;
@@ -380,6 +413,7 @@ export interface AppStore {
       | 'open-folder'
       | 'close-folder'
       | 'toggle-sidebar'
+      | 'search-in-folder'
       | 'save-all'
       | 'new-window'
       | 'quit'
@@ -813,6 +847,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       workspaceDir: path,
       explorerReveal: null,
       explorerVisible: true,
+      folderSearch: null,
       welcomeTabOpen: false,
       modal: keepModal ?? null,
     });
@@ -1488,6 +1523,122 @@ export const useAppStore = create<AppStore>((set, get, api) => {
     workspaceDir: null,
     explorerReveal: null,
     explorerVisible: true,
+    folderSearch: null,
+    openFolderSearch: (opts) => {
+      const state = get();
+      const workspace = state.explorerReveal?.root ?? state.workspaceDir;
+      if (!workspace || hasBlockingDialog(state) || updateLocksEditing(state.appUpdate)) return;
+      const source = opts?.source ?? 'shortcut';
+      const path = opts?.path ?? workspace;
+      const focusTarget = opts?.focusTarget ?? 'query';
+      set((previous) => ({
+        folderSearch: {
+          workspace,
+          path,
+          request: (previous.folderSearch?.request ?? 0) + 1,
+          source,
+          focusTarget,
+        },
+      }));
+    },
+    closeFolderSearch: () => set({ folderSearch: null }),
+    replaceInFolder: async ({
+      root,
+      query,
+      replacement,
+      useRegex,
+      include,
+      exclude,
+      target,
+      candidatePaths,
+      truncated,
+    }) => {
+      if (mutatingPaths.length) throw new Error(t('fileActionBusy'));
+      const openUnderRoot = () =>
+        get().docs.filter((doc) => {
+          const path = doc.file?.path;
+          if (!path) return false;
+          if (target) return path === target.path;
+          return isPathWithin(path, root);
+        });
+      const conflictPaths: string[] = [];
+      mutatingPaths = [target ? target.path : root];
+      try {
+        await Promise.all(
+          openUnderRoot().map((doc) => saveQueues.get(doc.id)?.catch(() => undefined)),
+        );
+        flushAllEditors();
+        const dirtyOpen = openUnderRoot().filter((doc) => isDirty(doc));
+        if (target && dirtyOpen.length > 0) {
+          throw new Error(t('saveAffectedDocuments'));
+        }
+        if (
+          !target &&
+          dirtyOpen.some(
+            (doc) => truncated || !candidatePaths || candidatePaths.includes(doc.file!.path),
+          )
+        ) {
+          throw new Error(t('saveAffectedDocuments'));
+        }
+        const dirtyPaths = dirtyOpen.map((doc) => doc.file!.path);
+        const summary = await invoke('replace_folder_search', {
+          root,
+          query,
+          replacement,
+          showHiddenFiles: get().prefs.showHiddenFiles,
+          useRegex,
+          include,
+          exclude,
+          ...(target ? { target } : { dirtyPaths }),
+        });
+        // Flush any keystrokes typed while the IPC call was in flight so clean-doc
+        // reloads never overwrite fresh unsaved edits.
+        flushAllEditors();
+        for (const updated of summary.files) {
+          const matchingDocs = get().docs.filter((doc) => doc.file?.path === updated.path);
+          if (!matchingDocs.length) continue;
+          const canonicalText = normalizeToLf(updated.text);
+          let hasDirtyDraft = false;
+          for (const doc of matchingDocs) {
+            if (isDirty(doc)) {
+              hasDirtyDraft = true;
+              continue;
+            }
+            dropStashedRichEditor(doc.id);
+            dropDocumentViewState(doc.id);
+            const patch: Partial<DocRecord> = {
+              file: updated.identity,
+              canonicalText,
+              eol: updated.eol,
+              hasBom: updated.hasBom,
+              mixedEol: updated.mixedEol,
+              externalChanged: null,
+              generation: doc.generation + 1,
+            };
+            if (doc.kind === 'markdown') {
+              const guard = assessRichEditEligibility(canonicalText);
+              patch.richEligibility = { allowed: guard.allowed, reasons: guard.reasons };
+              if (doc.mode === 'wysiwyg' && (!guard.allowed || updated.mixedEol)) {
+                patch.mode = 'source';
+                patch.guardBanner = updated.mixedEol
+                  ? 'richMixedEolDenied'
+                  : 'richUnavailableSource';
+              }
+            }
+            set((state) => ({
+              docs: updateDoc(state.docs, doc.id, patch),
+            }));
+          }
+          if (hasDirtyDraft) conflictPaths.push(updated.path);
+        }
+        return summary;
+      } finally {
+        mutatingPaths = [];
+        for (const path of conflictPaths) {
+          void get().markExternalChange(path);
+        }
+      }
+    },
     settingsOpen: false,
     markdownPrint: null,
     openMarkdownPrint: (docId) => {
@@ -2089,6 +2240,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       set(({ modal }) => ({
         workspaceDir: null,
         explorerReveal: null,
+        folderSearch: null,
         modal: modal?.kind === 'quick-open' || modal?.kind === 'move-entry' ? null : modal,
       }));
     },
@@ -3116,6 +3268,9 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           if (store.workspaceDir || store.explorerReveal)
             store.setExplorerVisible(!store.explorerVisible);
           break;
+        case 'search-in-folder':
+          store.openFolderSearch({ source: 'shortcut', focusTarget: 'query' });
+          break;
         case 'new':
           store.openNewMarkdown();
           break;
@@ -3239,8 +3394,16 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const source = action.path;
       const affected = () =>
         get().docs.filter((doc) => doc.file && isPathWithin(doc.file.path, source));
+      const targetTextKind = (doc: DocRecord): TextFileKind | null => {
+        if (action.kind !== 'rename' || doc.file?.path !== source) return null;
+        if (!isTextDocument(doc) || doc.paged) return null;
+        const nextKind = fileKindForPath(action.name);
+        if (nextKind === 'image' || nextKind === 'pdf') return null;
+        return nextKind ?? 'text';
+      };
       const changesKind = (doc: DocRecord) => {
         if (action.kind !== 'rename' || doc.file?.path !== source) return false;
+        if (targetTextKind(doc) !== null) return false;
         const nextKind = fileKindForPath(action.name);
         return doc.kind === 'text'
           ? nextKind !== null && nextKind !== 'text'
@@ -3280,6 +3443,42 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           }
           const path = destination + file.path.slice(source.length);
           const displayName = pathName(path);
+          const nextTextKind = targetTextKind(doc);
+          if (nextTextKind && nextTextKind !== doc.kind) {
+            dropStashedRichEditor(doc.id);
+            dropDocumentViewState(doc.id);
+            const patch: Partial<DocRecord> = {
+              kind: nextTextKind,
+              file: { ...file, path, displayName, kind: nextTextKind },
+              externalChanged: null,
+              generation: doc.generation + 1,
+              guardBanner: null,
+            };
+            if (nextTextKind === 'markdown') {
+              const guard = assessRichEditEligibility(doc.canonicalText);
+              patch.richEligibility = { allowed: guard.allowed, reasons: guard.reasons };
+              patch.mode =
+                doc.canonicalText === '' && guard.allowed && !doc.mixedEol ? 'wysiwyg' : 'read';
+            } else if (nextTextKind === 'json') {
+              patch.jsonMode = 'raw';
+              patch.markdownOutlineOpen = false;
+            } else {
+              patch.markdownOutlineOpen = false;
+            }
+            set((state) => ({
+              docs: updateDoc(state.docs, doc.id, patch),
+            }));
+            if (nextTextKind === 'markdown') {
+              bindings.push(rebindMovedDocument({ ...doc, kind: 'markdown' }, path));
+            } else if (doc.kind === 'markdown') {
+              bindings.push(
+                invoke('release_document_assets', { documentId: doc.id })
+                  .then(() => undefined)
+                  .catch(() => undefined),
+              );
+            }
+            continue;
+          }
           set((state) => ({
             docs: updateDoc(state.docs, doc.id, {
               file: { ...file, path, displayName },

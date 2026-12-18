@@ -1,8 +1,68 @@
 import { t } from '../../shared/i18n/locale';
 import { listItemSchema, orderedListSchema } from '@milkdown/kit/preset/commonmark';
+import { extendListItemSchemaForTask } from '@milkdown/kit/preset/gfm';
 import { Plugin, TextSelection, type EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { $view } from '@milkdown/kit/utils';
+
+/**
+ * CommonMark allows list items to start with nested lists or other blocks
+ * (e.g. `- 1) foo`, `1. 1) foo`) and also allows empty list items (e.g. `1)`).
+ * Using `block+` avoids ProseMirror injecting a synthetic leading empty
+ * paragraph that Milkdown would serialize as `<br />` and corrupt nested blocks.
+ */
+export const mivarkListItemSchema = extendListItemSchemaForTask.extendSchema((prev) => (ctx) => {
+  const base = prev(ctx);
+  return {
+    ...base,
+    content: 'block+',
+    attrs: {
+      ...base.attrs,
+      empty: {
+        default: false,
+        validate: 'boolean',
+      },
+    },
+    parseMarkdown: {
+      ...base.parseMarkdown,
+      runner: (state, node, type) => {
+        const empty = !node.children || node.children.length === 0;
+        if (!empty) {
+          base.parseMarkdown.runner(state, node, type);
+          return;
+        }
+        const hasLabel = node.label !== null && node.label !== undefined;
+        const label = hasLabel ? `${String(node.label)}.` : '•';
+        const listType = hasLabel ? 'ordered' : 'bullet';
+        const spread = node.spread ?? true;
+        const checked =
+          node.checked !== null && node.checked !== undefined ? Boolean(node.checked) : null;
+        state.openNode(type, { label, listType, spread, checked, empty: true });
+        state.closeNode();
+      },
+    },
+    toMarkdown: {
+      ...base.toMarkdown,
+      runner: (state, node) => {
+        const isSyntheticEmpty =
+          node.attrs.empty &&
+          node.childCount === 1 &&
+          node.firstChild?.type.name === 'paragraph' &&
+          node.firstChild.content.size === 0;
+        if (isSyntheticEmpty) {
+          state.addNode('listItem', [], undefined, {
+            spread: node.attrs.spread,
+            ...(node.attrs.checked !== null && node.attrs.checked !== undefined
+              ? { checked: node.attrs.checked }
+              : {}),
+          });
+          return;
+        }
+        base.toMarkdown.runner(state, node);
+      },
+    },
+  };
+});
 
 export const mivarkOrderedListView = $view(orderedListSchema.node, () => (initial) => {
   const dom = document.createElement('ol');

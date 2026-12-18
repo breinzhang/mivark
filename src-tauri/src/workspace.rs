@@ -34,6 +34,7 @@ pub enum WorkspaceAction {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NewWorkspaceEntry {
+    File,
     Markdown,
     Json,
     Directory,
@@ -226,6 +227,7 @@ fn apply_action(
         WorkspaceAction::Create { parent, entry } => {
             let parent = directory(get(&parent)?)?;
             let (name, is_dir, initial_contents): (_, _, Option<&[u8]>) = match entry {
+                NewWorkspaceEntry::File => ("untitle", false, None),
                 NewWorkspaceEntry::Markdown => (crate::locale::text("untitledFile"), false, None),
                 NewWorkspaceEntry::Json => (
                     crate::locale::text("untitledJsonFile"),
@@ -348,6 +350,11 @@ mod tests {
         assert!(Path::new(&second).ends_with(format!("{stem} 2.json")));
         assert_eq!(fs::read(&json).unwrap(), b"{\"keep\": 1}\n");
         assert_eq!(fs::read(second).unwrap(), b"{}\n");
+        let untitled = run(create(NewWorkspaceEntry::File)).unwrap().unwrap();
+        let untitled_second = run(create(NewWorkspaceEntry::File)).unwrap().unwrap();
+        assert!(Path::new(&untitled).ends_with("untitle"));
+        assert!(Path::new(&untitled_second).ends_with("untitle 2"));
+        assert_eq!(fs::read(&untitled).unwrap(), b"");
         fs::remove_dir_all(directory).unwrap();
     }
 

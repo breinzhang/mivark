@@ -44,6 +44,10 @@ const FIXTURES: Array<{ name: string; text: string }> = [
     name: 'nested-quotes',
     text: '> outer\n> > inner\n> > - list in quote\n\n1. one\n2. two\n   - nested\n',
   },
+  {
+    name: 'list-followed-by-paren-marker',
+    text: '- 1) first\n- 2) second\n\n1. 1) nested ordered\n\n- item\n\n1)\n\n- [ ] 1) task item\n',
+  },
   { name: 'empty', text: '' },
 ];
 
@@ -170,4 +174,8 @@ test('milkdown round-trip spike over fixtures', async ({ page }, testInfo) => {
   const fmSerialized = String(fm?.serialized ?? '');
   expect(fmSerialized.startsWith('---\ntitle: "T"\ncount: 3\n---\n')).toBe(true);
   expect(fmSerialized).toContain('# Body here');
+  const listParen = results.find((r) => r.fixture === 'list-followed-by-paren-marker');
+  expect(listParen?.guardAllowed).toBe(true);
+  expect(listParen?.finalMode).toBe('wysiwyg');
+  expect(listParen?.guardBanner).toBeNull();
 });

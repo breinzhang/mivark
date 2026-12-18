@@ -239,6 +239,7 @@ pub fn run() {
             folder_search::begin_folder_search,
             folder_search::scan_folder_search,
             folder_search::cancel_folder_search,
+            folder_search::replace_folder_search,
             workspace::workspace_file_action,
             updater::get_update_state,
             updater::initialize_update_config,

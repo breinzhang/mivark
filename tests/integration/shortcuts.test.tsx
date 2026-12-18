@@ -28,3 +28,53 @@ it('does not turn native modifier combinations into new-document or file-open ac
   expect(create).not.toHaveBeenCalled();
   expect(useAppStore.getState().docs).toHaveLength(0);
 });
+
+it('opens folder search sidebar via Cmd/Ctrl+Shift+F and replace focus via Cmd/Ctrl+Shift+H', () => {
+  useAppStore.setState({
+    docs: [],
+    activeId: null,
+    workspaceDir: '/proj',
+    explorerReveal: null,
+    folderSearch: null,
+    modal: null,
+    settingsOpen: false,
+    markdownPrint: null,
+  });
+  renderHook(() => useShortcuts());
+
+  const searchEvent = new KeyboardEvent('keydown', {
+    key: 'F',
+    metaKey: true,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => {
+    window.dispatchEvent(searchEvent);
+  });
+  expect(searchEvent.defaultPrevented).toBe(true);
+  expect(useAppStore.getState().folderSearch).toMatchObject({
+    workspace: '/proj',
+    path: '/proj',
+    source: 'shortcut',
+    focusTarget: 'query',
+  });
+
+  const replaceEvent = new KeyboardEvent('keydown', {
+    key: 'H',
+    ctrlKey: true,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => {
+    window.dispatchEvent(replaceEvent);
+  });
+  expect(replaceEvent.defaultPrevented).toBe(true);
+  expect(useAppStore.getState().folderSearch).toMatchObject({
+    workspace: '/proj',
+    path: '/proj',
+    source: 'shortcut',
+    focusTarget: 'replace',
+  });
+});

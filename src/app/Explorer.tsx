@@ -605,6 +605,7 @@ function NameInput({ entry }: { entry: DirEntry }): React.ReactElement {
         event.stopPropagation();
         if (event.nativeEvent.isComposing || tree.pending) return;
         if (event.key === 'Enter') {
+          if (event.nativeEvent.keyCode === 229) return;
           event.preventDefault();
           void tree.rename(entry, event.currentTarget.value);
         } else if (event.key === 'Escape') {
@@ -1573,7 +1574,7 @@ export default function Explorer({
     };
     if (entry.isDir)
       items.push(
-        { label: t('newFile'), run: () => create('markdown') },
+        { label: t('newFile'), run: () => create('file') },
         { label: t('newFolder'), run: () => create('directory') },
       );
     if (entry.isDir && onSearchFolder)
@@ -1684,7 +1685,7 @@ export default function Explorer({
               aside.current?.removeAttribute('data-root-scrolled');
             }
           }}
-          onNewFile={() => createEntry(resolveCreateDirectory(root, selected), 'markdown')}
+          onNewFile={() => createEntry(resolveCreateDirectory(root, selected), 'file')}
           onNewFolder={() => createEntry(resolveCreateDirectory(root, selected), 'directory')}
           onRefresh={handleRefresh}
           onCollapseAll={collapseAll}

@@ -141,6 +141,14 @@ function createWorkspaceBackend(initialFiles: Record<string, string>) {
             emptyDirs.add(candidate);
             return candidate;
           }
+          if (action.entry === 'file') {
+            let candidate = `${action.parent}/untitle`;
+            for (let n = 2; exists(candidate); n++) {
+              candidate = `${action.parent}/untitle ${n}`;
+            }
+            files[candidate] = '';
+            return candidate;
+          }
           const ext = action.entry === 'json' ? 'json' : 'md';
           let candidate = `${action.parent}/未命名.${ext}`;
           for (let n = 2; exists(candidate); n++) {
@@ -301,7 +309,7 @@ describe('Explorer root directory actions', () => {
       expect(actions).toContainEqual({
         kind: 'create',
         parent: '/proj/notes',
-        entry: 'markdown',
+        entry: 'file',
       });
     });
     fireEvent.keyDown(await screen.findByRole('textbox', { name: '项目名称' }), {
@@ -329,7 +337,7 @@ describe('Explorer root directory actions', () => {
       expect(actions).toContainEqual({
         kind: 'create',
         parent: '/proj/archive',
-        entry: 'markdown',
+        entry: 'file',
       });
     });
     await waitFor(() => {
@@ -383,7 +391,7 @@ describe('Explorer root directory actions', () => {
       expect(actions).toContainEqual({
         kind: 'create',
         parent: '/proj',
-        entry: 'markdown',
+        entry: 'file',
       });
     });
   });
@@ -540,7 +548,7 @@ describe('Explorer root directory actions', () => {
       expect(actions).toContainEqual({
         kind: 'create',
         parent: '/proj/notes',
-        entry: 'markdown',
+        entry: 'file',
       });
     });
     fireEvent.keyDown(await screen.findByRole('textbox', { name: '项目名称' }), {
@@ -582,7 +590,7 @@ describe('Explorer root directory actions', () => {
       expect(actions).toContainEqual({
         kind: 'create',
         parent: '/proj/archive',
-        entry: 'markdown',
+        entry: 'file',
       });
     });
   });
