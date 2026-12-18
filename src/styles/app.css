@@ -582,27 +582,29 @@
     flex: 0 0 clamp(180px, 26vw, 340px);
     flex-direction: column;
     min-width: 0;
-    padding: 10px;
+    padding-block-end: 10px;
     gap: 8px;
     border-inline-start: 1px solid var(--border);
     background: var(--bg-elevated);
   }
 
   .folder-search header {
-    display: flex;
+    padding-inline: 10px;
     justify-content: space-between;
     align-items: center;
     font-size: 0.875rem;
   }
 
-  .folder-search-root,
+  .folder-search > :not(header) {
+    margin-inline: 10px;
+  }
+
   .folder-search p {
-    margin: 0;
+    margin-block: 0;
     font-size: 0.75rem;
     color: var(--fg-muted);
   }
 
-  .folder-search-root,
   .folder-hit-path,
   .folder-hit-preview {
     display: block;
@@ -621,18 +623,6 @@
     display: flex;
     align-items: center;
     gap: 4px;
-  }
-
-  .folder-search-filter {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .folder-search-filter label {
-    font-size: 0.72rem;
-    font-weight: 500;
-    color: var(--fg-muted);
   }
 
   .folder-search input {
@@ -688,7 +678,7 @@
   }
 
   .folder-search-results {
-    margin: 0;
+    margin-block: 0;
     padding: 0;
     overflow-y: auto;
     list-style: none;
@@ -727,10 +717,10 @@
     color: inherit;
   }
 
+  .folder-search header,
   .tab-row {
     display: flex;
     flex: none;
-    align-items: stretch;
     min-block-size: 42px;
     box-shadow: inset 0 -1px 0 var(--border);
     background: var(--bg-chrome);

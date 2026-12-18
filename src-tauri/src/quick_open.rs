@@ -123,6 +123,7 @@ struct Walker<'a> {
     limits: Limits,
     cancelled: &'a AtomicBool,
     show_hidden_files: bool,
+    descend: &'a dyn Fn(&str) -> bool,
     seen: usize,
     status: WalkStatus,
 }
@@ -155,10 +156,6 @@ impl Walker<'_> {
                 self.status.skipped += 1;
                 continue;
             };
-            let hidden = name.starts_with('.');
-            if hidden && !self.show_hidden_files {
-                continue;
-            }
             let Ok(kind) = item.file_type() else {
                 self.status.skipped += 1;
                 continue;
@@ -169,7 +166,7 @@ impl Walker<'_> {
                 format!("{parent}/{name}")
             };
             if kind.is_dir() {
-                if hidden {
+                if !(self.descend)(&relative_path) {
                     continue;
                 }
                 if depth == self.limits.depth {
@@ -183,7 +180,7 @@ impl Walker<'_> {
                 } else {
                     self.status.skipped += 1;
                 }
-            } else if kind.is_file() {
+            } else if kind.is_file() && (self.show_hidden_files || !name.starts_with('.')) {
                 file(&relative_path)?;
             }
         }
@@ -196,6 +193,7 @@ fn walk_root(
     cancelled: &AtomicBool,
     limits: Limits,
     show_hidden_files: bool,
+    descend: &dyn Fn(&str) -> bool,
     mut file: impl FnMut(&str) -> ControlFlow<()>,
 ) -> Result<Option<WalkStatus>, FileError> {
     if cancelled.load(Ordering::Relaxed) {
@@ -208,6 +206,7 @@ fn walk_root(
         limits,
         cancelled,
         show_hidden_files,
+        descend,
         seen: 0,
         status: WalkStatus::default(),
     };
@@ -221,9 +220,10 @@ pub(crate) fn walk_folder(
     root: &Path,
     cancelled: &AtomicBool,
     show_hidden_files: bool,
+    descend: &dyn Fn(&str) -> bool,
     file: impl FnMut(&str) -> ControlFlow<()>,
 ) -> Result<Option<WalkStatus>, FileError> {
-    walk_root(root, cancelled, LIMITS, show_hidden_files, file)
+    walk_root(root, cancelled, LIMITS, show_hidden_files, descend, file)
 }
 
 fn scan_root(
@@ -239,6 +239,7 @@ fn scan_root(
         cancelled,
         limits,
         show_hidden_files,
+        &|path| !path.rsplit('/').next().unwrap_or_default().starts_with('.'),
         |relative_path| {
             let path = root.join(relative_path);
             let Some(path) = path.to_str() else {

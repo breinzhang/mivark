@@ -48,6 +48,12 @@ export interface FolderSearchHit {
   after: string;
 }
 
+export interface FolderSearchSummary {
+  truncated: boolean;
+  count: number;
+  files: Record<string, { token: string; count: number }>;
+}
+
 export interface FolderReplaceTarget {
   path: string;
   line: number;
@@ -66,6 +72,7 @@ export interface FolderReplaceFileResult {
 }
 
 export interface FolderReplaceSummary {
+  resumeColumn?: number;
   replacedCount: number;
   fileCount: number;
   files: FolderReplaceFileResult[];
@@ -82,7 +89,7 @@ interface FolderSearchIpcBackend {
     include?: string;
     exclude?: string;
     results: { onmessage(hits: FolderSearchHit[]): void };
-  }): Promise<{ truncated: boolean } | null>;
+  }): Promise<FolderSearchSummary | null>;
   cancel_folder_search(args: { id: string }): Promise<void>;
   replace_folder_search(args: {
     root: string;
@@ -93,6 +100,7 @@ interface FolderSearchIpcBackend {
     include?: string;
     exclude?: string;
     target?: FolderReplaceTarget;
+    preview?: FolderSearchSummary;
     dirtyPaths?: string[];
   }): Promise<FolderReplaceSummary>;
 }

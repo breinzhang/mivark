@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::ops::ControlFlow::{Break, Continue};
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,7 +16,7 @@ use crate::files::{
     self, AtomicWrite, JSON_INLINE_MAX, MARKDOWN_INLINE_MAX, TEXT_INLINE_MAX, atomic_write,
 };
 use crate::paths::canonicalize_lenient;
-use crate::quick_open::walk_folder;
+use crate::quick_open::{WalkStatus, walk_folder};
 use crate::types::{Eol, FileIdentity, FileKind};
 
 const MAX_RESULTS: usize = 500;
@@ -37,10 +37,18 @@ pub struct FolderSearchHit {
     after: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+struct PreviewFile {
+    token: String,
+    count: usize,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderSearchSummary {
     truncated: bool,
+    count: usize,
+    files: HashMap<String, PreviewFile>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +75,8 @@ pub struct FolderReplaceFileResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderReplaceSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_column: Option<usize>,
     replaced_count: usize,
     file_count: usize,
     files: Vec<FolderReplaceFileResult>,
@@ -81,16 +91,39 @@ pub(crate) struct FolderSearchOptions {
     pub exclude: String,
 }
 
-struct PathFilter {
-    patterns: Vec<Regex>,
+enum PathFilter {
+    Directory(String),
+    Path(Regex),
+    Regex(Regex),
 }
 
 impl PathFilter {
     fn is_match(&self, relative_path: &str) -> bool {
-        self.patterns
-            .iter()
-            .any(|regex| regex.is_match(relative_path))
+        match self {
+            Self::Directory(prefix) => relative_path.starts_with(prefix),
+            Self::Path(pattern) | Self::Regex(pattern) => pattern.is_match(relative_path),
+        }
     }
+}
+
+fn workspace_directory(input: &str) -> Option<String> {
+    let relative = input.strip_prefix("./")?;
+    if !relative.is_empty() && !relative.ends_with('/') {
+        return None;
+    }
+    let mut path = String::new();
+    let mut chars = relative.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next()? {
+                escaped @ ('\\' | ',' | '*' | '?') => path.push(escaped),
+                _ => return None,
+            },
+            ',' | '*' | '?' => return None,
+            _ => path.push(ch),
+        }
+    }
+    Some(path)
 }
 
 fn split_filter_tokens(input: &str) -> Vec<&str> {
@@ -206,7 +239,9 @@ fn has_regex_escape(token: &str) -> bool {
 }
 
 fn has_regex_syntax(token: &str) -> bool {
-    token.contains(".*")
+    token
+        .split('/')
+        .any(|part| part != ".*" && part.contains(".*"))
         || token.contains(".+")
         || token.bytes().any(|b| {
             matches!(
@@ -259,38 +294,32 @@ fn glob_to_regex(pattern: &str) -> String {
     }
 }
 
-fn compile_filter_token(token: &str, use_regex: bool) -> Result<Option<Regex>, FileError> {
-    if let Some((pattern, case_insensitive)) = parse_slash_regex(token) {
-        let regex = RegexBuilder::new(&pattern)
+fn compile_filter_token(token: &str, use_regex: bool) -> Result<Option<PathFilter>, FileError> {
+    let compile = |pattern: &str, case_insensitive| {
+        RegexBuilder::new(pattern)
             .case_insensitive(case_insensitive)
             .build()
-            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
-        return Ok(Some(regex));
+            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))
+    };
+    if let Some(directory) = workspace_directory(token) {
+        return Ok(Some(PathFilter::Directory(directory)));
     }
-
+    if let Some((pattern, case_insensitive)) = parse_slash_regex(token) {
+        return Ok(Some(PathFilter::Regex(compile(
+            &pattern,
+            case_insensitive,
+        )?)));
+    }
     if is_pure_glob(token) {
-        let pattern = glob_to_regex(token);
-        let regex = RegexBuilder::new(&pattern)
-            .case_insensitive(true)
-            .build()
-            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
-        return Ok(Some(regex));
+        return Ok(Some(PathFilter::Path(compile(
+            &glob_to_regex(token),
+            true,
+        )?)));
     }
 
-    if has_regex_syntax(token) {
-        let regex = RegexBuilder::new(token)
-            .case_insensitive(true)
-            .build()
-            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
-        return Ok(Some(regex));
-    }
-
-    if use_regex && !token.contains('\\') {
-        let regex = RegexBuilder::new(token)
-            .case_insensitive(true)
-            .build()
-            .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
-        return Ok(Some(regex));
+    let dot_path = token.split('/').any(|part| part.starts_with('.'));
+    if has_regex_syntax(token) || (use_regex && !dot_path && !token.contains('\\')) {
+        return Ok(Some(PathFilter::Regex(compile(token, true)?)));
     }
 
     let normalized = token.replace('\\', "/");
@@ -307,18 +336,11 @@ fn compile_filter_token(token: &str, use_regex: bool) -> Result<Option<Regex>, F
     } else {
         format!("(?:^|/){escaped}(?:/|$)")
     };
-    let regex = RegexBuilder::new(&pattern)
-        .case_insensitive(true)
-        .build()
-        .map_err(|error| FileError::new(FileErrorCode::InvalidPath, error.to_string(), true))?;
-    Ok(Some(regex))
+    Ok(Some(PathFilter::Path(compile(&pattern, true)?)))
 }
 
-fn parse_path_filter(input: &str, use_regex: bool) -> Result<Option<PathFilter>, FileError> {
+fn parse_path_filter(input: &str, use_regex: bool) -> Result<Vec<PathFilter>, FileError> {
     let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
     if trimmed.len() > MAX_FILTER_BYTES {
         return Err(FileError::new(
             FileErrorCode::InvalidPath,
@@ -326,13 +348,13 @@ fn parse_path_filter(input: &str, use_regex: bool) -> Result<Option<PathFilter>,
             true,
         ));
     }
-    let mut patterns = Vec::new();
+    let mut filters = Vec::new();
     for token in split_filter_tokens(trimmed) {
-        if let Some(regex) = compile_filter_token(token, use_regex)? {
-            patterns.push(regex);
+        if let Some(filter) = compile_filter_token(token, use_regex)? {
+            filters.push(filter);
         }
     }
-    Ok((!patterns.is_empty()).then_some(PathFilter { patterns }))
+    Ok(filters)
 }
 
 fn build_query_matcher(query: &str, use_regex: bool) -> Result<Regex, FileError> {
@@ -380,22 +402,39 @@ fn split_lines_with_endings(text: &str) -> Vec<(&str, &str)> {
     result
 }
 
-fn matches_filters(
-    relative_path: &str,
-    include: Option<&PathFilter>,
-    exclude: Option<&PathFilter>,
-) -> bool {
-    if let Some(include) = include
-        && !include.is_match(relative_path)
-    {
-        return false;
-    }
-    if let Some(exclude) = exclude
-        && exclude.is_match(relative_path)
-    {
-        return false;
-    }
-    true
+fn walk_matches(
+    root: &Path,
+    cancelled: &AtomicBool,
+    show_hidden_files: bool,
+    options: &FolderSearchOptions,
+    mut file: impl FnMut(&str) -> ControlFlow<()>,
+) -> Result<Option<WalkStatus>, FileError> {
+    let include = parse_path_filter(&options.include, options.use_regex)?;
+    let exclude = parse_path_filter(&options.exclude, options.use_regex)?;
+    let descend = |path: &str| {
+        if let [PathFilter::Directory(prefix)] = include.as_slice()
+            && !path.starts_with(prefix)
+            && !Path::new(prefix).starts_with(path)
+        {
+            return false;
+        }
+        if exclude.is_empty() {
+            return true;
+        }
+        // A regex can match a directory name without matching its descendants.
+        let directory = format!("{path}/");
+        !exclude
+            .iter()
+            .any(|filter| !matches!(filter, PathFilter::Regex(_)) && filter.is_match(&directory))
+    };
+    walk_folder(root, cancelled, show_hidden_files, &descend, |path| {
+        if (!include.is_empty() && !include.iter().any(|filter| filter.is_match(path)))
+            || exclude.iter().any(|filter| filter.is_match(path))
+        {
+            return Continue(());
+        }
+        file(path)
+    })
 }
 
 fn max_inline_bytes_for_path(path: &Path) -> Option<u64> {
@@ -424,19 +463,15 @@ fn scan(
     mut publish: impl FnMut(Vec<FolderSearchHit>) -> bool,
 ) -> Result<Option<FolderSearchSummary>, FileError> {
     if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains(['\r', '\n']) {
-        return Ok(Some(FolderSearchSummary { truncated: false }));
+        return Ok(Some(FolderSearchSummary::default()));
     }
     let matcher = build_query_matcher(query, options.use_regex)?;
-    let include = parse_path_filter(&options.include, options.use_regex)?;
-    let exclude = parse_path_filter(&options.exclude, options.use_regex)?;
 
     let mut count = 0;
+    let mut preview = HashMap::new();
     let mut remaining = MAX_SEARCH_BYTES;
     let mut omitted = false;
-    let status = walk_folder(root, cancelled, show_hidden_files, |relative_path| {
-        if !matches_filters(relative_path, include.as_ref(), exclude.as_ref()) {
-            return Continue(());
-        }
+    let scan_file = |relative_path: &str| {
         let path = root.join(relative_path.split('/').collect::<PathBuf>());
         let Some(path_text) = path.to_str() else {
             return Continue(());
@@ -471,14 +506,15 @@ fn scan(
             omitted = true;
             return Continue(());
         }
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        let Ok(text) = std::str::from_utf8(bytes) else {
+        let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let Ok(text) = std::str::from_utf8(body) else {
             return Continue(());
         };
         if bytes.contains(&0) {
             return Continue(());
         }
 
+        let start_count = count;
         let mut batch = Vec::new();
         for (index, (line, _)) in split_lines_with_endings(text).into_iter().enumerate() {
             if cancelled.load(Ordering::Relaxed) {
@@ -523,13 +559,25 @@ fn scan(
                 }
             }
         }
+        if count > start_count {
+            preview.insert(
+                path_text.to_owned(),
+                PreviewFile {
+                    token: files::sha256_hex(&bytes),
+                    count: count - start_count,
+                },
+            );
+        }
         if !batch.is_empty() && !publish(batch) {
             return Break(());
         }
         Continue(())
-    })?;
+    };
+    let status = walk_matches(root, cancelled, show_hidden_files, options, scan_file)?;
     Ok(status.map(|status| FolderSearchSummary {
         truncated: status.truncated || status.skipped > 0 || omitted,
+        count,
+        files: preview,
     }))
 }
 
@@ -587,7 +635,7 @@ fn replace_in_line_target(
     target_column: usize,
     target_matched: &str,
     max_len: usize,
-) -> Result<Option<String>, ()> {
+) -> Result<Option<(String, usize)>, ()> {
     let mut last_end = 0;
     let mut column = 0;
     for caps in matcher.captures_iter(line) {
@@ -614,7 +662,7 @@ fn replace_in_line_target(
             out.push_str(&line[..hit.start()]);
             out.push_str(&expanded);
             out.push_str(&line[hit.end()..]);
-            return Ok(Some(out));
+            return Ok(Some((out, column + expanded.encode_utf16().count())));
         }
         column += hit.as_str().encode_utf16().count();
         last_end = hit.end();
@@ -736,6 +784,7 @@ fn replace_single_in_folder(
 ) -> Result<FolderReplaceSummary, FileError> {
     if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains(['\r', '\n']) {
         return Ok(FolderReplaceSummary {
+            resume_column: None,
             replaced_count: 0,
             file_count: 0,
             files: Vec::new(),
@@ -773,7 +822,7 @@ fn replace_single_in_folder(
     };
     let other_bytes = file.text.len().saturating_sub(line.len());
     let max_line_bytes = max_text_bytes.saturating_sub(other_bytes);
-    let replaced_line = replace_in_line_target(
+    let (replaced_line, resume_column) = replace_in_line_target(
         line,
         &matcher,
         replacement,
@@ -808,6 +857,7 @@ fn replace_single_in_folder(
         1,
     )?;
     Ok(FolderReplaceSummary {
+        resume_column: Some(resume_column),
         replaced_count: 1,
         file_count: 1,
         files: vec![result],
@@ -823,6 +873,14 @@ struct PlannedReplacement {
     replacements: usize,
 }
 
+fn preview_changed() -> FileError {
+    FileError::new(
+        FileErrorCode::ExternalModification,
+        crate::locale::text("folderSearchPreviewChanged"),
+        true,
+    )
+}
+
 fn replace_all_in_folder(
     root: &Path,
     query: &str,
@@ -830,9 +888,11 @@ fn replace_all_in_folder(
     show_hidden_files: bool,
     options: &FolderSearchOptions,
     dirty_paths: &HashSet<String>,
+    preview: &FolderSearchSummary,
 ) -> Result<FolderReplaceSummary, FileError> {
     if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains(['\r', '\n']) {
         return Ok(FolderReplaceSummary {
+            resume_column: None,
             replaced_count: 0,
             file_count: 0,
             files: Vec::new(),
@@ -840,38 +900,53 @@ fn replace_all_in_folder(
         });
     }
     let matcher = build_query_matcher(query, options.use_regex)?;
-    let include = parse_path_filter(&options.include, options.use_regex)?;
-    let exclude = parse_path_filter(&options.exclude, options.use_regex)?;
 
-    let cancelled = AtomicBool::new(false);
+    let count = preview
+        .files
+        .values()
+        .fold(0usize, |n, file| n.saturating_add(file.count));
+    if preview.truncated || count != preview.count || count == 0 || count > MAX_RESULTS {
+        return Err(FileError::new(
+            FileErrorCode::InvalidPath,
+            crate::locale::text("folderSearchIncomplete"),
+            true,
+        ));
+    }
+    if preview.files.keys().any(|path| dirty_paths.contains(path)) {
+        return Err(FileError::new(
+            FileErrorCode::ExternalModification,
+            crate::locale::text("saveAffectedDocuments"),
+            true,
+        ));
+    }
     let mut candidates = Vec::new();
-    walk_folder(root, &cancelled, show_hidden_files, |relative_path| {
-        if !matches_filters(relative_path, include.as_ref(), exclude.as_ref()) {
-            return Continue(());
-        }
-        let path = root.join(relative_path.split('/').collect::<PathBuf>());
-        if max_inline_bytes_for_path(&path).is_some() {
-            candidates.push(path);
-        }
-        Continue(())
-    })?;
+    walk_matches(
+        root,
+        &AtomicBool::new(false),
+        show_hidden_files,
+        options,
+        |relative_path| {
+            let path = root.join(relative_path.split('/').collect::<PathBuf>());
+            if let Some(expected) = path.to_str().and_then(|p| preview.files.get(p)) {
+                candidates.push((path, expected));
+            }
+            Continue(())
+        },
+    )?;
+    if candidates.len() != preview.files.len() {
+        return Err(preview_changed());
+    }
 
-    // Phase 1: plan all replacements in memory and verify dirty-file & output-size budgets
-    // before mutating any file on disk.
+    // Verify the entire preview before the first write.
     let mut remaining_input = MAX_SEARCH_BYTES;
     let mut total_output_bytes = 0u64;
     let mut planned = Vec::new();
-    for path in candidates {
-        if remaining_input == 0 {
-            break;
-        }
-        let Ok(Some(file)) = read_searchable_text(&path) else {
-            continue;
-        };
+    for (path, expected) in candidates {
+        let file = read_searchable_text(&path)?.ok_or_else(preview_changed)?;
         let bom_len = if file.has_bom { 3 } else { 0 };
         let input_len = (file.text.len() + bom_len) as u64;
-        if input_len > remaining_input {
-            continue;
+        if file.original_token != expected.token || input_len > remaining_input {
+            return Err(preview_changed());
         }
         remaining_input = remaining_input.saturating_sub(input_len);
 
@@ -895,15 +970,8 @@ fn replace_all_in_folder(
             new_text.push_str(&updated);
             new_text.push_str(ending);
         }
-        if file_replacements == 0 {
-            continue;
-        }
-        if dirty_paths.contains(path.to_string_lossy().as_ref()) {
-            return Err(FileError::new(
-                FileErrorCode::ExternalModification,
-                crate::locale::text("saveAffectedDocuments"),
-                true,
-            ));
+        if file_replacements == 0 || file_replacements != expected.count {
+            return Err(preview_changed());
         }
         let output_len = (new_text.len() + bom_len) as u64;
         total_output_bytes = total_output_bytes.saturating_add(output_len);
@@ -949,6 +1017,7 @@ fn replace_all_in_folder(
     }
 
     Ok(FolderReplaceSummary {
+        resume_column: None,
         replaced_count,
         file_count: files_out.len(),
         files: files_out,
@@ -1029,6 +1098,7 @@ pub async fn replace_folder_search(
     include: Option<String>,
     exclude: Option<String>,
     target: Option<FolderReplaceTarget>,
+    preview: Option<FolderSearchSummary>,
     dirty_paths: Option<Vec<String>>,
     app: AppHandle,
 ) -> Result<FolderReplaceSummary, FileError> {
@@ -1069,6 +1139,7 @@ pub async fn replace_folder_search(
             show_hidden_files,
             &options,
             &dirty,
+            &preview.ok_or_else(preview_changed)?,
         )
     })
     .await
@@ -1080,15 +1151,43 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn preview(
+        root: &Path,
+        query: &str,
+        hidden: bool,
+        options: &FolderSearchOptions,
+    ) -> FolderSearchSummary {
+        scan(
+            root,
+            query,
+            &AtomicBool::new(false),
+            hidden,
+            options,
+            |_| true,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn search_then_replace(
+        root: &Path,
+        query: &str,
+        replacement: &str,
+        hidden: bool,
+        options: &FolderSearchOptions,
+        dirty: &HashSet<String>,
+    ) -> Result<FolderReplaceSummary, FileError> {
+        let summary = preview(root, query, hidden, options);
+        replace_all_in_folder(root, query, replacement, hidden, options, dirty, &summary)
+    }
+
     #[test]
     fn searches_disk_files_under_the_selected_folder_with_utf16_columns() {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().canonicalize().unwrap();
         let root = workspace.join("notes");
         fs::create_dir_all(root.join("nested")).unwrap();
-        fs::create_dir(root.join(".hidden")).unwrap();
         fs::write(workspace.join("other.md"), "key").unwrap();
-        fs::write(root.join(".hidden/secret.md"), "key").unwrap();
         fs::write(root.join("image.svg"), "<svg>key</svg>").unwrap();
         fs::write(root.join("binary"), b"key\0").unwrap();
         fs::write(
@@ -1133,6 +1232,240 @@ mod tests {
                 ("nested/notes", 4, 0, "key"),
             ]
         );
+    }
+
+    #[test]
+    fn searches_hidden_directories_and_replaces_only_in_the_included_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for dir in ["notes/.drafts/.old", "other/notes", "notes-v2"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("note.md"), "needle").unwrap();
+        }
+        fs::write(root.join("notes/.drafts/.DS_Store"), "needle").unwrap();
+        let search = |options: &FolderSearchOptions, show_hidden| {
+            let mut paths = Vec::new();
+            scan(
+                &root,
+                "needle",
+                &AtomicBool::new(false),
+                show_hidden,
+                options,
+                |hits| {
+                    paths.extend(hits.into_iter().map(|hit| hit.relative_path));
+                    true
+                },
+            )
+            .unwrap();
+            paths.sort();
+            paths
+        };
+        let all = FolderSearchOptions::default();
+        assert_eq!(
+            search(&all, true),
+            [
+                "notes-v2/note.md",
+                "notes/.drafts/.old/note.md",
+                "other/notes/note.md"
+            ]
+        );
+        let scoped = FolderSearchOptions {
+            include: "./notes/".into(),
+            use_regex: true,
+            ..Default::default()
+        };
+        assert_eq!(search(&scoped, false), ["notes/.drafts/.old/note.md"]);
+        let summary =
+            search_then_replace(&root, "needle", "done", false, &scoped, &HashSet::new()).unwrap();
+        assert_eq!(summary.replaced_count, 1);
+        assert_eq!(
+            search(&all, true),
+            ["notes-v2/note.md", "other/notes/note.md"]
+        );
+    }
+
+    #[test]
+    fn excludes_hidden_directories_without_matching_similar_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for dir in [
+            ".cache",
+            "docs/.cache/nested",
+            "docs/.cache-old",
+            "docs/xcache",
+            "docs/.drafts",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("a.md"), "needle").unwrap();
+        }
+        let search = |exclude: &str, use_regex: bool| {
+            let mut hits = Vec::new();
+            let options = FolderSearchOptions {
+                exclude: exclude.into(),
+                use_regex,
+                ..Default::default()
+            };
+            let summary = scan(
+                &root,
+                "needle",
+                &AtomicBool::new(false),
+                true,
+                &options,
+                |batch| {
+                    hits.extend(batch.into_iter().map(|hit| hit.relative_path));
+                    true
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!summary.truncated);
+            hits.sort();
+            hits
+        };
+        let visible = [
+            "docs/.cache-old/a.md",
+            "docs/.drafts/a.md",
+            "docs/xcache/a.md",
+        ];
+        for rule in [".cache", ".cache/", "**/.cache/**", r"/(^|\/)\.cache\//"] {
+            for regex in [false, true] {
+                assert_eq!(
+                    search(rule, regex),
+                    visible,
+                    "exclude={rule}, regex={regex}"
+                );
+            }
+        }
+        assert_eq!(search("./.cache/", false).len(), 4);
+        assert_eq!(
+            search("./.cache/, .drafts", false),
+            [
+                "docs/.cache-old/a.md",
+                "docs/.cache/nested/a.md",
+                "docs/xcache/a.md"
+            ]
+        );
+        assert_eq!(search("**/.*/**", false), ["docs/xcache/a.md"]);
+        let options = FolderSearchOptions {
+            include: "./docs/".into(),
+            exclude: ".cache, .drafts".into(),
+            ..Default::default()
+        };
+        let summary =
+            search_then_replace(&root, "needle", "done", true, &options, &HashSet::new()).unwrap();
+        assert_eq!(summary.replaced_count, 2);
+        assert_eq!(
+            search("", false),
+            [
+                ".cache/a.md",
+                "docs/.cache/nested/a.md",
+                "docs/.drafts/a.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn batch_replacement_checks_the_entire_preview_and_ignores_new_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let first = root.join("first.md");
+        let second = root.join("second.txt");
+        let added = root.join("created.txt");
+        fs::write(&first, "before key").unwrap();
+        fs::write(&second, "key").unwrap();
+        let options = FolderSearchOptions::default();
+        let snapshot = preview(&root, "key", false, &options);
+        let replace = || {
+            replace_all_in_folder(
+                &root,
+                "key",
+                "done",
+                false,
+                &options,
+                &HashSet::new(),
+                &snapshot,
+            )
+        };
+        fs::write(&added, "key").unwrap();
+        for updated in ["KEY", "key key", "no matches"] {
+            fs::write(&second, updated).unwrap();
+            assert_eq!(
+                replace().unwrap_err().code,
+                FileErrorCode::ExternalModification
+            );
+            assert_eq!(fs::read_to_string(&first).unwrap(), "before key");
+            assert_eq!(fs::read_to_string(&second).unwrap(), updated);
+        }
+        fs::rename(&second, root.join("renamed.txt")).unwrap();
+        assert_eq!(
+            replace().unwrap_err().code,
+            FileErrorCode::ExternalModification
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), "before key");
+        fs::write(&second, "key").unwrap();
+        let result = replace().unwrap();
+        assert_eq!((result.replaced_count, result.file_count), (2, 2));
+        assert_eq!(fs::read_to_string(&added).unwrap(), "key");
+    }
+
+    #[test]
+    fn incomplete_preview_never_allows_batch_replacement_even_with_an_unrelated_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let first = root.join("first.txt");
+        let more = root.join("more.txt");
+        let other = root.join("excluded.txt");
+        let options = FolderSearchOptions {
+            exclude: "excluded.txt".into(),
+            ..Default::default()
+        };
+        fs::write(&first, "key").unwrap();
+        fs::write(&more, "key ".repeat(MAX_RESULTS)).unwrap();
+        fs::write(&other, "key").unwrap();
+        let dirty = HashSet::from([other.to_string_lossy().into_owned()]);
+        let snapshot = preview(&root, "key", false, &options);
+        assert!(snapshot.truncated);
+        let err = replace_all_in_folder(&root, "key", "done", false, &options, &dirty, &snapshot)
+            .unwrap_err();
+        assert_eq!(err.message, crate::locale::text("folderSearchIncomplete"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "key");
+        assert_eq!(
+            fs::read_to_string(&more).unwrap(),
+            "key ".repeat(MAX_RESULTS)
+        );
+        fs::write(&more, "key ".repeat(MAX_RESULTS - 1)).unwrap();
+        let result = search_then_replace(&root, "key", "done", false, &options, &dirty).unwrap();
+        assert_eq!(result.replaced_count, MAX_RESULTS);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "key");
+    }
+
+    #[test]
+    fn single_replace_resumes_after_expanded_text_in_utf16_columns() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("notes.md");
+        fs::write(&path, "🍎keykey").unwrap();
+        let target = FolderReplaceTarget {
+            path: path.to_string_lossy().into_owned(),
+            line: 1,
+            column: 2,
+            matched: "key".into(),
+        };
+        let first = replace_single_in_folder(&root, "(key)", "$1🍇$1", true, &target).unwrap();
+        assert_eq!(first.resume_column, Some(10));
+        let second = replace_single_in_folder(
+            &root,
+            "key",
+            "",
+            false,
+            &FolderReplaceTarget {
+                column: first.resume_column.unwrap(),
+                ..target
+            },
+        )
+        .unwrap();
+        assert_eq!(second.resume_column, Some(10));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "🍎key🍇key");
     }
 
     #[test]
@@ -1296,7 +1629,7 @@ mod tests {
         );
 
         let dirty = HashSet::from([first.to_string_lossy().into_owned()]);
-        let blocked = replace_all_in_folder(
+        let blocked = search_then_replace(
             &root,
             r"item-(\d+)",
             "[$1]",
@@ -1315,7 +1648,7 @@ mod tests {
             b"\xef\xbb\xbfitem-1 and num_2\r\nitem-3\r\n"
         );
 
-        let all = replace_all_in_folder(
+        let all = search_then_replace(
             &root,
             r"item-(\d+)",
             "[$1]",
@@ -1343,9 +1676,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let big = root.join("expand.md");
-        fs::write(&big, "a".repeat(30_000)).unwrap();
-        let huge_replacement = "x".repeat(256);
-        let err = replace_all_in_folder(
+        fs::write(&big, "a".repeat(500)).unwrap();
+        let huge_replacement = "x".repeat(11_000);
+        let err = search_then_replace(
             &root,
             "a",
             &huge_replacement,
@@ -1355,7 +1688,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, FileErrorCode::FileTooLarge);
-        assert_eq!(fs::read(&big).unwrap().len(), 30_000);
+        assert_eq!(fs::read(&big).unwrap().len(), 500);
 
         let verified = root.join("verified.md");
         fs::write(&verified, "before").unwrap();
