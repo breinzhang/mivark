@@ -1,3 +1,4 @@
+import { useSyncStore } from '../features/sync/syncStore';
 import { useTranslation } from '../shared/i18n/react';
 import {
   createContext,
@@ -1020,6 +1021,13 @@ export default function Explorer({
   const [editing, setEditing] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState<string | null>(null);
   const [version, refresh] = useReducer((revision: number) => revision + 1, 0);
+  const lastRun = useSyncStore((s) => s.statuses[root]?.lastRun);
+  const seenRun = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!lastRun || seenRun.current === lastRun.finishedAtMs) return;
+    seenRun.current = lastRun.finishedAtMs;
+    if (lastRun.downloaded || lastRun.deletedLocal) refresh();
+  }, [lastRun]);
   const [target, setTarget] = useState<MenuTarget | null>(null);
   const [clipboard, setClipboard] = useState<{
     path: string;

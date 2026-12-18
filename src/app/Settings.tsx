@@ -1,3 +1,4 @@
+import { SyncSettings } from '../features/sync/SyncSettings';
 import { useLocale, useTranslation } from '../shared/i18n/react';
 import { useEffect, useId, useState } from 'react';
 import { isAutoSaveCandidate } from '../documents/model';
@@ -131,6 +132,7 @@ export function Settings(): React.ReactElement | null {
           </label>
         </div>
       </fieldset>
+      <SyncSettings />
       <UpdateSettings />
       {fontsUnavailable ? <p className="muted settings-hint">{t('fontsUnavailable')}</p> : null}
       <p className="muted settings-hint">{t('preferencesHint')}</p>

@@ -957,6 +957,39 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         attempts.push(`file:${path}`);
         return Promise.resolve();
       },
+      sync_get_config: async () => ({
+        schema: 1,
+        defaultSourceId: null,
+        sources: [],
+        projects: [],
+        limits: { maxFileBytes: 268435456, concurrency: 4 },
+      }),
+      sync_status: async ({ root }: { root: string }) => ({
+        jobId: null,
+        root,
+        sourceId: '',
+        state: 'idle',
+        progress: { done: 0, total: 0, bytes: 0 },
+        lastRun: null,
+        lastError: null,
+        rerun: false,
+      }),
+      sync_preview: async () => ({ fileCount: 0, totalBytes: 0, ignoredPaths: [] }),
+      sync_test_source: async () => ({
+        ok: false,
+        steps: [],
+        capabilities: { userMetadata: false, conditionalWrite: false, recursiveList: false },
+      }),
+      sync_save_source: async ({ source }: { source: object }) => ({ ...source, hasSecret: false }),
+      sync_set_project: async (binding: object) => binding,
+      sync_run: async () => '',
+      sync_delete_source: async () => undefined,
+      sync_set_default_source: async () => undefined,
+      sync_project_opened: async () => undefined,
+      sync_confirm: async () => undefined,
+      sync_pending_confirms: async () => [],
+      sync_cancel: async () => undefined,
+      sync_reveal_backups: async () => undefined,
       get_update_state: () => Promise.resolve(currentUpdateState),
       initialize_update_config: ({ legacyAutoCheck }: { legacyAutoCheck?: boolean }) => {
         const prior = localStorage.getItem(updateConfigKey);

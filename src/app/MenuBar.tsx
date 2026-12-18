@@ -7,6 +7,7 @@ import {
   useAppStore,
 } from '../documents/store';
 import { describeFileError } from '../shared/errors';
+import { useSyncConfirmVisible } from '../features/sync/syncStore';
 import { useTranslation } from '../shared/i18n/react';
 import { isFileError, type RecentEntry } from '../shared/types';
 import { runEditCommand, type EditCommand } from './editCommands';
@@ -687,7 +688,9 @@ export function MenuBar(): React.ReactElement {
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentFilesEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
   const projects = useAppStore((s) => s.projects);
-  const dialogOpen = useAppStore(hasBlockingDialog);
+  const appDialogOpen = useAppStore(hasBlockingDialog);
+  const syncDialogOpen = useSyncConfirmVisible(useAppStore((s) => s.workspaceDir));
+  const dialogOpen = appDialogOpen || syncDialogOpen;
 
   const menubarRef = useRef<HTMLDivElement>(null);
   const [rovingIndex, setRovingIndex] = useState(0);

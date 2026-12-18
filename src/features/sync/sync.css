@@ -1,0 +1,134 @@
+.sync-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.sync-actions button,
+.sync-panel button {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+}
+.sync-actions button:hover,
+.sync-panel button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sync-source {
+  overflow-wrap: anywhere;
+  padding-block: 8px;
+  border-top: 1px solid var(--border);
+}
+.sync-form {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sync-form label {
+  display: grid;
+  grid-template-columns: minmax(6em, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: center;
+  margin-block: 6px;
+}
+.sync-form input[readonly] {
+  background: var(--bg-chrome);
+}
+.sync-form input[type='checkbox'] {
+  justify-self: start;
+}
+.welcome-project-row:has(.sync-menu) {
+  flex-wrap: wrap;
+}
+.sync-menu {
+  flex: 1 0 100%;
+  order: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+}
+.sync-menu :is(section, p, details) {
+  width: 100%;
+  margin: 4px 0;
+}
+.sync-panel {
+  min-width: 0;
+  max-block-size: 45vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  color: var(--fg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 0.82rem;
+  text-align: start;
+  white-space: normal;
+}
+.sync-trigger {
+  display: inline-flex;
+  align-items: center;
+  background: none;
+  border: 0;
+  padding: 4px;
+  color: inherit;
+  font: inherit;
+}
+.sync-trigger:hover,
+.sync-trigger[aria-expanded='true'],
+.sync-indicator[data-state='transferring'],
+.sync-indicator[data-state='scanning'] {
+  color: var(--accent);
+}
+.sync-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+}
+.sync-indicator :first-child {
+  font-size: 1rem;
+}
+.sync-details {
+  position: fixed;
+  inset-inline-end: 10px;
+  bottom: 38px;
+  width: min(26rem, 94vw);
+  box-shadow: 0 6px 24px #0002;
+  z-index: 12;
+  user-select: text;
+}
+.modal.sync-confirm {
+  width: min(42rem, 94vw);
+  overflow-wrap: anywhere;
+}
+.sync-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.sync-columns section {
+  max-height: 46vh;
+  overflow: auto;
+}
+.sync-columns ul,
+.sync-panel ul {
+  padding-inline-start: 1.25em;
+}
+
+.sync-http-warning {
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.sync-form summary {
+  cursor: pointer;
+  margin-block: 8px;
+}

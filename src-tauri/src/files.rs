@@ -569,27 +569,47 @@ pub fn atomic_write(
         .create_new(true)
         .open(&temp)
         .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
-
-    let staged = (|| {
-        file.write_all(bytes)
-            .map_err(|err| io_error(&temp.to_string_lossy(), &err))?;
-        #[cfg(unix)]
-        if mode == AtomicWrite::Replace
-            && let Ok(meta) = fs::symlink_metadata(path)
-            && meta.is_file()
-        {
-            let _ = file.set_permissions(meta.permissions());
-        }
-        file.sync_all()
-            .map_err(|err| io_error(&temp.to_string_lossy(), &err))
-    })();
-    // Close the handle before moving or deleting the temp file on Windows.
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(io_error(&temp.to_string_lossy(), &error));
+    }
+    commit_temp_file(&temp, path, mode, before_commit)
+}
 
-    let committed = staged.and_then(|()| before_commit()).and_then(|()| {
+/// Makes an already fully written and synced file in the destination
+/// directory visible atomically. `temp` is removed when the commit does not
+/// happen. CreateNew cannot replace an existing directory entry. Replace
+/// copies the permissions of the file it replaces, runs a final version check
+/// immediately before rename, and then renames. The check and rename are
+/// separate system calls, so this is not a cross-process CAS.
+pub fn commit_temp_file(
+    temp: &Path,
+    path: &Path,
+    mode: AtomicWrite,
+    before_commit: impl FnOnce() -> Result<(), FileError>,
+) -> Result<(), FileError> {
+    let permissions = match mode {
+        AtomicWrite::CreateNew => None,
+        #[cfg(unix)]
+        AtomicWrite::Replace => fs::symlink_metadata(path)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map(|meta| meta.permissions()),
+        #[cfg(not(unix))]
+        AtomicWrite::Replace => None,
+    };
+    if let Some(permissions) = permissions
+        && let Ok(file) = OpenOptions::new().append(true).open(temp)
+    {
+        let _ = file.set_permissions(permissions);
+    }
+
+    let committed = before_commit().and_then(|()| {
         match mode {
-            AtomicWrite::CreateNew => rename_exclusive(&temp, path),
-            AtomicWrite::Replace => fs::rename(&temp, path),
+            AtomicWrite::CreateNew => rename_exclusive(temp, path),
+            AtomicWrite::Replace => fs::rename(temp, path),
         }
         .map_err(|err| {
             if mode == AtomicWrite::CreateNew && err.kind() == io::ErrorKind::AlreadyExists {
@@ -604,7 +624,7 @@ pub fn atomic_write(
         })
     });
     if let Err(err) = committed {
-        let _ = fs::remove_file(&temp);
+        let _ = fs::remove_file(temp);
         return Err(err);
     }
 
@@ -771,6 +791,78 @@ mod tests {
         assert!(atomic_write(&target, b"draft", AtomicWrite::Replace, || Ok(())).is_err());
         assert!(target.is_dir());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn commit_temp_file_replaces_the_target_and_leaves_no_temp_behind() {
+        let dir = tmpdir("commit_temp_replace");
+        let target = dir.join("note.md");
+        fs::write(&target, b"old-bytes").unwrap();
+        let temp = dir.join(".mivark-sync-tmp-0123456789abcdef");
+        fs::write(&temp, b"new-bytes").unwrap();
+
+        commit_temp_file(&temp, &target, AtomicWrite::Replace, || Ok(())).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new-bytes");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn commit_temp_file_removes_the_temp_when_the_check_fails() {
+        let dir = tmpdir("commit_temp_check");
+        let target = dir.join("note.md");
+        fs::write(&target, b"user just saved").unwrap();
+        let temp = dir.join(".mivark-sync-tmp-0123456789abcdef");
+        fs::write(&temp, b"downloaded").unwrap();
+        let declined = FileError::new(FileErrorCode::ExternalModification, "declined", true);
+
+        let error =
+            commit_temp_file(&temp, &target, AtomicWrite::Replace, || Err(declined)).unwrap_err();
+
+        assert_eq!(error.code, FileErrorCode::ExternalModification);
+        assert_eq!(fs::read(&target).unwrap(), b"user just saved");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn commit_temp_file_cannot_replace_an_entry_created_in_the_meantime() {
+        let dir = tmpdir("commit_temp_create");
+        let target = dir.join("新文件.md");
+        let temp = dir.join(".mivark-sync-tmp-0123456789abcdef");
+        fs::write(&temp, b"downloaded").unwrap();
+
+        let error = commit_temp_file(&temp, &target, AtomicWrite::CreateNew, || {
+            fs::write(&target, b"external writer").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code, FileErrorCode::PathExists);
+        assert_eq!(fs::read(&target).unwrap(), b"external writer");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_temp_file_keeps_the_permissions_of_the_replaced_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("commit_temp_permissions");
+        let target = dir.join("note.md");
+        fs::write(&target, b"old").unwrap();
+        let original = fs::metadata(&target).unwrap().permissions();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let temp = dir.join(".mivark-sync-tmp-0123456789abcdef");
+        fs::write(&temp, b"new").unwrap();
+
+        commit_temp_file(&temp, &target, AtomicWrite::Replace, || Ok(())).unwrap();
+
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        let _ = fs::set_permissions(&target, original);
+        assert_eq!(mode & 0o777, 0o600);
         fs::remove_dir_all(&dir).unwrap();
     }
 
