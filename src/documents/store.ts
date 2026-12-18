@@ -6,6 +6,7 @@ import {
   isTauriRuntime,
   type FolderReplaceSummary,
   type FolderReplaceTarget,
+  type FolderSearchSummary,
   type WorkspaceAction,
 } from '../shared/ipc';
 import {
@@ -322,7 +323,7 @@ export interface AppStore {
     exclude: string;
     target?: FolderReplaceTarget;
     candidatePaths?: string[];
-    truncated?: boolean;
+    preview?: FolderSearchSummary;
   }): Promise<FolderReplaceSummary>;
   settingsOpen: boolean;
   appUpdate: UpdateState;
@@ -1551,36 +1552,28 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       exclude,
       target,
       candidatePaths,
-      truncated,
+      preview,
     }) => {
       if (mutatingPaths.length) throw new Error(t('fileActionBusy'));
-      const openUnderRoot = () =>
-        get().docs.filter((doc) => {
-          const path = doc.file?.path;
-          if (!path) return false;
-          if (target) return path === target.path;
-          return isPathWithin(path, root);
-        });
+      if (!target && preview?.truncated) throw new Error(t('folderSearchIncomplete'));
+      const affected = new Set(
+        target ? [target.path] : preview?.files ? Object.keys(preview.files) : candidatePaths,
+      );
+      const affectedDocs = () =>
+        get().docs.filter((doc) => doc.file && affected.has(doc.file.path));
       const conflictPaths: string[] = [];
       mutatingPaths = [target ? target.path : root];
       try {
         await Promise.all(
-          openUnderRoot().map((doc) => saveQueues.get(doc.id)?.catch(() => undefined)),
+          affectedDocs().map((doc) => saveQueues.get(doc.id)?.catch(() => undefined)),
         );
         flushAllEditors();
-        const dirtyOpen = openUnderRoot().filter((doc) => isDirty(doc));
-        if (target && dirtyOpen.length > 0) {
+        const dirtyPaths = get().docs.flatMap((doc) =>
+          doc.file && isPathWithin(doc.file.path, root) && isDirty(doc) ? [doc.file.path] : [],
+        );
+        if (dirtyPaths.some((path) => affected.has(path))) {
           throw new Error(t('saveAffectedDocuments'));
         }
-        if (
-          !target &&
-          dirtyOpen.some(
-            (doc) => truncated || !candidatePaths || candidatePaths.includes(doc.file!.path),
-          )
-        ) {
-          throw new Error(t('saveAffectedDocuments'));
-        }
-        const dirtyPaths = dirtyOpen.map((doc) => doc.file!.path);
         const summary = await invoke('replace_folder_search', {
           root,
           query,
@@ -1589,7 +1582,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           useRegex,
           include,
           exclude,
-          ...(target ? { target } : { dirtyPaths }),
+          ...(target ? { target } : { preview, dirtyPaths }),
         });
         // Flush any keystrokes typed while the IPC call was in flight so clean-doc
         // reloads never overwrite fresh unsaved edits.

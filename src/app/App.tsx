@@ -181,9 +181,13 @@ export default function App(): React.ReactElement {
           </div>
           {folderSearch && folderSearch.workspace === explorerRoot && (
             <FolderSearch
-              key={`${folderSearch.path}\0${folderSearch.source}`}
+              key={
+                folderSearch.source === 'context-menu'
+                  ? `context:${folderSearch.request}`
+                  : `shortcut:${folderSearch.workspace}`
+              }
               workspace={folderSearch.workspace}
-              root={folderSearch.path}
+              selectedFolder={folderSearch.path}
               request={folderSearch.request}
               source={folderSearch.source}
               focusTarget={folderSearch.focusTarget}

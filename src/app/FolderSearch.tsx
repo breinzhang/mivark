@@ -1,7 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../documents/store';
 import { describeFileError } from '../shared/errors';
-import { folderSearchChannel, invoke, type FolderSearchHit } from '../shared/ipc';
+import { relativePath } from '../shared/fileActions';
+import {
+  folderSearchChannel,
+  invoke,
+  type FolderSearchHit,
+  type FolderSearchSummary,
+} from '../shared/ipc';
 import { useTranslation } from '../shared/i18n/react';
 import { isFileError } from '../shared/types';
 
@@ -16,8 +22,26 @@ interface SearchResult {
   key: string;
   hits: FolderSearchHit[];
   pending: boolean;
-  truncated?: boolean;
+  preview?: FolderSearchSummary;
   error?: string;
+}
+
+interface ReplaceCursor {
+  key: string;
+  path: string;
+  line: number;
+  column: number;
+  fileOrder: Map<string, number>;
+}
+
+function advanceAfterReplace(hits: FolderSearchHit[], cursor: ReplaceCursor): number {
+  const rank = (path: string) => cursor.fileOrder.get(path) ?? cursor.fileOrder.size;
+  hits.sort((a, b) => rank(a.path) - rank(b.path));
+  return hits.findIndex((hit) =>
+    hit.path === cursor.path
+      ? hit.line > cursor.line || (hit.line === cursor.line && hit.column >= cursor.column)
+      : rank(hit.path) > rank(cursor.path),
+  );
 }
 
 function loadSavedFilters(workspace: string): SavedFolderSearchFilters {
@@ -80,16 +104,23 @@ const REGEX_ICON = 'M4 17h.01M14 5v10m-4.3-7.5 8.6 5m0-5-8.6 5';
 const REPLACE_ONE_ICON = 'M5 8h9m-3-3 3 3-3 3m-1 5h9m-6-3-3 3 3 3';
 const REPLACE_ALL_ICON = 'M5 8h14m-3-3 3 3-3 3M5 16h14m-3-3 3 3-3 3';
 
+function folderInclude(workspace: string, selectedFolder: string): string {
+  const path = relativePath(selectedFolder, workspace);
+  if (path === '.') return './';
+  if (!path) return selectedFolder;
+  return `./${path.replace(/[\\,*?]/g, '\\$&')}/`;
+}
+
 export function FolderSearch({
   workspace,
-  root,
+  selectedFolder,
   request: focusRequest,
   source,
   focusTarget,
   close,
 }: {
   workspace: string;
-  root: string;
+  selectedFolder: string;
   request: number;
   source: 'shortcut' | 'context-menu';
   focusTarget: 'query' | 'replace';
@@ -103,7 +134,9 @@ export function FolderSearch({
   const [replacement, setReplacement] = useState('');
   const [useRegex, setUseRegex] = useState(false);
   const [include, setInclude] = useState(() =>
-    source === 'shortcut' ? loadSavedFilters(workspace).include : '',
+    source === 'shortcut'
+      ? loadSavedFilters(workspace).include
+      : folderInclude(workspace, selectedFolder),
   );
   const [exclude, setExclude] = useState(() =>
     source === 'shortcut' ? loadSavedFilters(workspace).exclude : '',
@@ -119,9 +152,11 @@ export function FolderSearch({
   const replaceField = useRef<HTMLInputElement>(null);
   const openToken = useRef(0);
   const immediateSearch = useRef(false);
+  const resume = useRef<ReplaceCursor | null>(null);
 
   const value = query;
-  const searchKey = JSON.stringify([value, useRegex, include, exclude]);
+  const criteria = JSON.stringify([value, useRegex, include, exclude, showHiddenFiles]);
+  const searchKey = `${searchRevision}:${criteria}`;
   const current = result?.key === searchKey ? result : null;
   const hits = current?.hits ?? [];
   const activeIndex = hits.length > 0 ? Math.min(selectedIndex, hits.length - 1) : -1;
@@ -132,6 +167,7 @@ export function FolderSearch({
     !current?.pending &&
     !current?.error &&
     hits.length > 0;
+  const canReplaceAll = canReplace && current?.preview?.truncated === false;
 
   useLayoutEffect(() => {
     const target = focusTarget === 'replace' ? replaceField.current : queryField.current;
@@ -150,15 +186,32 @@ export function FolderSearch({
     const timer = window.setTimeout(async () => {
       setResult({ key: searchKey, hits: [], pending: true });
       try {
-        id = await invoke('begin_folder_search', { root });
+        id = await invoke('begin_folder_search', { root: workspace });
         if (!active) {
           cancel(id);
           return;
         }
+        const matches: FolderSearchHit[] = [];
+        let preview: FolderSearchSummary | null = null;
+        const updateResults = () => {
+          // Large IPC batches can arrive after the scan summary.
+          if (!preview || matches.length < preview.count) {
+            setResult({ key: searchKey, hits: [...matches], pending: true });
+            return;
+          }
+          const cursor = resume.current;
+          resume.current = null;
+          if (cursor?.key === searchKey) {
+            setSelectedIndex(advanceAfterReplace(matches, cursor));
+          }
+          setResult({ key: searchKey, hits: matches, pending: false, preview });
+        };
         const channel = folderSearchChannel((batch) => {
-          if (active) setResult((state) => state && { ...state, hits: [...state.hits, ...batch] });
+          if (!active) return;
+          matches.push(...batch);
+          updateResults();
         });
-        const summary = await invoke('scan_folder_search', {
+        preview = await invoke('scan_folder_search', {
           id,
           query: value,
           results: channel,
@@ -167,11 +220,7 @@ export function FolderSearch({
           include,
           exclude,
         });
-        if (active) {
-          setResult(
-            (state) => state && { ...state, pending: false, truncated: summary?.truncated },
-          );
-        }
+        if (active && preview) updateResults();
       } catch (error) {
         const message = isFileError(error) ? describeFileError(error) : String(error);
         if (active) setResult((state) => state && { ...state, error: message, pending: false });
@@ -182,10 +231,11 @@ export function FolderSearch({
       window.clearTimeout(timer);
       if (id !== undefined) cancel(id);
     };
-  }, [root, value, searchKey, showHiddenFiles, useRegex, include, exclude, searchRevision]);
+  }, [workspace, value, searchKey, showHiddenFiles, useRegex, include, exclude, searchRevision]);
 
   const updateInclude = (next: string) => {
     setInclude(next);
+    setSelectedIndex(0);
     setReplaceError(null);
     setReplaceNotice(null);
     saveFilters(workspace, { include: next, exclude });
@@ -193,13 +243,14 @@ export function FolderSearch({
 
   const updateExclude = (next: string) => {
     setExclude(next);
+    setSelectedIndex(0);
     setReplaceError(null);
     setReplaceNotice(null);
     saveFilters(workspace, { include, exclude: next });
   };
 
   const runReplace = async (all: boolean) => {
-    if (!canReplace) return;
+    if (!canReplace || (all && !canReplaceAll)) return;
     const targetHit = all ? undefined : hits[activeIndex];
     if (!all && !targetHit) return;
     setReplacing(true);
@@ -207,7 +258,7 @@ export function FolderSearch({
     setReplaceNotice(null);
     try {
       const summary = await replaceInFolder({
-        root,
+        root: workspace,
         query: value,
         replacement,
         useRegex,
@@ -224,7 +275,7 @@ export function FolderSearch({
             }
           : {
               candidatePaths: [...new Set(hits.map((hit) => hit.path))],
-              truncated: current?.truncated,
+              preview: current?.preview,
             }),
       });
       if (summary.replacedCount > 0) {
@@ -238,6 +289,21 @@ export function FolderSearch({
             ? `${t('folderSearchReplaced', { count: summary.replacedCount, files: summary.fileCount })} · ${summary.error}`
             : summary.error,
         );
+      }
+      if (targetHit && summary.resumeColumn !== undefined) {
+        const fileOrder = new Map<string, number>();
+        for (const hit of hits) {
+          if (!fileOrder.has(hit.path)) fileOrder.set(hit.path, fileOrder.size);
+        }
+        resume.current = {
+          key: `${searchRevision + 1}:${criteria}`,
+          path: targetHit.path,
+          line: targetHit.line,
+          column: summary.resumeColumn,
+          fileOrder,
+        };
+      } else {
+        setSelectedIndex(0);
       }
       immediateSearch.current = true;
       setSearchRevision((revision) => revision + 1);
@@ -262,11 +328,11 @@ export function FolderSearch({
           ? t('folderSearching')
           : replaceNotice
             ? `${replaceNotice} · ${
-                current.truncated
+                current.preview?.truncated
                   ? t('folderSearchPartial', { count: hits.length })
                   : t('folderSearchCount', { count: hits.length })
               }`
-            : current.truncated
+            : current.preview?.truncated
               ? t('folderSearchPartial', { count: hits.length })
               : t('folderSearchCount', { count: hits.length })
         : replaceNotice;
@@ -295,9 +361,6 @@ export function FolderSearch({
           </svg>
         </button>
       </header>
-      <div className="folder-search-root" title={root}>
-        {root}
-      </div>
       <search className="folder-search-controls" aria-label={t('searchInFolder')}>
         <div className="folder-search-input-row">
           <input
@@ -367,7 +430,7 @@ export function FolderSearch({
             className="folder-search-action"
             aria-label={t('replace')}
             title={t('replace')}
-            disabled={!canReplace}
+            disabled={!canReplace || activeIndex < 0}
             onClick={() => void runReplace(false)}
           >
             <ActionIcon path={REPLACE_ONE_ICON} />
@@ -376,45 +439,41 @@ export function FolderSearch({
             type="button"
             className="folder-search-action"
             aria-label={t('replaceAll')}
-            title={t('replaceAll')}
-            disabled={!canReplace}
+            title={t(current?.preview?.truncated ? 'folderSearchIncomplete' : 'replaceAll')}
+            disabled={!canReplaceAll}
             onClick={() => void runReplace(true)}
           >
             <ActionIcon path={REPLACE_ALL_ICON} />
           </button>
         </div>
-        <div className="folder-search-filter">
-          <label htmlFor={includeId}>{t('folderSearchInclude')}</label>
-          <input
-            id={includeId}
-            name="include"
-            type="text"
-            maxLength={512}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder={t('folderSearchIncludePlaceholder')}
-            value={include}
-            onChange={(event) => updateInclude(event.target.value)}
-          />
-        </div>
-        <div className="folder-search-filter">
-          <label htmlFor={excludeId}>{t('folderSearchExclude')}</label>
-          <input
-            id={excludeId}
-            name="exclude"
-            type="text"
-            maxLength={512}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder={t('folderSearchExcludePlaceholder')}
-            value={exclude}
-            onChange={(event) => updateExclude(event.target.value)}
-          />
-        </div>
+        <input
+          id={includeId}
+          name="include"
+          type="text"
+          maxLength={512}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-label={t('folderSearchInclude')}
+          placeholder={t('folderSearchIncludePlaceholder')}
+          value={include}
+          onChange={(event) => updateInclude(event.target.value)}
+        />
+        <input
+          id={excludeId}
+          name="exclude"
+          type="text"
+          maxLength={512}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-label={t('folderSearchExclude')}
+          placeholder={t('folderSearchExcludePlaceholder')}
+          value={exclude}
+          onChange={(event) => updateExclude(event.target.value)}
+        />
       </search>
       {statusText && (
         <p
