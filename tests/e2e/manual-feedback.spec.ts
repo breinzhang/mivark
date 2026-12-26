@@ -87,6 +87,8 @@ test('restores each open document’s scroll position after switching tabs', asy
   const json = page.getByRole('tab', { name: 'data.json', exact: true });
   const setScroll = (selector: string, top: number) =>
     page.locator(selector).evaluate(async (el, offset) => {
+      // CodeMirror applies the saved scroll position during its first animation frame.
+      await new Promise(requestAnimationFrame);
       el.scrollTop = offset;
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);

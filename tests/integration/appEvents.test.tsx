@@ -45,7 +45,7 @@ it('R06 waits for the open listener before draining the window queue', async () 
   expect(drainedEarly).toBe(false);
 });
 
-it('scopes native listeners to this window except for app-wide update events', async () => {
+it('scopes native listeners to this window except for app-wide update and sync events', async () => {
   const registrations: { event: string; target: unknown }[] = [];
   const invoke = vi.fn((command: string, args?: { event: string; target: unknown }) => {
     if (command === 'plugin:event|listen' && args) {
@@ -63,13 +63,24 @@ it('scopes native listeners to this window except for app-wide update events', a
   });
   Reflect.set(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => undefined });
   renderHook(() => useAppEvents());
-  await waitFor(() => expect(registrations).toHaveLength(6));
-  for (const registration of registrations) {
-    expect(registration.target).toEqual(
-      registration.event === 'mivark://update-state' ||
-        registration.event === 'mivark://update-config'
-        ? { kind: 'Any' }
-        : { kind: 'WebviewWindow', label: 'main-1' },
+  const appEvents = [
+    'mivark://update-state',
+    'mivark://update-config',
+    'mivark://sync-config',
+    'mivark://sync-status',
+    'mivark://sync-confirm',
+  ];
+  const windowEvents = [
+    'mivark://external-change',
+    'mivark://open-paths',
+    'mivark://menu',
+    'mivark://close-requested',
+  ];
+  const expected = [...appEvents, ...windowEvents].sort();
+  await waitFor(() => expect(registrations.map(({ event }) => event).sort()).toEqual(expected));
+  for (const { event, target } of registrations) {
+    expect(target).toEqual(
+      appEvents.includes(event) ? { kind: 'Any' } : { kind: 'WebviewWindow', label: 'main-1' },
     );
   }
 });
@@ -386,7 +397,10 @@ it('blocks native menu actions while dialogs are open and still handles a system
     callbacks.get('mivark://menu')!({ payload: { action, project } });
   const requestClose = () => callbacks.get('mivark://close-requested')!({ payload: null });
   try {
-    await waitFor(() => expect(callbacks.size).toBe(6));
+    await waitFor(() => {
+      expect(callbacks.has('mivark://menu')).toBe(true);
+      expect(callbacks.has('mivark://close-requested')).toBe(true);
+    });
     for (const dialog of [
       { modal: { kind: 'confirm-close', docId: 'doc' } } as const,
       { modal: { kind: 'quick-open', docId: '' } } as const,

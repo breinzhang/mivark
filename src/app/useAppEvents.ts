@@ -1,3 +1,12 @@
+import { useSyncStore } from '../features/sync/syncStore';
+import {
+  SYNC_CONFIG_EVENT,
+  SYNC_STATUS_EVENT,
+  SYNC_CONFIRM_EVENT,
+  type SyncConfigView,
+  type SyncStatusEvent,
+  type SyncConfirmRequest,
+} from '../features/sync/syncApi';
 import { useLocale } from '../shared/i18n/react';
 import { syncLocale, t } from '../shared/i18n/locale';
 import { useEffect } from 'react';
@@ -44,6 +53,7 @@ export function useAppEvents(): void {
     const stopStorage = () => window.removeEventListener('storage', onStorage);
     if (!isTauriRuntime()) {
       if (hasInjectedBackend()) {
+        void useSyncStore.getState().refreshConfig();
         void useAppStore.getState().initializeUpdateConfig(true);
       }
       return stopStorage;
@@ -77,6 +87,17 @@ export function useAppEvents(): void {
         });
     };
 
+    const sync = useSyncStore.getState();
+    const syncReady = Promise.allSettled([
+      listen(SYNC_CONFIG_EVENT, (p) => sync.applyConfig(p as SyncConfigView), 'app'),
+      listen(SYNC_STATUS_EVENT, (p) => sync.applyStatus(p as SyncStatusEvent), 'app'),
+      listen(SYNC_CONFIRM_EVENT, (p) => sync.setConfirm(p as SyncConfirmRequest), 'app'),
+    ]).then(() => {
+      if (!disposed) {
+        void sync.refreshConfig();
+        void sync.refreshConfirms().catch(() => undefined);
+      }
+    });
     const externalChanges = listen('mivark://external-change', (payload) => {
       const p = payload as { path?: string } | null;
       if (p?.path) void useAppStore.getState().markExternalChange(p.path);
@@ -122,7 +143,7 @@ export function useAppEvents(): void {
       opening = opening.then(() => drainOpenBatches(false)).catch(reportOpenFailure);
     })
       .then(async () => {
-        await externalChanges;
+        await Promise.all([externalChanges, syncReady]);
         await drainOpenBatches(true);
       })
       .catch(reportOpenFailure);

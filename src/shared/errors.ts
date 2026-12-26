@@ -17,6 +17,9 @@ const MESSAGES: Record<FileErrorCode, MessageKey> = {
   ASSET_TYPE_DENIED: 'errorAssetTypeDenied',
   NOT_AUTHORIZED: 'errorNotAuthorized',
   PATH_EXISTS: 'errorPathExists',
+  CONDITION_FAILED: 'errorConditionFailed',
+  AUTH_FAILED: 'errorAuthFailed',
+  NETWORK_ERROR: 'errorNetworkError',
   UNKNOWN: 'errorUnknown',
 };
 

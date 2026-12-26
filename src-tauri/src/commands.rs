@@ -10,6 +10,7 @@ use crate::assets::AssetRegistry;
 use crate::error::{FileError, FileErrorCode, io_error};
 use crate::files::{self, AtomicWrite, PAGE_MAX_BYTES};
 use crate::paths::{PathRegistry, canonicalize_lenient, ensure_regular_file, percent_decode};
+use crate::sync::SyncService;
 use crate::types::{
     AssetInfo, Eol, FileIdentity, FileKind, OpenBatch, OpenItem, OpenResult, OpenSource,
     OverwritePolicy, PageResult, SaveAsResult, SaveResult,
@@ -20,9 +21,12 @@ pub struct AppState {
     pub paths: PathRegistry,
     pub quick_open: crate::quick_open::QuickOpenScans,
     pub folder_search: crate::quick_open::QuickOpenScans,
-    pub workspace_files: Mutex<()>,
+    /// Taken by every write to a project file, and by the sync executor for
+    /// the moment it moves a download into place.
+    pub workspace_files: Arc<Mutex<()>>,
     pub assets: AssetRegistry,
     pub watch: std::sync::OnceLock<Arc<WatchService>>,
+    pub sync: std::sync::OnceLock<Arc<SyncService>>,
     /// Undelivered native open batches keyed by the receiving window.
     pending_open: Mutex<HashMap<String, Vec<OpenBatch>>>,
     /// Windows whose close the user has confirmed (unsaved-changes guard, R03).
@@ -38,9 +42,10 @@ impl AppState {
             paths: PathRegistry::new(),
             quick_open: crate::quick_open::QuickOpenScans::default(),
             folder_search: crate::quick_open::QuickOpenScans::default(),
-            workspace_files: Mutex::new(()),
+            workspace_files: Arc::new(Mutex::new(())),
             assets: AssetRegistry::new(),
             watch: std::sync::OnceLock::new(),
+            sync: std::sync::OnceLock::new(),
             pending_open: Mutex::new(HashMap::new()),
             close_confirmed: Mutex::new(HashSet::new()),
             unsaved_session_lock: Mutex::new(()),
@@ -51,6 +56,18 @@ impl AppState {
 
     pub fn watcher(&self) -> Option<Arc<WatchService>> {
         self.watch.get().cloned()
+    }
+
+    pub fn sync(&self) -> Option<Arc<SyncService>> {
+        self.sync.get().cloned()
+    }
+
+    /// Tells the sync service that a project file changed. It never blocks
+    /// and never fails the operation that made the change.
+    pub fn note_local_change(&self, path: &Path) {
+        if let Some(sync) = self.sync() {
+            sync.note_local_change(path);
+        }
     }
 
     fn queue_open_batch(
@@ -564,6 +581,8 @@ pub fn save_text_document(
     })?;
     let token = files::token_for_written(&canonical, &bytes)?;
     let identity = files::file_identity(&canonical, kind, token)?;
+    drop(_lock);
+    state.note_local_change(&canonical);
     Ok(SaveResult { identity })
 }
 
@@ -647,15 +666,21 @@ pub async fn save_text_document_as(
     app: AppHandle,
 ) -> Result<SaveAsResult, FileError> {
     // Large existing destinations are hashed in full on a blocking worker.
+    let path = PathBuf::from(&path);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let _lock = state
-            .workspace_files
-            .lock()
-            .expect("workspace files poisoned");
-        let path = Path::new(&path);
-        let bytes = files::encode_text(&text, eol, has_bom);
-        save_as_bytes(&state.paths, path, kind, overwrite_policy, &bytes)
+        let result = {
+            let _lock = state
+                .workspace_files
+                .lock()
+                .expect("workspace files poisoned");
+            let bytes = files::encode_text(&text, eol, has_bom);
+            save_as_bytes(&state.paths, &path, kind, overwrite_policy, &bytes)
+        };
+        if matches!(result, Ok(SaveAsResult::Saved { .. })) {
+            state.note_local_change(&path);
+        }
+        result
     })
     .await
     .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
@@ -821,13 +846,20 @@ pub async fn import_markdown_image(
 ) -> Result<String, FileError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        crate::image_import::import(
+        let document = PathBuf::from(&document_path);
+        let imported = crate::image_import::import(
             &state.paths,
             &state.assets,
             &document_id,
-            Path::new(&document_path),
+            &document,
             Path::new(&source_path),
-        )
+        );
+        if let Ok(name) = &imported
+            && let Some(parent) = document.parent()
+        {
+            state.note_local_change(&parent.join(name));
+        }
+        imported
     })
     .await
     .map_err(|error| FileError::new(FileErrorCode::Unknown, error.to_string(), true))?

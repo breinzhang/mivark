@@ -74,7 +74,7 @@ fn new_name(name: &str) -> Result<&str, FileError> {
         return Err(invalid(crate::locale::text("invalidEntryName")));
     }
     #[cfg(windows)]
-    if name.ends_with([' ', '.']) || name.contains([':', '*', '?', '"', '<', '>', '|']) {
+    if !crate::sync::is_valid_windows_name(name) {
         return Err(invalid(crate::locale::text("invalidWindowsName")));
     }
     Ok(name)
@@ -199,11 +199,19 @@ pub async fn workspace_file_action(
 ) -> Result<Option<String>, FileError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let _workspace_files = state
-            .workspace_files
-            .lock()
-            .expect("workspace files poisoned");
-        apply_action(&state.paths, &root, action)
+        let result = {
+            let _workspace_files = state
+                .workspace_files
+                .lock()
+                .expect("workspace files poisoned");
+            apply_action(&state.paths, &root, action)
+        };
+        // The root stands for every entry under it, which also covers the
+        // folder a move or a removal left behind.
+        if result.is_ok() {
+            state.note_local_change(Path::new(&root));
+        }
+        result
     })
     .await
     .map_err(|err| FileError::new(FileErrorCode::Unknown, err.to_string(), true))?
