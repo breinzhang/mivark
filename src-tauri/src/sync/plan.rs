@@ -286,6 +286,13 @@ fn local_state(entry: &LocalEntry, record: Option<&BaseRecord>) -> LocalState {
     }
 }
 
+// Some WebDAV servers omit the HTTP quotes in PROPFIND but include them in PUT.
+fn comparable_tag(tag: &str) -> &str {
+    tag.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(tag)
+}
+
 /// Tags are compared when both are known. A write that returned no tag leaves
 /// the snapshot without one, and then size and modification time stand in.
 fn remote_state(entry: &RemoteEntry, record: Option<&BaseRecord>) -> RemoteState {
@@ -293,7 +300,7 @@ fn remote_state(entry: &RemoteEntry, record: Option<&BaseRecord>) -> RemoteState
         return RemoteState::Changed;
     };
     let same = match (&entry.tag, &record.remote_tag) {
-        (Some(tag), Some(known)) => tag == known,
+        (Some(tag), Some(known)) => comparable_tag(tag) == comparable_tag(known),
         _ => {
             entry.size == record.remote_size
                 && entry.modified_ms.is_some()
@@ -396,6 +403,18 @@ mod tests {
             remote_tag: tag.map(Into::into),
             remote_size: size,
             remote_modified_ms: modified_ms,
+        }
+    }
+
+    #[test]
+    fn dav_listing_can_omit_the_quotes_of_a_put_tag() {
+        let record = record_with(Some("\"v1\""), 1, None);
+        for (tag, unchanged) in [("v1", true), ("v2", false), ("W/\"v1\"", false)] {
+            let entry = remote_entry(PATH, Some(tag));
+            assert_eq!(
+                matches!(remote_state(&entry, Some(&record)), RemoteState::Unchanged),
+                unchanged
+            );
         }
     }
 
