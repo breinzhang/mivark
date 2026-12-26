@@ -317,309 +317,6 @@ impl Scheduler {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    const MINUTE: Duration = Duration::from_secs(60);
-
-    fn key() -> ScheduleKey {
-        ScheduleKey {
-            root: "/notes".into(),
-            source_id: "src_a".into(),
-        }
-    }
-
-    #[test]
-    fn cancellation_removes_only_matching_schedules() {
-        let mut scheduler = Scheduler::new();
-        let other = ScheduleKey {
-            root: "/other".into(),
-            ..key()
-        };
-        scheduler.request(&key());
-        scheduler.request(&other);
-        scheduler.remove_matching(|k| k.root == key().root);
-        assert_eq!(scheduler.take_due(clock()), Some(other.clone()));
-        scheduler.request(&other);
-        scheduler.remove_matching(|k| k.source_id == key().source_id);
-        assert!(scheduler.phases.is_empty());
-    }
-
-    /// A fixed clock: tests compare instants instead of racing one.
-    fn clock() -> Instant {
-        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-        *START
-    }
-
-    fn later(seconds: u64) -> Instant {
-        clock() + Duration::from_secs(seconds)
-    }
-
-    #[test]
-    fn the_backoff_doubles_from_thirty_seconds_and_stops_at_thirty_minutes() {
-        let delays = (1..=9)
-            .map(|failures| retry_delay(failures).as_secs())
-            .collect::<Vec<_>>();
-        assert_eq!(delays, [30, 60, 120, 240, 480, 960, 1800, 1800, 1800]);
-    }
-
-    #[test]
-    fn a_change_is_due_after_the_debounce_and_a_later_change_restarts_it() {
-        let mut scheduler = Scheduler::new();
-        scheduler.note_local_change(&key(), later(0));
-        scheduler.note_local_change(&key(), later(5));
-
-        assert_eq!(scheduler.take_due(later(5)), None);
-        assert_eq!(scheduler.take_due(later(19)), None);
-        assert_eq!(scheduler.take_due(later(20)), Some(key()));
-    }
-
-    #[test]
-    fn a_change_during_a_run_is_one_rerun_after_it() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-
-        scheduler.note_local_change(&key(), later(1));
-        scheduler.note_local_change(&key(), later(2));
-        assert_eq!(scheduler.next_due(later(3)), None);
-
-        scheduler.finished(&key(), Outcome::Done, later(3));
-        assert_eq!(scheduler.take_due(later(3)), Some(key()));
-        scheduler.finished(&key(), Outcome::Done, later(4));
-        // The rerun is spent, not repeated.
-        assert_eq!(scheduler.next_due(later(5)), None);
-    }
-
-    #[test]
-    fn two_requests_during_a_run_are_one_rerun() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-
-        scheduler.request(&key());
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(1)), None);
-
-        scheduler.finished(&key(), Outcome::Done, later(1));
-        assert_eq!(scheduler.take_due(later(1)), Some(key()));
-    }
-
-    #[test]
-    fn a_failed_run_waits_for_a_doubling_backoff_and_a_success_resets_it() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Failed, later(0));
-        assert_eq!(scheduler.take_due(later(29)), None);
-        assert_eq!(scheduler.take_due(later(30)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Failed, later(30));
-        assert_eq!(scheduler.take_due(later(89)), None);
-        assert_eq!(scheduler.take_due(later(90)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Failed, later(90));
-        assert_eq!(scheduler.take_due(later(209)), None);
-        assert_eq!(scheduler.take_due(later(210)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Done, later(210));
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(300)), Some(key()));
-        scheduler.finished(&key(), Outcome::Failed, later(300));
-        // Back to the first step of the ladder.
-        assert_eq!(scheduler.take_due(later(329)), None);
-        assert_eq!(scheduler.take_due(later(330)), Some(key()));
-    }
-
-    #[test]
-    fn an_auth_failure_stops_automatic_runs_until_the_user_asks() {
-        let mut scheduler = Scheduler::new();
-        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
-        assert_eq!(scheduler.take_due(later(300)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::AuthFailed, later(300));
-        assert_eq!(scheduler.next_due(later(400)), None);
-        scheduler.note_local_change(&key(), later(400));
-        scheduler.request_after_gap(&key(), later(400));
-        assert_eq!(scheduler.next_due(later(1000)), None);
-
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(1000)), Some(key()));
-    }
-
-    #[test]
-    fn a_focus_runs_only_after_the_minimum_gap() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-        scheduler.finished(&key(), Outcome::Done, later(0));
-
-        scheduler.request_after_gap(&key(), later(30));
-        assert_eq!(scheduler.take_due(later(59)), None);
-        assert_eq!(scheduler.take_due(later(60)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Done, later(60));
-        scheduler.request_after_gap(&key(), later(130));
-        assert_eq!(scheduler.take_due(later(130)), Some(key()));
-    }
-
-    #[test]
-    fn a_run_that_left_items_behind_is_followed_by_one_more_at_once() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Rerun, later(0));
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-    }
-
-    #[test]
-    fn a_manual_run_remains_running_when_another_trigger_arrives() {
-        let mut scheduler = Scheduler::new();
-        scheduler.running(&key());
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), None);
-        assert!(scheduler.has_due_or_rerun());
-        scheduler.finished(&key(), Outcome::Done, later(0));
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-    }
-
-    #[test]
-    fn due_upload_is_not_postponed_by_an_automatic_trigger() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        scheduler.note_local_change(&key(), later(0));
-        assert!(scheduler.has_due_or_rerun());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-    }
-
-    #[test]
-    fn a_colliding_run_does_not_spin_as_due() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-        scheduler.abandon(&key(), false, later(0));
-        assert_eq!(scheduler.take_due(later(0)), None);
-        assert_eq!(scheduler.take_due(later(30)), Some(key()));
-    }
-
-    #[test]
-    fn a_project_without_an_interval_only_syncs_when_asked() {
-        let mut scheduler = Scheduler::new();
-        scheduler.request(&key());
-        assert_eq!(scheduler.take_due(later(0)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Done, later(0));
-        assert_eq!(scheduler.next_due(later(1000)), None);
-    }
-
-    #[test]
-    fn the_timed_run_is_armed_from_the_end_of_the_previous_one() {
-        let mut scheduler = Scheduler::new();
-        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
-        assert_eq!(scheduler.take_due(later(299)), None);
-        assert_eq!(scheduler.take_due(later(300)), Some(key()));
-
-        scheduler.finished(&key(), Outcome::Done, later(310));
-        assert_eq!(scheduler.take_due(later(609)), None);
-        assert_eq!(scheduler.take_due(later(610)), Some(key()));
-    }
-
-    #[test]
-    fn a_change_while_a_timed_run_is_awaited_is_not_lost() {
-        let mut scheduler = Scheduler::new();
-        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
-
-        scheduler.note_local_change(&key(), later(100));
-        assert_eq!(scheduler.take_due(later(114)), None);
-        assert_eq!(scheduler.take_due(later(115)), Some(key()));
-    }
-
-    #[test]
-    fn a_cancelled_run_takes_up_the_interval_again() {
-        let mut scheduler = Scheduler::new();
-        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
-        assert_eq!(scheduler.take_due(later(300)), Some(key()));
-
-        scheduler.note_local_change(&key(), later(301));
-        scheduler.finished(&key(), Outcome::Cancelled, later(302));
-        assert_eq!(scheduler.take_due(later(601)), None);
-        assert_eq!(scheduler.take_due(later(602)), Some(key()));
-    }
-
-    #[test]
-    fn removing_a_project_drops_its_schedule() {
-        let mut scheduler = Scheduler::new();
-        scheduler.note_local_change(&key(), later(0));
-
-        scheduler.remove(&key());
-
-        assert_eq!(scheduler.next_due(later(1000)), None);
-    }
-
-    /// The key of the same project under a source that stopped being the
-    /// default.
-    fn old_key() -> ScheduleKey {
-        ScheduleKey {
-            root: "/notes".into(),
-            source_id: "src_old".into(),
-        }
-    }
-
-    #[test]
-    fn a_source_that_stopped_being_the_default_is_stale_in_every_waiting_phase() {
-        for wait in [
-            Wait::Debounce(later(0)),
-            Wait::Backoff(later(0)),
-            Wait::Interval(later(0)),
-            Wait::Gap(later(0)),
-        ] {
-            let mut scheduler = Scheduler::new();
-            scheduler.phases.insert(old_key(), Phase::Waiting(wait));
-
-            assert_eq!(scheduler.stale(&[key()]), vec![old_key()]);
-            assert!(scheduler.stale(&[key(), old_key()]).is_empty());
-        }
-    }
-
-    #[test]
-    fn a_source_that_stopped_being_the_default_is_stale_when_due_or_resting_or_refused() {
-        for phase in [Phase::Due, Phase::Resting, Phase::AuthRequired] {
-            let mut scheduler = Scheduler::new();
-            scheduler.phases.insert(old_key(), phase);
-
-            assert_eq!(scheduler.stale(&[key()]), vec![old_key()]);
-        }
-    }
-
-    #[test]
-    fn a_project_whose_job_is_going_is_not_stale() {
-        for phase in [Phase::Running, Phase::RunningWithRerun] {
-            let mut scheduler = Scheduler::new();
-            scheduler.phases.insert(old_key(), phase);
-
-            assert!(scheduler.stale(&[key()]).is_empty());
-        }
-    }
-
-    #[test]
-    fn a_folder_name_is_the_remote_name_of_a_project_without_a_binding() {
-        assert_eq!(
-            default_remote_name("/notes/Project A").unwrap(),
-            "Project A"
-        );
-        assert_eq!(default_remote_name("/notes//drafts/").unwrap(), "drafts");
-        assert_eq!(
-            default_remote_name("/").unwrap_err().code,
-            FileErrorCode::InvalidPath
-        );
-    }
-}
-
 /// Where the service keeps its files, resolved once from the application.
 #[derive(Clone)]
 pub struct SyncDirs {
@@ -1393,5 +1090,308 @@ fn idle_status(root: &str) -> ProjectSyncStatus {
         last_error: None,
         last_run: None,
         rerun: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn key() -> ScheduleKey {
+        ScheduleKey {
+            root: "/notes".into(),
+            source_id: "src_a".into(),
+        }
+    }
+
+    #[test]
+    fn cancellation_removes_only_matching_schedules() {
+        let mut scheduler = Scheduler::new();
+        let other = ScheduleKey {
+            root: "/other".into(),
+            ..key()
+        };
+        scheduler.request(&key());
+        scheduler.request(&other);
+        scheduler.remove_matching(|k| k.root == key().root);
+        assert_eq!(scheduler.take_due(clock()), Some(other.clone()));
+        scheduler.request(&other);
+        scheduler.remove_matching(|k| k.source_id == key().source_id);
+        assert!(scheduler.phases.is_empty());
+    }
+
+    /// A fixed clock: tests compare instants instead of racing one.
+    fn clock() -> Instant {
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        *START
+    }
+
+    fn later(seconds: u64) -> Instant {
+        clock() + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn the_backoff_doubles_from_thirty_seconds_and_stops_at_thirty_minutes() {
+        let delays = (1..=9)
+            .map(|failures| retry_delay(failures).as_secs())
+            .collect::<Vec<_>>();
+        assert_eq!(delays, [30, 60, 120, 240, 480, 960, 1800, 1800, 1800]);
+    }
+
+    #[test]
+    fn a_change_is_due_after_the_debounce_and_a_later_change_restarts_it() {
+        let mut scheduler = Scheduler::new();
+        scheduler.note_local_change(&key(), later(0));
+        scheduler.note_local_change(&key(), later(5));
+
+        assert_eq!(scheduler.take_due(later(5)), None);
+        assert_eq!(scheduler.take_due(later(19)), None);
+        assert_eq!(scheduler.take_due(later(20)), Some(key()));
+    }
+
+    #[test]
+    fn a_change_during_a_run_is_one_rerun_after_it() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+
+        scheduler.note_local_change(&key(), later(1));
+        scheduler.note_local_change(&key(), later(2));
+        assert_eq!(scheduler.next_due(later(3)), None);
+
+        scheduler.finished(&key(), Outcome::Done, later(3));
+        assert_eq!(scheduler.take_due(later(3)), Some(key()));
+        scheduler.finished(&key(), Outcome::Done, later(4));
+        // The rerun is spent, not repeated.
+        assert_eq!(scheduler.next_due(later(5)), None);
+    }
+
+    #[test]
+    fn two_requests_during_a_run_are_one_rerun() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+
+        scheduler.request(&key());
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(1)), None);
+
+        scheduler.finished(&key(), Outcome::Done, later(1));
+        assert_eq!(scheduler.take_due(later(1)), Some(key()));
+    }
+
+    #[test]
+    fn a_failed_run_waits_for_a_doubling_backoff_and_a_success_resets_it() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Failed, later(0));
+        assert_eq!(scheduler.take_due(later(29)), None);
+        assert_eq!(scheduler.take_due(later(30)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Failed, later(30));
+        assert_eq!(scheduler.take_due(later(89)), None);
+        assert_eq!(scheduler.take_due(later(90)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Failed, later(90));
+        assert_eq!(scheduler.take_due(later(209)), None);
+        assert_eq!(scheduler.take_due(later(210)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Done, later(210));
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(300)), Some(key()));
+        scheduler.finished(&key(), Outcome::Failed, later(300));
+        // Back to the first step of the ladder.
+        assert_eq!(scheduler.take_due(later(329)), None);
+        assert_eq!(scheduler.take_due(later(330)), Some(key()));
+    }
+
+    #[test]
+    fn an_auth_failure_stops_automatic_runs_until_the_user_asks() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
+        assert_eq!(scheduler.take_due(later(300)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::AuthFailed, later(300));
+        assert_eq!(scheduler.next_due(later(400)), None);
+        scheduler.note_local_change(&key(), later(400));
+        scheduler.request_after_gap(&key(), later(400));
+        assert_eq!(scheduler.next_due(later(1000)), None);
+
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(1000)), Some(key()));
+    }
+
+    #[test]
+    fn a_focus_runs_only_after_the_minimum_gap() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+        scheduler.finished(&key(), Outcome::Done, later(0));
+
+        scheduler.request_after_gap(&key(), later(30));
+        assert_eq!(scheduler.take_due(later(59)), None);
+        assert_eq!(scheduler.take_due(later(60)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Done, later(60));
+        scheduler.request_after_gap(&key(), later(130));
+        assert_eq!(scheduler.take_due(later(130)), Some(key()));
+    }
+
+    #[test]
+    fn a_run_that_left_items_behind_is_followed_by_one_more_at_once() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Rerun, later(0));
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+    }
+
+    #[test]
+    fn a_manual_run_remains_running_when_another_trigger_arrives() {
+        let mut scheduler = Scheduler::new();
+        scheduler.running(&key());
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), None);
+        assert!(scheduler.has_due_or_rerun());
+        scheduler.finished(&key(), Outcome::Done, later(0));
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+    }
+
+    #[test]
+    fn due_upload_is_not_postponed_by_an_automatic_trigger() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        scheduler.note_local_change(&key(), later(0));
+        assert!(scheduler.has_due_or_rerun());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+    }
+
+    #[test]
+    fn a_colliding_run_does_not_spin_as_due() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+        scheduler.abandon(&key(), false, later(0));
+        assert_eq!(scheduler.take_due(later(0)), None);
+        assert_eq!(scheduler.take_due(later(30)), Some(key()));
+    }
+
+    #[test]
+    fn a_project_without_an_interval_only_syncs_when_asked() {
+        let mut scheduler = Scheduler::new();
+        scheduler.request(&key());
+        assert_eq!(scheduler.take_due(later(0)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Done, later(0));
+        assert_eq!(scheduler.next_due(later(1000)), None);
+    }
+
+    #[test]
+    fn the_timed_run_is_armed_from_the_end_of_the_previous_one() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
+        assert_eq!(scheduler.take_due(later(299)), None);
+        assert_eq!(scheduler.take_due(later(300)), Some(key()));
+
+        scheduler.finished(&key(), Outcome::Done, later(310));
+        assert_eq!(scheduler.take_due(later(609)), None);
+        assert_eq!(scheduler.take_due(later(610)), Some(key()));
+    }
+
+    #[test]
+    fn a_change_while_a_timed_run_is_awaited_is_not_lost() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
+
+        scheduler.note_local_change(&key(), later(100));
+        assert_eq!(scheduler.take_due(later(114)), None);
+        assert_eq!(scheduler.take_due(later(115)), Some(key()));
+    }
+
+    #[test]
+    fn a_cancelled_run_takes_up_the_interval_again() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_interval(&key(), 5 * MINUTE, later(0));
+        assert_eq!(scheduler.take_due(later(300)), Some(key()));
+
+        scheduler.note_local_change(&key(), later(301));
+        scheduler.finished(&key(), Outcome::Cancelled, later(302));
+        assert_eq!(scheduler.take_due(later(601)), None);
+        assert_eq!(scheduler.take_due(later(602)), Some(key()));
+    }
+
+    #[test]
+    fn removing_a_project_drops_its_schedule() {
+        let mut scheduler = Scheduler::new();
+        scheduler.note_local_change(&key(), later(0));
+
+        scheduler.remove(&key());
+
+        assert_eq!(scheduler.next_due(later(1000)), None);
+    }
+
+    /// The key of the same project under a source that stopped being the
+    /// default.
+    fn old_key() -> ScheduleKey {
+        ScheduleKey {
+            root: "/notes".into(),
+            source_id: "src_old".into(),
+        }
+    }
+
+    #[test]
+    fn a_source_that_stopped_being_the_default_is_stale_in_every_waiting_phase() {
+        for wait in [
+            Wait::Debounce(later(0)),
+            Wait::Backoff(later(0)),
+            Wait::Interval(later(0)),
+            Wait::Gap(later(0)),
+        ] {
+            let mut scheduler = Scheduler::new();
+            scheduler.phases.insert(old_key(), Phase::Waiting(wait));
+
+            assert_eq!(scheduler.stale(&[key()]), vec![old_key()]);
+            assert!(scheduler.stale(&[key(), old_key()]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_source_that_stopped_being_the_default_is_stale_when_due_or_resting_or_refused() {
+        for phase in [Phase::Due, Phase::Resting, Phase::AuthRequired] {
+            let mut scheduler = Scheduler::new();
+            scheduler.phases.insert(old_key(), phase);
+
+            assert_eq!(scheduler.stale(&[key()]), vec![old_key()]);
+        }
+    }
+
+    #[test]
+    fn a_project_whose_job_is_going_is_not_stale() {
+        for phase in [Phase::Running, Phase::RunningWithRerun] {
+            let mut scheduler = Scheduler::new();
+            scheduler.phases.insert(old_key(), phase);
+
+            assert!(scheduler.stale(&[key()]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_folder_name_is_the_remote_name_of_a_project_without_a_binding() {
+        assert_eq!(
+            default_remote_name("/notes/Project A").unwrap(),
+            "Project A"
+        );
+        assert_eq!(default_remote_name("/notes//drafts/").unwrap(), "drafts");
+        assert_eq!(
+            default_remote_name("/").unwrap_err().code,
+            FileErrorCode::InvalidPath
+        );
     }
 }
