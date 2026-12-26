@@ -458,6 +458,36 @@ pub fn sync_status(app: AppHandle, root: String) -> Result<ProjectSyncStatus, Fi
     Ok(service.status(&root))
 }
 
+#[tauri::command]
+pub async fn sync_read_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root: String,
+) -> Result<super::ignore::RuleSettings, FileError> {
+    let service = service(&app)?;
+    let root = authorized_root(&state, &service, &root, true)?;
+    tauri::async_runtime::spawn_blocking(move || super::ignore::read_settings(Path::new(&root)))
+        .await
+        .map_err(|error| unavailable(&error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn sync_save_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root: String,
+    expected: Option<String>,
+    text: String,
+) -> Result<super::ignore::RuleSettings, FileError> {
+    let service = service(&app)?;
+    let root = authorized_root(&state, &service, &root, true)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        super::ignore::save_settings(Path::new(&root), expected, text)
+    })
+    .await
+    .map_err(|error| unavailable(&error.to_string()))?
+}
+
 /// How many ignored paths a preview lists.
 const PREVIEW_IGNORED: usize = 200;
 
@@ -486,7 +516,7 @@ pub async fn sync_preview(
 /// leave out. A project without a rule file is judged by the default rules,
 /// which are what it receives when a sync is turned on.
 fn preview(root: &Path, max_file_bytes: u64) -> Result<(usize, u64, Vec<String>), FileError> {
-    let rules = IgnoreRules::discover(root, true);
+    let rules = IgnoreRules::load(root);
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
     let mut ignored_paths = Vec::new();
@@ -944,6 +974,17 @@ mod tests {
     const ROOT: &str = "/notes/project";
     const OTHER_ROOT: &str = "/elsewhere";
     const ENDPOINT: &str = "https://s3.example.com";
+
+    #[test]
+    fn preview_follows_saved_rules_before_enabling_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("notes.log"), "x").unwrap();
+        assert_eq!(preview(root, 1024).unwrap().2, ["node_modules"]);
+        super::super::ignore::save_settings(root, None, "*.log\n".into()).unwrap();
+        assert_eq!(preview(root, 1024).unwrap().2, ["notes.log"]);
+    }
 
     #[test]
     fn preview_respects_file_limit() {

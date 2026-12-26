@@ -6,13 +6,25 @@ use ignore::{Match, Walk, WalkBuilder};
 use std::io::{BufRead, BufReader};
 
 use super::relpath::RelPath;
-use crate::error::FileError;
+use crate::error::{FileError, FileErrorCode, io_error};
 use crate::files::{AtomicWrite, atomic_write};
 
 pub const IGNORE_FILE: &str = ".mivarkignore";
 
-pub const IGNORE_TEMPLATE: &str =
-    "# Mivark sync ignore rules (gitignore syntax)\n.git/\nnode_modules/\n";
+fn fixed_rules() -> Vec<String> {
+    BUILTIN_NAMES
+        .iter()
+        .map(|name| name.to_string())
+        .chain(BUILTIN_PREFIXES.iter().map(|prefix| format!("{prefix}*")))
+        .collect()
+}
+
+fn template() -> String {
+    format!(
+        "# Mivark sync ignore rules (gitignore syntax)\n.git/\nnode_modules/\n{}\n",
+        fixed_rules().join("\n")
+    )
+}
 
 const BUILTIN_NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
@@ -33,11 +45,7 @@ pub struct IgnoreRules {
 
 impl IgnoreRules {
     pub fn load(root: &Path) -> Self {
-        Self::discover(root, false)
-    }
-
-    pub fn discover(root: &Path, preview: bool) -> Self {
-        let mut rules = if preview && !root.join(IGNORE_FILE).exists() {
+        let mut rules = if !root.join(IGNORE_FILE).is_file() {
             Self::with_default_template()
         } else {
             Self {
@@ -111,11 +119,9 @@ impl IgnoreRules {
         Match::None
     }
 
-    /// Rules for a project that has no rule file yet but is about to receive
-    /// the default template, so a preview can estimate what it would exclude.
     pub fn with_default_template() -> Self {
         let mut builder = GitignoreBuilder::new("");
-        for line in IGNORE_TEMPLATE.lines() {
+        for line in template().lines() {
             let _ = builder.add_line(None, line);
         }
         let rules = builder.build().unwrap_or_else(|_| Gitignore::empty());
@@ -125,10 +131,9 @@ impl IgnoreRules {
     }
 }
 
-fn layer(directory: &Path, dir: &RelPath) -> Option<Gitignore> {
-    let path = directory.join(IGNORE_FILE);
-    if !path.symlink_metadata().ok()?.is_file() {
-        return None;
+fn open_rules(path: &Path) -> std::io::Result<std::fs::File> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular rule file"));
     }
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
@@ -142,10 +147,107 @@ fn layer(directory: &Path, dir: &RelPath) -> Option<Gitignore> {
         use std::os::windows::fs::OpenOptionsExt;
         open.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
-    let file = open.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+    let file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular rule file"));
     }
+    Ok(file)
+}
+
+#[derive(serde::Serialize)]
+pub struct RuleSettings {
+    text: String,
+    exists: bool,
+    fixed: Vec<String>,
+}
+
+pub fn read_settings(root: &Path) -> Result<RuleSettings, FileError> {
+    use std::io::Read;
+    let path = root.join(IGNORE_FILE);
+    let mut text = String::new();
+    let exists = match open_rules(&path) {
+        Ok(file) => {
+            file.take(1024 * 1024 + 1)
+                .read_to_string(&mut text)
+                .map_err(|e| io_error(&path.to_string_lossy(), &e))?;
+            check_size(&text)?;
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            text = template();
+            false
+        }
+        Err(e) => return Err(io_error(&path.to_string_lossy(), &e)),
+    };
+    Ok(RuleSettings {
+        text,
+        exists,
+        fixed: fixed_rules(),
+    })
+}
+
+fn check_size(text: &str) -> Result<(), FileError> {
+    if text.len() > 1024 * 1024 {
+        return Err(FileError::new(
+            FileErrorCode::FileTooLarge,
+            "rule file too large",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+pub fn save_settings(
+    root: &Path,
+    expected: Option<String>,
+    mut text: String,
+) -> Result<RuleSettings, FileError> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    for rule in fixed_rules() {
+        if !text.lines().any(|line| line == rule) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push_str(newline);
+            }
+            text.push_str(&rule);
+            text.push_str(newline);
+        }
+    }
+    check_size(&text)?;
+    let mut builder = GitignoreBuilder::new("");
+    let invalid =
+        |e: ignore::Error| FileError::new(FileErrorCode::InvalidPath, e.to_string(), true);
+    for line in text.lines() {
+        builder.add_line(None, line).map_err(invalid)?;
+    }
+    builder.build().map_err(invalid)?;
+    let mode = if expected.is_some() {
+        AtomicWrite::Replace
+    } else {
+        AtomicWrite::CreateNew
+    };
+    atomic_write(&root.join(IGNORE_FILE), text.as_bytes(), mode, || {
+        let current = read_settings(root)?;
+        if current.exists.then_some(current.text) != expected {
+            return Err(FileError::new(
+                FileErrorCode::ExternalModification,
+                "rules changed",
+                true,
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(RuleSettings {
+        text,
+        exists: true,
+        fixed: fixed_rules(),
+    })
+}
+
+fn layer(directory: &Path, dir: &RelPath) -> Option<Gitignore> {
+    let path = directory.join(IGNORE_FILE);
+    let file = open_rules(&path).ok()?;
     let mut builder = GitignoreBuilder::new(dir.as_str());
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let _ = builder.add_line(None, &line);
@@ -173,12 +275,9 @@ pub fn ensure_template(root: &Path) -> Result<bool, FileError> {
     if path.symlink_metadata().is_ok() {
         return Ok(false);
     }
-    atomic_write(
-        &path,
-        IGNORE_TEMPLATE.as_bytes(),
-        AtomicWrite::CreateNew,
-        || Ok(()),
-    )?;
+    atomic_write(&path, template().as_bytes(), AtomicWrite::CreateNew, || {
+        Ok(())
+    })?;
     Ok(true)
 }
 
@@ -420,12 +519,39 @@ mod tests {
     }
 
     #[test]
+    fn settings_apply_defaults_and_protect_concurrent_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let initial = read_settings(root).unwrap();
+        assert!(!initial.exists);
+        assert!(IgnoreRules::load(root).is_ignored_path(&rel(".git/config"), false));
+        assert!(!root.join(IGNORE_FILE).exists());
+        for rule in initial
+            .fixed
+            .iter()
+            .map(String::as_str)
+            .chain([".git/", "node_modules/"])
+        {
+            assert!(initial.text.lines().any(|line| line == rule));
+        }
+        let saved = save_settings(root, None, format!("{}*.log\n", initial.text)).unwrap();
+        assert!(IgnoreRules::load(root).is_ignored_path(&rel("sub/test.log"), false));
+        assert!(save_settings(root, Some(saved.text.clone()), r"bad\".into()).is_err());
+        fs::write(root.join(IGNORE_FILE), "# external\n*.bak\n").unwrap();
+        assert!(save_settings(root, Some(saved.text), String::new()).is_err());
+        let old = read_settings(root).unwrap();
+        let next = save_settings(root, Some(old.text.clone()), old.text).unwrap();
+        assert!(next.text.starts_with("# external\n*.bak\n"));
+        assert!(next.text.contains(".DS_Store"));
+    }
+
+    #[test]
     fn ensure_template_writes_once_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
         assert!(ensure_template(dir.path()).unwrap());
         assert_eq!(
             fs::read_to_string(dir.path().join(IGNORE_FILE)).unwrap(),
-            IGNORE_TEMPLATE
+            template()
         );
         fs::write(dir.path().join(IGNORE_FILE), "*.log\n").unwrap();
         assert!(!ensure_template(dir.path()).unwrap());

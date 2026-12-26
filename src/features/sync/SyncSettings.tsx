@@ -3,6 +3,7 @@ import { useTranslation } from '../../shared/i18n/react';
 import { syncApi, type SourceView } from './syncApi';
 import { useSyncStore } from './syncStore';
 import { SourceForm } from './SourceForm';
+import { SyncRules } from './SyncRules';
 import './sync.css';
 
 export function SyncSettings() {
@@ -99,6 +100,7 @@ export function SyncSettings() {
           </button>
         </>
       )}
+      <SyncRules />
     </fieldset>
   );
 }

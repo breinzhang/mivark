@@ -1,4 +1,3 @@
-import { joinPath } from '../../shared/fileActions';
 import { useState, useEffect } from 'react';
 import { useLocale, useTranslation } from '../../shared/i18n/react';
 import { invoke } from '../../shared/ipc';
@@ -91,18 +90,10 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
     if (status?.jobId) return;
     void act(() => syncApi.run(root, id, mode));
   }
-  async function editIgnore() {
-    const listing = await invoke('list_directory', {
-      path: root,
-      showHiddenFiles: true,
-      revealChild: joinPath(root, '.mivarkignore'),
-    });
-    const file = listing.entries.find((e) => e.name === '.mivarkignore' && !e.isDir);
-    if (!file) {
-      setError(t('syncIgnoreMissing'));
-      return;
-    }
-    await useAppStore.getState().openFromExplorer(file.path, true);
+  function editIgnore() {
+    toggle(false);
+    useSyncStore.setState({ rulesProject: root });
+    useAppStore.setState({ settingsOpen: true });
   }
   return (
     <>
@@ -111,7 +102,11 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
         aria-expanded={open}
         className="sync-trigger"
         title={t('syncTitle')}
-        onClick={() => toggle(!open)}
+        onClick={() => {
+          setPreview(null);
+          setError(null);
+          toggle(!open);
+        }}
       >
         <SyncIndicator root={root} compact />
       </button>
@@ -170,7 +165,7 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
           <button onClick={() => void act(async () => setPreview(await syncApi.preview(root)))}>
             {t('syncPreview')}
           </button>
-          <button onClick={() => void act(editIgnore)}>{t('syncIgnore')}</button>
+          <button onClick={editIgnore}>{t('syncIgnore')}</button>
           <button onClick={() => void act(() => syncApi.revealBackups(root), false)}>
             {t('syncBackups')}
           </button>

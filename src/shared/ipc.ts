@@ -27,6 +27,7 @@ import type {
 import type { Locale } from './i18n/messages';
 import type {
   PreviewResult,
+  RuleSettings,
   ProjectBinding,
   ProjectSyncStatus,
   SourceInput,
@@ -169,6 +170,12 @@ export interface SyncIpcBackend {
   sync_confirm(args: { jobId: string; accept: boolean }): Promise<void>;
   sync_pending_confirms(): Promise<import('../features/sync/syncApi').SyncConfirmRequest[]>;
   sync_status(args: { root: string }): Promise<ProjectSyncStatus>;
+  sync_read_rules(args: { root: string }): Promise<RuleSettings>;
+  sync_save_rules(args: {
+    root: string;
+    expected: string | null;
+    text: string;
+  }): Promise<RuleSettings>;
   sync_preview(args: { root: string }): Promise<PreviewResult>;
   sync_reveal_backups(args: { root: string; backupRelPath: string | null }): Promise<void>;
 }

@@ -132,3 +132,34 @@
   cursor: pointer;
   margin-block: 8px;
 }
+.sync-rules {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.sync-rules select {
+  width: 100%;
+}
+.sync-rule-list {
+  padding: 0;
+  max-height: 13rem;
+  overflow: auto;
+}
+.sync-rule-list li,
+.sync-rule-input {
+  align-items: center;
+}
+.sync-rule-list code,
+.sync-rule-input input {
+  flex: 1;
+  min-width: 0;
+}
+.sync-rule-list code {
+  white-space: pre-wrap;
+}
+.sync-rules button:disabled {
+  opacity: 0.5;
+}
+.sync-rules [role='alert'] {
+  color: var(--danger);
+}

@@ -10,6 +10,7 @@ import type {
 } from './syncApi';
 
 export interface SyncStore {
+  rulesProject: string | null;
   config: SyncConfigView | null;
   /** By project root. */
   statuses: Record<string, ProjectSyncStatus>;
@@ -27,6 +28,7 @@ export interface SyncStore {
 }
 
 export const useSyncStore = create<SyncStore>((set, get) => ({
+  rulesProject: null,
   config: null,
   statuses: {},
   pendingConfirm: null,

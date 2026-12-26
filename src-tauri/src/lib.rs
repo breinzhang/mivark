@@ -257,6 +257,8 @@ pub fn run() {
             sync::commands::sync_confirm,
             sync::commands::sync_pending_confirms,
             sync::commands::sync_status,
+            sync::commands::sync_read_rules,
+            sync::commands::sync_save_rules,
             sync::commands::sync_preview,
             sync::commands::sync_reveal_backups,
             updater::get_update_state,

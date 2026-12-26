@@ -157,6 +157,12 @@ export interface TestReport {
   capabilities: ProbedCapabilities;
 }
 
+export interface RuleSettings {
+  text: string;
+  exists: boolean;
+  fixed: string[];
+}
+
 export interface PreviewResult {
   fileCount: number;
   totalBytes: number;
@@ -188,6 +194,12 @@ export const syncApi = {
   confirm: (jobId: string, accept: boolean) => invoke('sync_confirm', { jobId, accept }),
   pendingConfirms: () => invoke('sync_pending_confirms'),
   status: (root: string) => invoke('sync_status', { root }),
+  readRules: async (root: string) => {
+    await invoke('authorize_paths', { paths: [root] });
+    return invoke('sync_read_rules', { root });
+  },
+  saveRules: (root: string, expected: string | null, text: string) =>
+    invoke('sync_save_rules', { root, expected, text }),
   preview: (root: string) => invoke('sync_preview', { root }),
   revealBackups: (root: string, backupRelPath: string | null = null) =>
     invoke('sync_reveal_backups', { root, backupRelPath }),
