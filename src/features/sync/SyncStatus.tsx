@@ -44,7 +44,8 @@ function Details({ root }: { root: string }) {
       document.removeEventListener('keydown', escape);
     };
   }, [open]);
-  if (!config?.projects.some((p) => p.enabled && p.root === root) && !status?.sourceId) return null;
+  const enabled = config?.projects.some((p) => p.enabled && p.root === root);
+  if (!enabled && !job) return null;
   const source = config?.sources.find((s) => s.id === status?.sourceId);
   function failed() {
     useAppStore.getState().pushToast(t('syncFailed'));
@@ -127,7 +128,7 @@ function Details({ root }: { root: string }) {
           )}
           <div className="sync-actions">
             <button
-              disabled={!!job || (!config?.defaultSourceId && !source)}
+              disabled={!enabled || !!job || (!config?.defaultSourceId && !source)}
               onClick={() =>
                 void syncApi
                   .run(root, config?.defaultSourceId ?? source?.id ?? null, 'twoWay')

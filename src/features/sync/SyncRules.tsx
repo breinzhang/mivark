@@ -1,24 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { useAppStore } from '../../documents/store';
 import { useTranslation } from '../../shared/i18n/react';
 import { syncApi, type RuleSettings } from './syncApi';
 import { useSyncStore } from './syncStore';
 
-export function SyncRules() {
+export function SyncRules({ roots }: { roots: string[] }) {
   const t = useTranslation();
-  const projects = useAppStore((s) => s.projects);
-  const current = useAppStore((s) => s.workspaceDir);
-  const bindings = useSyncStore((s) => s.config?.projects);
   const [target] = useState(() => useSyncStore.getState().rulesProject);
   const [selected, select] = useState(target);
   const picker = useRef<HTMLSelectElement>(null);
-  const roots = [
-    ...new Set([
-      ...(current ? [current] : []),
-      ...projects,
-      ...(bindings ?? []).filter((p) => p.enabled).map((p) => p.root),
-    ]),
-  ];
   const root = selected && roots.includes(selected) ? selected : roots[0];
   useEffect(() => {
     if (!target) return;

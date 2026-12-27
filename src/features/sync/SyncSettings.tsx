@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { useAppStore } from '../../documents/store';
+import { isPathWithin } from '../../shared/fileActions';
 import { useTranslation } from '../../shared/i18n/react';
 import { syncApi, type SourceView } from './syncApi';
 import { useSyncStore } from './syncStore';
@@ -9,6 +11,16 @@ import './sync.css';
 export function SyncSettings() {
   const t = useTranslation();
   const config = useSyncStore((s) => s.config);
+  const projects = useAppStore((s) => s.projects);
+  const current = useAppStore((s) => s.workspaceDir);
+  const bindings = config?.projects;
+  const roots = [
+    ...new Set([
+      ...(current ? [current] : []),
+      ...projects,
+      ...(bindings ?? []).filter((p) => p.enabled).map((p) => p.root),
+    ]),
+  ];
   const refresh = useSyncStore((s) => s.refreshConfig);
   const unavailable = useSyncStore((s) => !s.config && s.error);
   const [editing, edit] = useState<SourceView | null | 'new'>(null);
@@ -100,7 +112,47 @@ export function SyncSettings() {
           </button>
         </>
       )}
-      <SyncRules />
+      <section className="sync-folders">
+        <strong>{t('syncFolders')}</strong>
+        <p className="settings-hint">{t('syncFoldersHint')}</p>
+        {roots.length > 0 && !config?.defaultSourceId && (
+          <p className="settings-hint">{t('syncSetup')}</p>
+        )}
+        {roots.length > 0 && (
+          <div className="settings-group">
+            {roots.map((root) => {
+              const binding = bindings?.find((p) => p.root === root);
+              const ancestor = bindings?.find(
+                (p) => p.enabled && p.root !== root && isPathWithin(root, p.root),
+              );
+              return (
+                <label key={root} className="settings-row settings-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={!!binding?.enabled}
+                    disabled={!binding?.enabled && !config?.defaultSourceId}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      void change(async () => {
+                        await syncApi.toggleProject(root, enabled, binding);
+                      });
+                    }}
+                  />
+                  <span>
+                    {root}
+                    {ancestor && (
+                      <small className="sync-parent-hint">
+                        {t('syncParentHint', { path: ancestor.root })}
+                      </small>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </section>
+      <SyncRules roots={roots} />
     </fieldset>
   );
 }

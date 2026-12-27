@@ -1,3 +1,4 @@
+import { pathName } from '../../shared/fileActions';
 import { invoke } from '../../shared/ipc';
 
 export type SourceKind = 's3' | 'webdav' | 'gdrive';
@@ -187,6 +188,15 @@ export const syncApi = {
     invoke('sync_test_source', { source, secret }),
   setProject: (root: string, enabled: boolean, remoteName: string, autoIntervalSec: number) =>
     invoke('sync_set_project', { root, enabled, remoteName, autoIntervalSec }),
+  toggleProject: async (root: string, enabled: boolean, binding: ProjectBinding | undefined) => {
+    if (enabled) await invoke('authorize_paths', { paths: [root] });
+    return syncApi.setProject(
+      root,
+      enabled,
+      binding?.remoteName ?? pathName(root),
+      binding?.autoIntervalSec ?? 300,
+    );
+  },
   projectOpened: (root: string) => invoke('sync_project_opened', { root }),
   run: (root: string, sourceId: string | null, mode: SyncMode) =>
     invoke('sync_run', { root, sourceId, mode }),
