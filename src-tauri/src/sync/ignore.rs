@@ -222,6 +222,8 @@ pub fn save_settings(
         builder.add_line(None, line).map_err(invalid)?;
     }
     builder.build().map_err(invalid)?;
+    // Enabling sync can materialize the exact template already shown in Settings.
+    let expected = expected.or_else(|| root.join(IGNORE_FILE).is_file().then(template));
     let mode = if expected.is_some() {
         AtomicWrite::Replace
     } else {
@@ -543,6 +545,20 @@ mod tests {
         let next = save_settings(root, Some(old.text.clone()), old.text).unwrap();
         assert!(next.text.starts_with("# external\n*.bak\n"));
         assert!(next.text.contains(".DS_Store"));
+    }
+
+    #[test]
+    fn settings_opened_before_enabling_sync_accept_only_the_unchanged_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let initial = read_settings(root).unwrap();
+        assert!(!initial.exists);
+        ensure_template(root).unwrap();
+        let edited = format!("{}drafts/\n", initial.text);
+        save_settings(root, None, edited.clone()).unwrap();
+        let conflict = save_settings(root, None, initial.text).err().unwrap();
+        assert_eq!(conflict.code, FileErrorCode::ExternalModification);
+        assert_eq!(read_settings(root).unwrap().text, edited);
     }
 
     #[test]

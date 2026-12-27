@@ -94,7 +94,7 @@ export function Projects({
                     <small>{path}</small>
                   </span>
                 </button>
-                <ProjectSyncMenu root={path} name={name} />
+                <ProjectSyncMenu root={path} />
                 <button
                   className="welcome-project-remove"
                   type="button"

@@ -474,11 +474,7 @@ impl SyncService {
         let Ok(config) = self.config() else {
             return;
         };
-        let Some(binding) = config
-            .projects
-            .iter()
-            .find(|binding| binding.enabled && binding.root == root)
-        else {
+        let Ok(binding) = enabled_project(&config, root) else {
             return;
         };
         let Some(source_id) = config.default_source_id.clone() else {
@@ -507,6 +503,7 @@ impl SyncService {
             .or(config.default_source_id.clone())
             .ok_or_else(no_default_source)?;
         let normalized = normalize_root(root)?;
+        enabled_project(&config, &normalized)?;
         self.spawn(
             &mut self.scheduler(),
             normalized,
@@ -821,12 +818,7 @@ impl SyncService {
                 false,
             ));
         };
-        // A project without a binding is a manual run of one that does not
-        // sync automatically; it is stored under the name of its folder.
-        let remote_name = match config.projects.iter().find(|binding| binding.root == root) {
-            Some(binding) => binding.remote_name.clone(),
-            None => default_remote_name(root)?,
-        };
+        let remote_name = enabled_project(&config, root)?.remote_name.clone();
         config.check_remote_name(root, &remote_name)?;
         if Path::new(root).exists() {
             config::check_bound_root(root)?;
@@ -1045,20 +1037,15 @@ fn binding_of<'a>(config: &'a SyncConfig, path: &Path) -> Option<&'a ProjectBind
         .find(|binding| path.starts_with(&binding.root))
 }
 
-/// The name a project is stored under remotely when it has no binding: the
-/// name of its folder, in the form a remote path takes.
-fn default_remote_name(root: &str) -> Result<String, FileError> {
-    Path::new(root)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(config::normalize_remote_path)
-        .unwrap_or_else(|| {
-            Err(FileError::new(
-                FileErrorCode::InvalidPath,
-                "project root has no folder name",
-                false,
-            ))
-        })
+fn enabled_project<'a>(
+    config: &'a SyncConfig,
+    root: &str,
+) -> Result<&'a ProjectBinding, FileError> {
+    config
+        .projects
+        .iter()
+        .find(|binding| binding.enabled && binding.root == root)
+        .ok_or_else(|| FileError::not_authorized(root))
 }
 
 fn normalize_root(root: &str) -> Result<String, FileError> {
@@ -1383,15 +1370,33 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_name_is_the_remote_name_of_a_project_without_a_binding() {
+    fn only_explicitly_enabled_roots_can_start_a_sync() {
+        let mut config = SyncConfig::default();
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("work").to_string_lossy().into_owned();
+        let other = folder
+            .path()
+            .join("work-private")
+            .to_string_lossy()
+            .into_owned();
+        assert!(enabled_project(&config, &root).is_err());
+        config.projects.push(ProjectBinding {
+            root: root.clone(),
+            remote_name: "work".into(),
+            enabled: true,
+            auto_interval_sec: 300,
+        });
+        assert_eq!(enabled_project(&config, &root).unwrap().remote_name, "work");
+        assert!(enabled_project(&config, &other).is_err());
+        assert!(binding_of(&config, &Path::new(&other).join("a.md")).is_none());
+        let child = Path::new(&root).join("sub");
+        assert!(enabled_project(&config, &child.to_string_lossy()).is_err());
+        assert!(binding_of(&config, &child.join("a.md")).is_some());
+        config.projects[0].enabled = false;
         assert_eq!(
-            default_remote_name("/notes/Project A").unwrap(),
-            "Project A"
+            enabled_project(&config, &root).unwrap_err().code,
+            FileErrorCode::NotAuthorized
         );
-        assert_eq!(default_remote_name("/notes//drafts/").unwrap(), "drafts");
-        assert_eq!(
-            default_remote_name("/").unwrap_err().code,
-            FileErrorCode::InvalidPath
-        );
+        assert!(binding_of(&config, &child.join("a.md")).is_none());
     }
 }

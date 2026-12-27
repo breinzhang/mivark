@@ -36,7 +36,7 @@ export function SyncIndicator({ root, compact = false }: { root: string; compact
         : relative.format(-Math.floor(minutes / 1440), 'day');
   const state = status?.state ?? 'idle';
   const active = state === 'transferring' || state === 'scanning';
-  const label = t(!enabled && !time && state === 'idle' ? 'syncOff' : labels[state]);
+  const label = t(!enabled && state === 'idle' ? 'syncOff' : labels[state]);
   return (
     <span className="sync-indicator" data-state={state} title={label}>
       <span aria-hidden="true">
@@ -59,7 +59,7 @@ export function SyncIndicator({ root, compact = false }: { root: string; compact
   );
 }
 
-export function ProjectSyncMenu({ root, name }: { root: string; name: string }) {
+export function ProjectSyncMenu({ root }: { root: string }) {
   const t = useTranslation();
   const config = useSyncStore((s) => s.config);
   const binding = config?.projects.find((p) => p.root === root);
@@ -87,7 +87,7 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
     }
   }
   function run(mode: SyncMode, id: string | null = null) {
-    if (status?.jobId) return;
+    if (!binding?.enabled || status?.jobId) return;
     void act(() => syncApi.run(root, id, mode));
   }
   function editIgnore() {
@@ -116,39 +116,30 @@ export function ProjectSyncMenu({ root, name }: { root: string; name: string }) 
           <button
             disabled={!binding?.enabled && !config?.defaultSourceId}
             onClick={() =>
-              void act(
-                () =>
-                  syncApi.setProject(
-                    root,
-                    !binding?.enabled,
-                    binding?.remoteName ?? name,
-                    binding?.autoIntervalSec ?? 300,
-                  ),
-                !binding?.enabled,
-              )
+              void act(() => syncApi.toggleProject(root, !binding?.enabled, binding), false)
             }
           >
             {t(binding?.enabled ? 'syncDisable' : 'syncEnable')}
           </button>
           <button
-            disabled={!config?.defaultSourceId || !!status?.jobId}
+            disabled={!binding?.enabled || !config?.defaultSourceId || !!status?.jobId}
             onClick={() => run('twoWay')}
           >
             {t('syncNow')}
           </button>
           <button
-            disabled={!config?.defaultSourceId || !!status?.jobId}
+            disabled={!binding?.enabled || !config?.defaultSourceId || !!status?.jobId}
             onClick={() => run('uploadOnly')}
           >
             {t('syncUpload')}
           </button>
           <button
-            disabled={!config?.defaultSourceId || !!status?.jobId}
+            disabled={!binding?.enabled || !config?.defaultSourceId || !!status?.jobId}
             onClick={() => run('downloadOnly')}
           >
             {t('syncDownload')}
           </button>
-          {others.length > 0 && (
+          {binding?.enabled && others.length > 0 && (
             <details>
               <summary>{t('syncTo')}</summary>
               {others.map((source) => (

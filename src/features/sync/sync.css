@@ -132,6 +132,7 @@
   cursor: pointer;
   margin-block: 8px;
 }
+.sync-folders,
 .sync-rules {
   border-top: 1px solid var(--border);
   padding-top: 14px;
@@ -162,4 +163,23 @@
 }
 .sync-rules [role='alert'] {
   color: var(--danger);
+}
+
+.sync-folders .settings-group {
+  max-height: 14rem;
+  overflow: auto;
+}
+.sync-folders .settings-checkbox span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sync-folders input {
+  flex-shrink: 0;
+}
+.sync-folders .settings-row {
+  flex-shrink: 0;
+}
+.sync-parent-hint {
+  display: block;
+  color: var(--accent);
 }
