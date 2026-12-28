@@ -4,9 +4,15 @@ import { isUpdateState, type UpdateState } from '../shared/types';
 import { describeGuardBanner } from '../documents/model';
 import { describeGuardReasons } from '../features/markdown/guard';
 import { t } from '../shared/i18n/locale';
+import { translate } from '../shared/i18n/messages';
 import { useLocale } from '../shared/i18n/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { hasBlockingDialog, updateLocksEditing, useAppStore } from '../documents/store';
+import {
+  SETTINGS_TAB_ID,
+  hasBlockingDialog,
+  updateLocksEditing,
+  useAppStore,
+} from '../documents/store';
 import { flushDoc as flushEditor } from '../documents/editorRegistry';
 import { DocumentPanes } from './DocumentPanes';
 import Explorer from './Explorer';
@@ -16,7 +22,7 @@ import { TitleBar } from './TitleBar';
 import { Modals, Toasts } from './Overlays';
 import { useShortcuts } from './useShortcuts';
 import { useAppEvents } from './useAppEvents';
-import { Settings, useDocumentPreferences } from './Settings';
+import { useDocumentPreferences } from './Settings';
 import { useTheme } from './theme';
 import { MarkdownPrintPreview } from '../features/markdown/MarkdownPrintPreview';
 
@@ -32,6 +38,7 @@ export default function App(): React.ReactElement {
   const split = useAppStore((s) => s.split !== null);
   const openPaths = useAppStore((s) => s.openPaths);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
+  const activeId = useAppStore((s) => s.activeId);
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
   const [productName, setProductName] = useState('Mivark');
 
@@ -158,7 +165,10 @@ export default function App(): React.ReactElement {
   // Window title follows the active document (also the observable used by the
   // desktop open-file smoke: launching with a file changes the title).
   useEffect(() => {
-    const name = activeDoc?.file?.displayName ?? null;
+    const name =
+      activeId === SETTINGS_TAB_ID
+        ? translate(locale, 'settings')
+        : (activeDoc?.file?.displayName ?? null);
     const dirty = activeDoc && activeDoc.revision !== activeDoc.savedRevision ? '● ' : '';
     const title = name ? `${dirty}${productName} — ${name}` : productName;
     document.title = title;
@@ -166,7 +176,7 @@ export default function App(): React.ReactElement {
     void import('@tauri-apps/api/window')
       .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
       .catch(() => undefined);
-  }, [activeDoc, productName]);
+  }, [activeDoc, activeId, productName, locale]);
 
   return (
     <>
@@ -201,7 +211,6 @@ export default function App(): React.ReactElement {
         </div>
         <StatusBar />
         <Modals />
-        <Settings />
         <SyncConfirmDialog />
         <Toasts />
       </div>

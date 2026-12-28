@@ -30,19 +30,18 @@ async function openDocument(page: Page, path: string) {
 
 async function openSettings(page: Page) {
   await page.keyboard.press('Control+,');
-  const dialog = page.getByRole('dialog', { name: '设置' });
-  await expect(dialog).toBeVisible();
-  return dialog;
+  const settings = page.getByTestId('settings-page');
+  await expect(settings).toBeVisible();
+  return settings;
+}
+
+async function closeSettings(page: Page) {
+  await page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' }).click();
+  await expect(page.getByTestId('settings-page')).toHaveCount(0);
 }
 
 function settingsThemePicker(dialog: Locator) {
   return dialog.getByRole('button', { name: /^主题：/ });
-}
-
-async function chooseTheme(dialog: Locator, name: string) {
-  await settingsThemePicker(dialog).click();
-  await dialog.getByRole('radio', { name, exact: true }).click();
-  await expect(settingsThemePicker(dialog)).toHaveAttribute('aria-expanded', 'false');
 }
 
 function statusThemeTrigger(page: Page) {
@@ -156,12 +155,6 @@ test('settings apply each palette immediately and sync it across windows and rel
   await installMockIpc(secondWindow, { files: {} });
   await secondWindow.goto('/');
   const dialog = await openSettings(page);
-  const done = dialog.getByRole('button', { name: '完成' });
-  await expect(done).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(settingsThemePicker(dialog)).toBeFocused();
-  await page.keyboard.press('Shift+Tab');
-  await expect(done).toBeFocused();
   await expect(dialog.getByRole('radio')).toHaveCount(0);
   const variants = [
     ['Mivark 浅色', 'light', 'light', 'rgb(255, 255, 255)'],
@@ -211,7 +204,7 @@ test('settings apply each palette immediately and sync it across windows and rel
   await expect(settingsThemePicker(dialog)).toHaveAttribute('aria-expanded', 'false');
   await expect(settingsThemePicker(dialog)).toBeFocused();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
-  await dialog.getByRole('button', { name: '完成' }).click();
+  await closeSettings(page);
 
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'nord');
@@ -371,16 +364,13 @@ test('switching themes keeps the Markdown source editor, its edits, selection an
   await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(360);
   await expect(page.getByTestId('status-bar')).toContainText('修改未保存');
 
-  const dialog = await openSettings(page);
   const scrollTop = await scroller.evaluate((node) => node.scrollTop);
-  await chooseTheme(dialog, 'Catppuccin Mocha');
+  await selectStatusTheme(page, 'Catppuccin Mocha');
   await expect(editor).toHaveCSS('background-color', 'rgb(30, 30, 46)');
   expect(await instance.evaluate((node) => node.isConnected)).toBe(true);
   expect(await scroller.evaluate((node) => node.scrollTop)).toBe(scrollTop);
   await expect(page.getByTestId('status-bar')).toContainText('修改未保存');
-  await dialog.getByRole('button', { name: '完成' }).click();
-  // Typing immediately after closing replaces the preserved selection.
-  await expect(content).toBeFocused();
+  await content.focus();
   await page.keyboard.insertText('-');
   await expect(content).toContainText('draft-');
   await content.press('ControlOrMeta+z');
@@ -398,11 +388,10 @@ test('JSON raw edits are undoable after a switch and the visual view picks up th
   await page.keyboard.insertText('  ');
   await expect.poll(() => documentText(page)).toBe(`  ${json}`);
 
-  const dialog = await openSettings(page);
-  await chooseTheme(dialog, 'Catppuccin Latte');
+  await selectStatusTheme(page, 'Catppuccin Latte');
   await expect(editor).toHaveCSS('background-color', 'rgb(239, 241, 245)');
   await expect(page.getByTestId('status-bar')).toContainText('修改未保存');
-  await dialog.getByRole('button', { name: '完成' }).click();
+  await content.click();
   await content.press('ControlOrMeta+z');
   await expect.poll(() => documentText(page)).toBe(json);
 
@@ -425,25 +414,22 @@ test('open Mermaid diagrams and rich code highlighting refresh to the latest the
   const originalKeywordColor = await keyword.evaluate((node) => getComputedStyle(node).color);
   const instance = await rich.elementHandle();
 
-  let dialog = await openSettings(page);
-  await chooseTheme(dialog, 'Catppuccin Latte');
-  await chooseTheme(dialog, 'Catppuccin Mocha');
+  await selectStatusTheme(page, 'Catppuccin Latte');
+  await selectStatusTheme(page, 'Catppuccin Mocha');
   await expect(richNode).toHaveCSS('stroke', 'rgb(203, 166, 247)');
   await expect(keyword).toHaveCSS('color', 'rgb(203, 166, 247)');
-  await chooseTheme(dialog, 'Dracula');
+  await selectStatusTheme(page, 'Dracula');
   await expect(richNode).toHaveCSS('stroke', 'rgb(189, 147, 249)');
   await expect(keyword).toHaveCSS('color', 'rgb(255, 121, 198)');
-  await chooseTheme(dialog, 'Mivark 浅色');
+  await selectStatusTheme(page, 'Mivark 浅色');
   await expect(richNode).toHaveCSS('stroke', originalStroke);
   await expect(keyword).toHaveCSS('color', originalKeywordColor);
   expect(await instance.evaluate((node) => node.isConnected)).toBe(true);
   expect(await documentText(page)).toBe(diagramMarkdown);
-  await dialog.getByRole('button', { name: '完成' }).click();
 
   await page.getByTestId('mode-read').click();
   const readerNode = page.getByTestId('mermaid-diagram').locator('svg .node rect').first();
   await expect(readerNode).toBeVisible();
-  dialog = await openSettings(page);
-  await chooseTheme(dialog, 'Solarized Light');
+  await selectStatusTheme(page, 'Solarized Light');
   await expect(readerNode).toHaveCSS('stroke', 'rgb(27, 99, 161)');
 });

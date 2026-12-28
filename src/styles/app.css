@@ -236,6 +236,7 @@
   .pdf-navigation,
   .pdf-thumbnails,
   .welcome-scroll,
+  .settings-main,
   .mivark-slash-menu,
   .context-menu,
   .app-menu-list,
@@ -257,6 +258,7 @@
     .pdf-navigation,
     .pdf-thumbnails,
     .welcome-scroll,
+    .settings-main,
     .mivark-slash-menu,
     .context-menu,
     .app-menu-list,
@@ -276,6 +278,7 @@
     .pdf-navigation::-webkit-scrollbar,
     .pdf-thumbnails::-webkit-scrollbar,
     .welcome-scroll::-webkit-scrollbar,
+    .settings-main::-webkit-scrollbar,
     .mivark-slash-menu::-webkit-scrollbar,
     .context-menu::-webkit-scrollbar,
     .app-menu-list::-webkit-scrollbar,
@@ -296,6 +299,7 @@
     .pdf-navigation::-webkit-scrollbar-thumb,
     .pdf-thumbnails::-webkit-scrollbar-thumb,
     .welcome-scroll::-webkit-scrollbar-thumb,
+    .settings-main::-webkit-scrollbar-thumb,
     .mivark-slash-menu::-webkit-scrollbar-thumb,
     .context-menu::-webkit-scrollbar-thumb,
     .app-menu-list::-webkit-scrollbar-thumb,
@@ -316,6 +320,7 @@
     .pdf-navigation::-webkit-scrollbar-thumb:hover,
     .pdf-thumbnails::-webkit-scrollbar-thumb:hover,
     .welcome-scroll::-webkit-scrollbar-thumb:hover,
+    .settings-main::-webkit-scrollbar-thumb:hover,
     .mivark-slash-menu::-webkit-scrollbar-thumb:hover,
     .context-menu::-webkit-scrollbar-thumb:hover,
     .app-menu-list::-webkit-scrollbar-thumb:hover,
@@ -335,6 +340,7 @@
     .pdf-navigation::-webkit-scrollbar-track,
     .pdf-thumbnails::-webkit-scrollbar-track,
     .welcome-scroll::-webkit-scrollbar-track,
+    .settings-main::-webkit-scrollbar-track,
     .mivark-slash-menu::-webkit-scrollbar-track,
     .context-menu::-webkit-scrollbar-track,
     .app-menu-list::-webkit-scrollbar-track,
@@ -354,6 +360,7 @@
     .pdf-navigation::-webkit-scrollbar-corner,
     .pdf-thumbnails::-webkit-scrollbar-corner,
     .welcome-scroll::-webkit-scrollbar-corner,
+    .settings-main::-webkit-scrollbar-corner,
     .mivark-slash-menu::-webkit-scrollbar-corner,
     .context-menu::-webkit-scrollbar-corner,
     .app-menu-list::-webkit-scrollbar-corner,
@@ -1821,7 +1828,7 @@
   .status-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
     min-width: 0;
     flex: 0 1 auto;
   }
@@ -4284,12 +4291,338 @@
     color: var(--fg);
   }
 
-  .settings {
+  .settings,
+  .settings-page {
     --settings-theme-field-width: min(448px, 78%);
     --settings-field-width: calc(var(--settings-theme-field-width) / 2);
+  }
+
+  .settings {
     width: min(660px, calc(100vw - 32px));
     max-height: 90vh;
     overflow: auto;
+  }
+
+  .settings-page {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    background: var(--bg);
+    color: var(--fg);
+    container-type: inline-size;
+    container-name: settings;
+  }
+
+  .settings-shell {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .settings-sidebar {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-chrome);
+  }
+
+  .settings-sidebar-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .settings-sidebar-header h1 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+  }
+
+  .settings-subtitle {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--fg-muted);
+    line-height: 1.4;
+  }
+
+  .settings-nav {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .settings-nav-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-block-size: 34px;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--fg-secondary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-align: start;
+    white-space: nowrap;
+  }
+
+  .settings-nav-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--fg);
+  }
+
+  .settings-nav-item:active:not(:disabled) {
+    transform: none;
+  }
+
+  .settings-nav-item[aria-current='page'],
+  .settings-nav-item[aria-current='page']:hover:not(:disabled) {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .settings-nav-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+
+  .settings-nav-label {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .settings-nav-badge {
+    margin-inline-start: auto;
+    min-inline-size: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--fg-secondary);
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.55;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .settings-nav-item[aria-current='page'] .settings-nav-badge {
+    background: var(--bg-elevated);
+    color: var(--accent);
+  }
+
+  .settings-nav-dot {
+    flex: none;
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .settings-sidebar-footer {
+    display: none;
+  }
+
+  .settings-main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 20px 18px 36px;
+    background: var(--bg);
+  }
+
+  .settings-content {
+    width: 100%;
+    max-width: 740px;
+  }
+
+  .settings-pane-header {
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .settings-pane-header h2 {
+    margin: 0 0 4px;
+    font-size: 1.25rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--fg);
+  }
+
+  .settings-pane-header p {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--fg-muted);
+    line-height: 1.5;
+  }
+
+  @media (min-width: 900px) {
+    .settings-shell {
+      flex-direction: row;
+    }
+
+    .settings-sidebar {
+      inline-size: 224px;
+      padding: 24px 14px 16px;
+      border-bottom: 0;
+      border-inline-end: 1px solid var(--border);
+      gap: 16px;
+    }
+
+    .settings-sidebar-header {
+      padding-inline: 8px;
+    }
+
+    .settings-nav {
+      flex-direction: column;
+      overflow-x: visible;
+      gap: 3px;
+    }
+
+    .settings-nav-item {
+      inline-size: 100%;
+      min-block-size: 36px;
+      padding: 7px 10px;
+    }
+
+    .settings-sidebar-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: auto;
+      padding: 12px 8px 0;
+      border-top: 1px solid var(--border);
+      font-size: 0.72rem;
+      color: var(--fg-muted);
+    }
+
+    .settings-sidebar-footer kbd {
+      padding: 1px 6px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xs);
+      background: var(--bg-elevated);
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      color: var(--fg-secondary);
+    }
+
+    .settings-main {
+      padding: 28px 36px 48px;
+    }
+  }
+
+  @supports (container-type: inline-size) {
+    @media (min-width: 900px) {
+      .settings-shell {
+        flex-direction: column;
+      }
+
+      .settings-sidebar {
+        inline-size: auto;
+        padding: 14px 16px 12px;
+        border-bottom: 1px solid var(--border);
+        border-inline-end: 0;
+        gap: 12px;
+      }
+
+      .settings-sidebar-header {
+        padding-inline: 0;
+      }
+
+      .settings-nav {
+        flex-direction: row;
+        overflow-x: auto;
+        gap: 4px;
+      }
+
+      .settings-nav-item {
+        inline-size: auto;
+        min-block-size: 34px;
+        padding: 6px 10px;
+      }
+
+      .settings-sidebar-footer {
+        display: none;
+      }
+
+      .settings-main {
+        padding: 20px 18px 36px;
+      }
+    }
+
+    @container settings (min-width: 720px) {
+      .settings-shell {
+        flex-direction: row;
+      }
+
+      .settings-sidebar {
+        inline-size: 224px;
+        padding: 24px 14px 16px;
+        border-bottom: 0;
+        border-inline-end: 1px solid var(--border);
+        gap: 16px;
+      }
+
+      .settings-sidebar-header {
+        padding-inline: 8px;
+      }
+
+      .settings-nav {
+        flex-direction: column;
+        overflow-x: visible;
+        gap: 3px;
+      }
+
+      .settings-nav-item {
+        inline-size: 100%;
+        min-block-size: 36px;
+        padding: 7px 10px;
+      }
+
+      .settings-sidebar-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: auto;
+        padding: 12px 8px 0;
+        border-top: 1px solid var(--border);
+        font-size: 0.72rem;
+        color: var(--fg-muted);
+      }
+
+      .settings-sidebar-footer kbd {
+        padding: 1px 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xs);
+        background: var(--bg-elevated);
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        color: var(--fg-secondary);
+      }
+
+      .settings-main {
+        padding: 28px 36px 48px;
+      }
+    }
   }
 
   .settings-section {
@@ -4580,18 +4913,26 @@
     inline-size: var(--settings-theme-field-width);
   }
 
-  .settings .picker-trigger:hover:not(:disabled) {
+  .settings-page .picker-options {
+    max-block-size: min(328px, 48vh);
+  }
+
+  .settings-page .picker-option {
+    scroll-margin-block: 8px;
+  }
+
+  :is(.settings, .settings-page) .picker-trigger:hover:not(:disabled) {
     border-color: var(--border-strong);
     background: var(--bg-hover);
   }
 
-  .settings .picker-trigger[aria-expanded='true']:not(:disabled) {
+  :is(.settings, .settings-page) .picker-trigger[aria-expanded='true']:not(:disabled) {
     border-color: var(--accent-border);
     outline: none;
   }
 
-  .settings .settings-control:focus,
-  .settings .settings-control:focus-visible {
+  :is(.settings, .settings-page) .settings-control:focus,
+  :is(.settings, .settings-page) .settings-control:focus-visible {
     outline: none;
   }
 

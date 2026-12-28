@@ -1,9 +1,10 @@
 import { useCallback, useRef, useState, type CSSProperties } from 'react';
-import { getPaneStates, useAppStore, type PaneIndex } from '../documents/store';
+import { SETTINGS_TAB_ID, getPaneStates, useAppStore, type PaneIndex } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
 import { DiskChangeBanner } from './DiskConflict';
 import { DocumentView } from './DocumentView';
 import { GuardBanner } from './Overlays';
+import { SettingsView } from './Settings';
 import { TabBar, type TabDropTarget } from './TabBar';
 import { Toolbar } from './Toolbar';
 import { Welcome } from './Welcome';
@@ -17,6 +18,7 @@ export function DocumentPanes(): React.ReactElement {
   const activeId = useAppStore((s) => s.activeId);
   const split = useAppStore((s) => s.split);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const focusPane = useAppStore((s) => s.focusPane);
   const closePane = useAppStore((s) => s.closePane);
   const container = useRef<HTMLElement>(null);
@@ -33,13 +35,19 @@ export function DocumentPanes(): React.ReactElement {
 
   const sideBySide = split?.direction === 'right';
   const changeShare = (value: number) => setShare(Math.max(MIN_SHARE, Math.min(MAX_SHARE, value)));
-  const panes = getPaneStates({ docs, activeId, welcomeTabOpen, split });
+  const panes = getPaneStates({ docs, activeId, welcomeTabOpen, settingsOpen, split });
 
   const renderPane = (index: PaneIndex) => {
-    const pane = panes[index] ?? { docIds: [], activeId: null, welcomeTabOpen: false };
+    const pane = panes[index] ?? {
+      docIds: [],
+      activeId: null,
+      welcomeTabOpen: false,
+      settingsTabOpen: false,
+    };
     const active = !split || split.activePane === index;
     const doc = docs.find((entry) => entry.id === pane.activeId) ?? null;
-    const showWelcome = !doc && pane.welcomeTabOpen;
+    const showSettings = !doc && pane.settingsTabOpen && pane.activeId === SETTINGS_TAB_ID;
+    const showWelcome = !doc && !showSettings && pane.welcomeTabOpen;
     const label = sideBySide
       ? t(index === 0 ? 'leftPane' : 'rightPane')
       : t(index === 0 ? 'topPane' : 'bottomPane');
@@ -102,6 +110,8 @@ export function DocumentPanes(): React.ReactElement {
             // editor keeps stale content or can flush stale text over the fresh
             // version (R07).
             <DocumentView key={`${doc.id}:${doc.generation}`} doc={doc} />
+          ) : showSettings ? (
+            <SettingsView />
           ) : showWelcome ? (
             <Welcome />
           ) : split ? (

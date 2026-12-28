@@ -16,17 +16,17 @@ test('switches languages in open windows without rebuilding the editor', async (
   await expect(placeholder).toHaveAttribute('data-placeholder', /输入 Markdown/);
 
   await page.keyboard.press('Control+,');
-  const dialog = page.getByRole('dialog');
-  const language = dialog.getByRole('button', { name: /^界面语言 / });
+  const settingsPage = page.getByTestId('settings-page');
+  const language = settingsPage.getByRole('button', { name: /^界面语言 / });
   await language.click();
-  const languageMenu = dialog.getByRole('radiogroup', { name: '界面语言' });
+  const languageMenu = settingsPage.getByRole('radiogroup', { name: '界面语言' });
   await expect(languageMenu.getByRole('radio', { name: '日本語' })).toHaveAttribute('lang', 'ja');
   await languageMenu.getByRole('radio', { name: 'English' }).click();
-  await expect(dialog).toHaveAccessibleName('Settings');
+  await expect(settingsPage).toHaveAccessibleName('Settings');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(placeholder).toHaveAttribute('data-placeholder', /Type Markdown/);
   await expect(other.getByRole('button', { name: /New Document/ })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Done' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: 'Close Settings' }).click();
+  await expect(placeholder).toHaveAttribute('data-placeholder', /Type Markdown/);
 
   await editor.click();
   await page.keyboard.insertText('Unsaved draft');
@@ -35,23 +35,24 @@ test('switches languages in open windows without rebuilding the editor', async (
   await search.getByRole('textbox', { name: 'Find' }).fill('draft');
 
   await page.keyboard.press('Control+,');
-  await dialog.getByRole('button', { name: /^Language / }).click();
-  await dialog
+  await settingsPage.getByRole('button', { name: /^Language / }).click();
+  await settingsPage
     .getByRole('radiogroup', { name: 'Language' })
     .getByRole('radio', { name: '日本語' })
     .click();
-  await expect(dialog).toHaveAccessibleName('設定');
+  await expect(settingsPage).toHaveAccessibleName('設定');
   await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+  await page.getByTestId('tab-settings').getByRole('button', { name: '設定 を閉じる' }).click();
   await expect(editor).toContainText('Unsaved draft');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'true');
-  await dialog.getByRole('button', { name: '完了' }).click();
   await expect(search.getByRole('textbox', { name: '検索' })).toHaveValue('draft');
   await search.getByRole('button', { name: '検索を閉じる' }).click();
 
   await editor.click();
+  await page.keyboard.insertText('!');
+  await expect(editor).toContainText('Unsaved draft!');
   await page.keyboard.press('ControlOrMeta+z');
-  await expect(editor).not.toContainText('Unsaved draft');
-  await expect(placeholder).toHaveAttribute('data-placeholder', /Markdown を入力/);
+  await expect(editor).not.toContainText('Unsaved draft!');
 
   await other.reload();
   await expect(other.locator('html')).toHaveAttribute('lang', 'ja');
@@ -70,13 +71,13 @@ test('adds a localized JSON field while preserving keys created in another langu
   await expect(page.getByRole('button', { name: '添加字段' })).toBeEnabled();
 
   await page.keyboard.press('Control+,');
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^界面语言 / }).click();
-  await dialog
+  const settingsPage = page.getByTestId('settings-page');
+  await settingsPage.getByRole('button', { name: /^界面语言 / }).click();
+  await settingsPage
     .getByRole('radiogroup', { name: '界面语言' })
     .getByRole('radio', { name: '日本語' })
     .click();
-  await dialog.getByRole('button', { name: '完了' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: '設定 を閉じる' }).click();
   const add = page.getByRole('button', { name: 'フィールドを追加' });
   await expect(add).toBeEnabled();
   await add.click();
@@ -121,10 +122,12 @@ test('localizes JSON authoring and jumps beyond the saved Raw scroll position', 
   await expect(error).toContainText('Line 102, column 8');
 
   await page.keyboard.press('Control+,');
-  const dialog = page.getByRole('dialog', { name: 'Settings' });
-  await dialog.getByRole('button', { name: /^Language / }).click();
-  await dialog.getByRole('radio', { name: '日本語' }).click();
-  await page.getByRole('dialog', { name: '設定' }).getByRole('button', { name: '完了' }).click();
+  const settingsPage = page.getByTestId('settings-page');
+  await expect(settingsPage).toHaveAccessibleName('Settings');
+  await settingsPage.getByRole('button', { name: /^Language / }).click();
+  await settingsPage.getByRole('radio', { name: '日本語' }).click();
+  await expect(settingsPage).toHaveAccessibleName('設定');
+  await page.getByTestId('tab-settings').getByRole('button', { name: '設定 を閉じる' }).click();
   await expect(error).toContainText('102 行 8 列');
   await error.getByRole('button', { name: 'ソースビューでエラー箇所へ移動' }).press('Enter');
 

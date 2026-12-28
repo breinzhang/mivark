@@ -5,6 +5,7 @@ import type {
   FolderSearchHit,
   WorkspaceAction,
 } from '../../../src/shared/ipc';
+import type { PreviewResult, SyncConfigView } from '../../../src/features/sync/syncApi';
 import type {
   FileKind,
   TextFileKind,
@@ -25,12 +26,19 @@ export interface MockUpdaterSpec {
   sessionSaveError?: string;
 }
 
+export interface MockSyncSpec {
+  config?: Partial<SyncConfigView>;
+  rules?: Record<string, string>;
+  previews?: Record<string, PreviewResult>;
+}
+
 export interface MockSpec {
   files: Record<string, MockFile>;
   shareOpenerDisk?: boolean;
   allowPdfAssets?: boolean;
   markdownFilePick?: string;
   updater?: MockUpdaterSpec;
+  sync?: MockSyncSpec;
 }
 
 /**
@@ -47,6 +55,7 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       allowPdfAssets,
       markdownFilePick,
       updater,
+      sync: seedSync,
     } = options;
     const openerFiles = shareOpenerDisk ? window.opener?.__MIVARK_MOCK_FILES__ : undefined;
     const files: Record<string, MockFile> = openerFiles ?? seedFiles;
@@ -351,6 +360,40 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
       };
     };
     const attempts: string[] = [];
+    const fixedRules = [
+      '.DS_Store',
+      'Thumbs.db',
+      'desktop.ini',
+      '._*',
+      '.mivark-sync-tmp-*',
+      '.mivark-tmp-*',
+    ];
+    const defaultIgnoreTemplate = `# Mivark sync ignore rules (gitignore syntax)\n.git/\nnode_modules/\n${fixedRules.join('\n')}\n`;
+    const syncConfig: SyncConfigView = {
+      schema: 1,
+      defaultSourceId: seedSync?.config?.defaultSourceId ?? null,
+      sources: [...(seedSync?.config?.sources ?? [])],
+      projects: [...(seedSync?.config?.projects ?? [])],
+      limits: seedSync?.config?.limits ?? { maxFileBytes: 268435456, concurrency: 4 },
+    };
+    const syncRules: Record<string, string> = { ...(seedSync?.rules ?? {}) };
+    const syncPreviews: Record<string, PreviewResult> = { ...(seedSync?.previews ?? {}) };
+    const emptyPreview: PreviewResult = { fileCount: 0, totalBytes: 0, ignoredPaths: [] };
+    const computeSyncPreview = (root: string): PreviewResult => {
+      const seeded = syncPreviews[root];
+      if (!seeded) return emptyPreview;
+      const text = syncRules[root] ?? defaultIgnoreTemplate;
+      const custom = text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith('#') && !fixedRules.includes(line));
+      return {
+        ...seeded,
+        ignoredPaths: [
+          ...new Set([...seeded.ignoredPaths, ...custom.filter((l) => !l.startsWith('!'))]),
+        ],
+      };
+    };
     const calls = {
       register_asset: 0,
       release_document_assets: 0,
@@ -957,31 +1000,71 @@ export async function installMockIpc(page: Page | BrowserContext, spec: MockSpec
         attempts.push(`file:${path}`);
         return Promise.resolve();
       },
-      sync_get_config: async () => ({
-        schema: 1,
-        defaultSourceId: null,
-        sources: [],
-        projects: [],
-        limits: { maxFileBytes: 268435456, concurrency: 4 },
-      }),
+      sync_get_config: async () => structuredClone(syncConfig),
       sync_status: async ({ root }: { root: string }) => ({
         jobId: null,
         root,
-        sourceId: '',
+        sourceId: syncConfig.defaultSourceId ?? '',
         state: 'idle',
         progress: { done: 0, total: 0, bytes: 0 },
         lastRun: null,
         lastError: null,
         rerun: false,
       }),
-      sync_preview: async () => ({ fileCount: 0, totalBytes: 0, ignoredPaths: [] }),
+      sync_read_rules: async ({ root }: { root: string }) => {
+        const exists = Object.hasOwn(syncRules, root);
+        return {
+          text: exists ? syncRules[root]! : defaultIgnoreTemplate,
+          exists,
+          fixed: [...fixedRules],
+        };
+      },
+      sync_save_rules: async ({
+        root,
+        expected,
+        text,
+      }: {
+        root: string;
+        expected: string | null;
+        text: string;
+      }) => {
+        const exists = Object.hasOwn(syncRules, root);
+        const current = exists ? syncRules[root]! : null;
+        if (current !== expected) {
+          return Promise.reject(err('EXTERNAL_MODIFICATION', 'rules changed', true));
+        }
+        if (text.split(/\r?\n/).some((line) => line.endsWith('\\'))) {
+          return Promise.reject(err('INVALID_PATH', 'invalid pattern', true));
+        }
+        const newline = text.includes('\r\n') ? '\r\n' : '\n';
+        let next = text;
+        for (const rule of fixedRules) {
+          if (!next.split(/\r?\n/).includes(rule)) {
+            if (next && !next.endsWith('\n')) next += newline;
+            next += rule + newline;
+          }
+        }
+        syncRules[root] = next;
+        return { text: next, exists: true, fixed: [...fixedRules] };
+      },
+      sync_preview: async ({ root }: { root: string }) => structuredClone(computeSyncPreview(root)),
       sync_test_source: async () => ({
         ok: false,
         steps: [],
         capabilities: { userMetadata: false, conditionalWrite: false, recursiveList: false },
       }),
       sync_save_source: async ({ source }: { source: object }) => ({ ...source, hasSecret: false }),
-      sync_set_project: async (binding: object) => binding,
+      sync_set_project: async (binding: {
+        root: string;
+        enabled: boolean;
+        remoteName: string;
+        autoIntervalSec: number;
+      }) => {
+        const index = syncConfig.projects.findIndex((p) => p.root === binding.root);
+        if (index >= 0) syncConfig.projects[index] = binding;
+        else syncConfig.projects.push(binding);
+        return binding;
+      },
       sync_run: async () => '',
       sync_delete_source: async () => undefined,
       sync_set_default_source: async () => undefined,

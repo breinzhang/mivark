@@ -404,10 +404,9 @@ it('blocks native menu actions while dialogs are open and still handles a system
     for (const dialog of [
       { modal: { kind: 'confirm-close', docId: 'doc' } } as const,
       { modal: { kind: 'quick-open', docId: '' } } as const,
-      { settingsOpen: true },
     ]) {
       act(() => {
-        useAppStore.setState({ modal: null, settingsOpen: false, ...dialog });
+        useAppStore.setState({ settingsOpen: false, ...dialog });
         for (const action of [
           'quick-open',
           'open',
@@ -431,7 +430,7 @@ it('blocks native menu actions while dialogs are open and still handles a system
     expect(invoke).not.toHaveBeenCalledWith('window_menu_action', expect.anything());
 
     act(() => {
-      useAppStore.setState({ settingsOpen: false });
+      useAppStore.setState({ modal: null, settingsOpen: false });
       sendMenu('new-window');
       sendMenu('quit');
       sendMenu('open-project', '/project');

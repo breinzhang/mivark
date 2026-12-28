@@ -685,6 +685,7 @@ export function MenuBar(): React.ReactElement {
   const split = useAppStore((s) => s.split);
   const hasExplorer = useAppStore((s) => s.workspaceDir !== null || s.explorerReveal !== null);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const recentFiles = useAppStore((s) => s.recentFiles);
   const recentFilesEnabled = useAppStore((s) => s.prefs.recentFilesEnabled);
   const projects = useAppStore((s) => s.projects);
@@ -696,12 +697,14 @@ export function MenuBar(): React.ReactElement {
   const [rovingIndex, setRovingIndex] = useState(0);
 
   const activeDoc = docs.find((d) => d.id === activeId) ?? null;
-  const activePane = getPaneStates({ docs, activeId, welcomeTabOpen, split })[
+  const activePane = getPaneStates({ docs, activeId, welcomeTabOpen, settingsOpen, split })[
     getActivePaneIndex({ split })
   ];
   const canSaveActive = Boolean(activeDoc && isTextDocument(activeDoc) && !activeDoc.paged);
   const canSaveAny = docs.some((doc) => isTextDocument(doc) && !doc.paged);
-  const canCloseTab = Boolean(activeDoc || activePane?.welcomeTabOpen || split);
+  const canCloseTab = Boolean(
+    activeDoc || activePane?.welcomeTabOpen || activePane?.settingsTabOpen || split,
+  );
   const isSplit = split !== null;
 
   const executeCommand = useCallback(

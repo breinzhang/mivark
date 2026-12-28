@@ -244,14 +244,15 @@ test('uses the Settings language and retains the query when the language changes
   page,
 }) => {
   await menu(page, 'settings');
-  const settings = page.getByRole('dialog', { name: '设置' });
+  const settings = page.getByTestId('settings-page');
+  await expect(settings).toHaveAccessibleName('设置');
   await settings.getByRole('button', { name: /^界面语言 / }).click();
   await settings.getByRole('radio', { name: 'English' }).click();
-  const settingsEn = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings).toHaveAccessibleName('Settings');
   await page.keyboard.press('Control+p');
-  await expect(settingsEn).toBeVisible();
-  await expect(page.getByRole('dialog', { name: 'Quick Open' })).toHaveCount(0);
-  await settingsEn.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('dialog', { name: 'Quick Open' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tab-settings').getByRole('button', { name: 'Close Settings' }).click();
 
   await menu(page, 'open-folder');
   await instrument(page);
