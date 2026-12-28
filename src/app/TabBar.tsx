@@ -2,6 +2,7 @@ import type { Translator } from '../shared/i18n/messages';
 import { useTranslation } from '../shared/i18n/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  SETTINGS_TAB_ID,
   getPaneDocs,
   getPaneStates,
   useAppStore,
@@ -19,6 +20,31 @@ import {
 import { describeFileError } from '../shared/errors';
 import { isFileError } from '../shared/types';
 import { ContextMenu, type MenuItem } from './ContextMenu';
+
+type TabEntry = { kind: 'doc'; doc: DocRecord } | { kind: 'welcome' } | { kind: 'settings' };
+
+function tabEntryId(entry: TabEntry): string | null {
+  return entry.kind === 'doc' ? entry.doc.id : entry.kind === 'settings' ? SETTINGS_TAB_ID : null;
+}
+
+function SettingsTabIcon(): React.ReactElement {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+    </svg>
+  );
+}
 
 const tabTitle = (doc: DocRecord, t: Translator) =>
   doc.file?.displayName ?? t(doc.kind === 'json' ? 'untitledJsonFile' : 'untitled');
@@ -114,7 +140,9 @@ export function TabBar({
   const workspace = useAppStore((s) => s.workspaceDir);
   const revealInExplorer = useAppStore((s) => s.revealInExplorer);
   const welcomeTabOpen = useAppStore((s) => s.welcomeTabOpen);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const closeWelcome = useAppStore((s) => s.closeWelcome);
+  const closeSettings = useAppStore((s) => s.closeSettings);
   const activate = useAppStore((s) => s.activate);
   const keepPreview = useAppStore((s) => s.keepPreview);
   const togglePinned = useAppStore((s) => s.togglePinned);
@@ -203,18 +231,25 @@ export function TabBar({
     };
   }, [draggingId, endDrag, isSplit, setDropTarget]);
 
-  const paneState = getPaneStates({ docs, activeId, welcomeTabOpen, split })[paneIndex];
+  const paneState = getPaneStates({ docs, activeId, welcomeTabOpen, settingsOpen, split })[
+    paneIndex
+  ];
   const paneActiveId = paneState?.activeId ?? null;
   const paneWelcomeOpen = paneState?.welcomeTabOpen ?? false;
-  const paneDocs = getPaneDocs({ docs, activeId, welcomeTabOpen, split }, paneIndex);
+  const paneSettingsOpen = paneState?.settingsTabOpen ?? false;
+  const paneDocs = getPaneDocs({ docs, activeId, welcomeTabOpen, settingsOpen, split }, paneIndex);
 
   const pinnedDocs = paneDocs.filter((doc) => doc.pinned);
-  const regularTabs: Array<DocRecord | null> = [
-    ...(paneWelcomeOpen ? [null] : []),
-    ...paneDocs.filter((doc) => !doc.pinned),
+  const regularTabs: TabEntry[] = [
+    ...(paneWelcomeOpen ? [{ kind: 'welcome' as const }] : []),
+    ...paneDocs.filter((doc) => !doc.pinned).map((doc) => ({ kind: 'doc' as const, doc })),
+    ...(paneSettingsOpen ? [{ kind: 'settings' as const }] : []),
   ];
-  const tabs = [...pinnedDocs, ...regularTabs];
-  const activeIndex = tabs.findIndex((doc) => (doc?.id ?? null) === paneActiveId);
+  const tabs: TabEntry[] = [
+    ...pinnedDocs.map((doc) => ({ kind: 'doc' as const, doc })),
+    ...regularTabs,
+  ];
+  const activeIndex = tabs.findIndex((entry) => tabEntryId(entry) === paneActiveId);
 
   useLayoutEffect(() => {
     const element = bar.current;
@@ -252,18 +287,24 @@ export function TabBar({
 
   const closeTabs = (ids: Array<string | null>) => {
     if (ids.includes(null)) closeWelcome(paneIndex);
-    requestCloseTabs(ids.filter((id): id is string => id !== null));
+    if (ids.includes(SETTINGS_TAB_ID)) closeSettings(paneIndex);
+    requestCloseTabs(ids.filter((id): id is string => id !== null && id !== SETTINGS_TAB_ID));
   };
   const showError = (error: unknown) =>
     pushToast(isFileError(error) ? describeFileError(error) : String(error));
   const actions: MenuItem[] = [];
-  const menuIndex = menu ? tabs.findIndex((doc) => (doc?.id ?? null) === menu.id) : -1;
-  const target = menuIndex >= 0 ? tabs[menuIndex] : undefined;
+  const menuIndex = menu ? tabs.findIndex((entry) => tabEntryId(entry) === menu.id) : -1;
+  const menuEntry = menuIndex >= 0 ? tabs[menuIndex] : undefined;
+  const target = menuEntry?.kind === 'doc' ? menuEntry.doc : undefined;
   if (menu && menuIndex >= 0) {
-    const others = tabs.filter((doc) => (doc?.id ?? null) !== menu.id && !doc?.pinned);
+    const others = tabs.filter(
+      (entry) => tabEntryId(entry) !== menu.id && !(entry.kind === 'doc' && entry.doc.pinned),
+    );
     if (target) {
-      const left = tabs[menuIndex - 1];
-      const right = tabs[menuIndex + 1];
+      const leftEntry = tabs[menuIndex - 1];
+      const rightEntry = tabs[menuIndex + 1];
+      const left = leftEntry?.kind === 'doc' ? leftEntry.doc : undefined;
+      const right = rightEntry?.kind === 'doc' ? rightEntry.doc : undefined;
       actions.push(
         { label: target.pinned ? t('unpinTab') : t('pinTab'), run: () => togglePinned(target.id) },
         {
@@ -296,12 +337,12 @@ export function TabBar({
       {
         label: t('closeOtherTabs'),
         disabled: !others.length,
-        run: () => closeTabs(others.map((doc) => doc?.id ?? null)),
+        run: () => closeTabs(others.map((entry) => tabEntryId(entry))),
       },
       {
         label: t('closeTabsToRight'),
         disabled: menuIndex === tabs.length - 1,
-        run: () => closeTabs(tabs.slice(menuIndex + 1).map((doc) => doc?.id ?? null)),
+        run: () => closeTabs(tabs.slice(menuIndex + 1).map((entry) => tabEntryId(entry))),
       },
     );
     const path = target?.file?.path;
@@ -330,27 +371,29 @@ export function TabBar({
   const dropHere = dropTarget?.pane === paneIndex ? dropTarget : null;
   const dropOnPaneBar = dropHere !== null && dropHere.id === null;
 
-  const renderTab = (doc: DocRecord | null) => {
-    const id = doc?.id ?? null;
+  const renderTab = (entry: TabEntry) => {
+    const doc = entry.kind === 'doc' ? entry.doc : null;
+    const isSettings = entry.kind === 'settings';
+    const id = tabEntryId(entry);
     const dirty = doc ? isDirty(doc) : false;
-    const title = doc ? tabTitle(doc, t) : t('welcomeTab');
+    const title = isSettings ? t('settings') : doc ? tabTitle(doc, t) : t('welcomeTab');
     const selected = id === paneActiveId;
     const tinted = selected ? ' active' : '';
     return (
       <div
-        key={id ?? 'welcome'}
-        className={`tab${tinted}${doc?.preview ? ' preview' : ''}`}
-        data-testid={doc ? 'tab' : undefined}
+        key={isSettings ? 'settings' : (doc?.id ?? 'welcome')}
+        className={`tab${tinted}${doc?.preview ? ' preview' : ''}${isSettings ? ' tab-settings' : ''}`}
+        data-testid={isSettings ? 'tab-settings' : doc ? 'tab' : undefined}
         data-tab-id={doc?.id}
         data-dirty={doc ? String(dirty) : undefined}
         data-pinned={doc ? String(doc.pinned) : undefined}
-        data-drag-source={id !== null && id === draggingId ? true : undefined}
-        data-drop-edge={id !== null && id === dropHere?.id ? dropHere.edge : undefined}
+        data-drag-source={doc && doc.id === draggingId ? true : undefined}
+        data-drop-edge={doc && doc.id === dropHere?.id ? dropHere.edge : undefined}
         onClick={(event) => {
           if (event.target === event.currentTarget) activate(id, paneIndex);
         }}
         onDoubleClick={(event) => {
-          if (id && !(event.target as Element).closest('.tab-close')) keepPreview(id);
+          if (doc && !(event.target as Element).closest('.tab-close')) keepPreview(doc.id);
         }}
         onAuxClick={(event) => {
           if (event.button === 1) closeTabs([id]);
@@ -372,13 +415,13 @@ export function TabBar({
           title={doc?.file?.path ?? title}
           onClick={() => activate(id, paneIndex)}
           onPointerDown={(event) => {
-            if (!id || !event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current)
+            if (!doc || !event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current)
               return;
             event.currentTarget.setPointerCapture?.(event.pointerId);
             drag.current = {
-              id,
+              id: doc.id,
               pane: paneIndex,
-              pinned: doc?.pinned ?? false,
+              pinned: doc.pinned,
               handle: event.currentTarget,
               pointerId: event.pointerId,
               startX: event.clientX,
@@ -395,7 +438,9 @@ export function TabBar({
             setMenu({ id, x: box.left, y: box.bottom, anchor: event.currentTarget });
           }}
         >
-          {doc?.pinned ? (
+          {isSettings ? (
+            <SettingsTabIcon />
+          ) : doc?.pinned ? (
             <svg
               width="12"
               height="12"
@@ -417,7 +462,7 @@ export function TabBar({
           type="button"
           className="tab-close"
           data-testid={doc ? 'tab-close' : undefined}
-          aria-label={doc ? t('closeNamedTab', { title }) : t('closeWelcomeTab')}
+          aria-label={doc || isSettings ? t('closeNamedTab', { title }) : t('closeWelcomeTab')}
           onClick={(event) => {
             event.stopPropagation();
             event.currentTarget.focus({ preventScroll: true });
@@ -515,7 +560,7 @@ export function TabBar({
     >
       {pinnedDocs.length ? (
         <div className="tab-pinned-group" data-testid="tab-pinned-group">
-          {pinnedDocs.map((doc) => renderTab(doc))}
+          {pinnedDocs.map((doc) => renderTab({ kind: 'doc', doc }))}
         </div>
       ) : null}
       <div
@@ -527,12 +572,18 @@ export function TabBar({
             useAppStore.getState().openNewMarkdown(paneIndex);
         }}
       >
-        {regularTabs.map((doc) => renderTab(doc))}
+        {regularTabs.map((entry) => renderTab(entry))}
       </div>
       {menu && actions.length ? (
         <ContextMenu
           target={menu}
-          label={target ? tabTitle(target, t) : t('welcomeTab')}
+          label={
+            menuEntry?.kind === 'settings'
+              ? t('settings')
+              : target
+                ? tabTitle(target, t)
+                : t('welcomeTab')
+          }
           items={actions}
           close={(restoreFocus) => {
             setMenu(null);
@@ -557,7 +608,10 @@ export function TabBar({
               aria-label={label}
               title={label}
               disabled={index < 0 || index >= tabs.length}
-              onClick={() => activate(tabs[index]?.id ?? null, paneIndex)}
+              onClick={() => {
+                const entry = tabs[index];
+                if (entry) activate(tabEntryId(entry), paneIndex);
+              }}
             >
               <svg
                 width="14"

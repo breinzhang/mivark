@@ -323,13 +323,13 @@ describe('TitleBar and MenuBar integration', () => {
     await user.click(within(menubar).getByRole('menuitem', { name: '文件' }));
     expect(within(menubar).getByRole('menuitem', { name: '保存' })).toBeEnabled();
 
-    // Open Settings & About via Mivark menu.
+    // Open Settings tab & About modal via Mivark menu.
     await user.click(within(menubar).getByRole('menuitem', { name: 'Mivark' }));
     await user.click(within(menubar).getByRole('menuitem', { name: '设置…' }));
     expect(useAppStore.getState().settingsOpen).toBe(true);
-    expect(screen.getByRole('dialog', { name: '设置' })).toBeInTheDocument();
-    act(() => useAppStore.setState({ settingsOpen: false }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull());
+    expect(screen.getByTestId('settings-page')).toBeInTheDocument();
+    act(() => useAppStore.getState().closeSettings());
+    await waitFor(() => expect(screen.queryByTestId('settings-page')).toBeNull());
 
     await user.click(within(menubar).getByRole('menuitem', { name: 'Mivark' }));
     await user.click(within(menubar).getByRole('menuitem', { name: '关于 Mivark' }));

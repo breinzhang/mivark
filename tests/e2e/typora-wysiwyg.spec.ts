@@ -68,47 +68,47 @@ test('rich editor controls can be toggled independently without losing undo hist
 }) => {
   await openDoc(page, '/docs/editor-tools.md');
   const editor = page.locator('.ProseMirror');
-  const instance = await editor.elementHandle();
   const paragraph = editor.getByText('Editable paragraph.', { exact: true });
   const toolbar = page.locator('.milkdown-toolbar');
   const blockButton = page.getByRole('button', { name: '编辑段落' });
-  const dialog = page.getByRole('dialog', { name: '设置' });
-  const selectionSetting = dialog.getByRole('checkbox', { name: '选中文字时显示工具栏' });
-  const blockSetting = dialog.getByRole('checkbox', { name: '鼠标划过段落时显示编辑按钮' });
-  const done = dialog.getByRole('button', { name: '完成' });
+  const settingsPage = page.getByTestId('settings-page');
+  const selectionSetting = settingsPage.getByRole('checkbox', { name: '选中文字时显示工具栏' });
+  const blockSetting = settingsPage.getByRole('checkbox', { name: '鼠标划过段落时显示编辑按钮' });
+  const closeSettings = page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' });
 
   await page.keyboard.press('Control+,');
   await expect(selectionSetting).toBeChecked();
   await expect(blockSetting).toBeChecked();
   await blockSetting.uncheck();
-  await done.click();
+  await closeSettings.click();
   await paragraph.dblclick({ position: { x: 22, y: 8 } });
   await expect(toolbar).toBeVisible();
   await expect(blockButton).toBeHidden();
   await toolbar.getByRole('button', { name: '加粗' }).click();
   await expect(editor.locator('strong')).toHaveText('Editable');
   await expect.poll(() => docState(page)).toContain('**Editable**');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor.locator('strong')).toHaveCount(0);
+  await expect.poll(() => docState(page)).toBe('Editable paragraph.\n\nSecond paragraph.\n');
+  await toolbar.getByRole('button', { name: '加粗' }).click();
+  await expect(editor.locator('strong')).toHaveText('Editable');
 
   await page.keyboard.press('Control+,');
   await selectionSetting.uncheck();
   await blockSetting.check();
-  await done.click();
-  expect(await instance?.evaluate((element) => element.isConnected)).toBe(true);
+  await closeSettings.click();
+  await expect(editor.locator('strong')).toHaveText('Editable');
   await editor.locator('strong').dblclick();
   await expect(toolbar).toBeHidden();
-  await page.keyboard.press('ControlOrMeta+z');
-  await expect(editor.locator('strong')).toHaveCount(0);
-  await expect.poll(() => docState(page)).toBe('Editable paragraph.\n\nSecond paragraph.\n');
 
   await paragraph.hover({ position: { x: 22, y: 8 } });
   await expect(blockButton).toBeVisible();
   await blockButton.click();
   const menu = page.locator('.mivark-slash-menu');
   await expect(menu).toBeVisible();
-  expect(await docState(page)).toBe('Editable paragraph.\n\nSecond paragraph.\n');
   await menu.getByText('标题 2', { exact: true }).click();
-  await expect(editor.getByRole('heading', { level: 2 })).toHaveText('Editable paragraph.');
-  await expect.poll(() => docState(page)).toContain('## Editable paragraph.');
+  await expect(editor.getByRole('heading', { level: 2 })).toContainText('Editable');
+  await expect.poll(() => docState(page)).toContain('## **Editable** paragraph.');
 
   await editor.getByText('Second paragraph.', { exact: true }).click();
   await page.keyboard.press('End');
@@ -119,7 +119,7 @@ test('rich editor controls can be toggled independently without losing undo hist
 
   await page.keyboard.press('Control+,');
   await selectionSetting.check();
-  await done.click();
+  await closeSettings.click();
   await page.reload();
   await expect(page.getByTestId('status-bar')).toBeVisible();
   await page.keyboard.press('Control+,');

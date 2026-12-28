@@ -210,7 +210,10 @@ export const syncApi = {
   },
   saveRules: (root: string, expected: string | null, text: string) =>
     invoke('sync_save_rules', { root, expected, text }),
-  preview: (root: string) => invoke('sync_preview', { root }),
+  preview: async (root: string) => {
+    await invoke('authorize_paths', { paths: [root] });
+    return invoke('sync_preview', { root });
+  },
   revealBackups: (root: string, backupRelPath: string | null = null) =>
     invoke('sync_reveal_backups', { root, backupRelPath }),
 } as const;

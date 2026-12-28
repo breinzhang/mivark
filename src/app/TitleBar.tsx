@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { isDirty } from '../documents/model';
-import { useAppStore } from '../documents/store';
+import { SETTINGS_TAB_ID, useAppStore } from '../documents/store';
 import { useTranslation } from '../shared/i18n/react';
 import { isTauriRuntime } from '../shared/ipc';
 import { MenuBar } from './MenuBar';
@@ -51,6 +51,7 @@ function WindowControlIcon({
 export function TitleBar(): React.ReactElement | null {
   const mode = getWindowChromeMode();
   const t = useTranslation();
+  const activeId = useAppStore((s) => s.activeId);
   const activeDoc = useAppStore((s) => s.docs.find((d) => d.id === s.activeId) ?? null);
   const workspaceDir = useAppStore((s) => s.workspaceDir);
   const [windowState, setWindowState] = useState<WindowChromeState>({
@@ -88,10 +89,13 @@ export function TitleBar(): React.ReactElement | null {
   if (mode === 'none') return null;
 
   const dirty = Boolean(activeDoc && isDirty(activeDoc));
-  const docName = activeDoc
-    ? (activeDoc.file?.displayName ??
-      t(activeDoc.kind === 'json' ? 'untitledJsonFile' : 'untitled'))
-    : null;
+  const docName =
+    activeId === SETTINGS_TAB_ID
+      ? t('settings')
+      : activeDoc
+        ? (activeDoc.file?.displayName ??
+          t(activeDoc.kind === 'json' ? 'untitledJsonFile' : 'untitled'))
+        : null;
   const workspaceName = workspaceDir
     ? (workspaceDir.split(/[\\/]/).filter(Boolean).pop() ?? workspaceDir)
     : null;

@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
 import {
+  SETTINGS_TAB_ID,
   getActivePaneIndex,
   getPaneStates,
   hasBlockingDialog,
-  orderedPaneTabs,
+  orderedPaneTabIds,
   updateLocksEditing,
   useAppStore,
 } from '../documents/store';
@@ -96,7 +97,7 @@ export function useShortcuts(): void {
           const paneIndex = getActivePaneIndex(store);
           const pane = getPaneStates(store)[paneIndex];
           if (!pane) return;
-          const tabs = orderedPaneTabs(store.docs, pane).map((doc) => doc?.id ?? null);
+          const tabs = orderedPaneTabIds(store.docs, pane);
           if (tabs.length < 2) return;
           const current = tabs.indexOf(pane.activeId);
           const next = (current + step + tabs.length) % tabs.length;
@@ -185,7 +186,7 @@ export function useShortcuts(): void {
         e.preventDefault();
         fireOnce('close-tab', () => void store.runMenuAction('close-tab'));
       } else if (key === '\\' && !e.shiftKey) {
-        if (!activeId || e.isComposing) return;
+        if (!activeId || activeId === SETTINGS_TAB_ID || e.isComposing) return;
         e.preventDefault();
         if (!e.repeat) fireOnce('split-right', () => void store.runMenuAction('split-right'));
       }

@@ -271,6 +271,9 @@ export interface FolderSearchState {
   focusTarget: 'query' | 'replace';
 }
 
+export const SETTINGS_TAB_ID = '__mivark_settings__';
+export type SettingsSection = 'general' | 'sync' | 'updates';
+
 export type SplitDirection = 'right' | 'down';
 export type PaneIndex = 0 | 1;
 
@@ -278,6 +281,7 @@ export interface PaneState {
   docIds: string[];
   activeId: string | null;
   welcomeTabOpen: boolean;
+  settingsTabOpen: boolean;
 }
 
 export interface DocumentSplit {
@@ -328,6 +332,11 @@ export interface AppStore {
     preview?: FolderSearchSummary;
   }): Promise<FolderReplaceSummary>;
   settingsOpen: boolean;
+  settingsSection: SettingsSection;
+  settingsReturnId: string | null;
+  openSettings(section?: SettingsSection, pane?: PaneIndex): void;
+  closeSettings(pane?: PaneIndex): void;
+  setSettingsSection(section: SettingsSection): void;
   appUpdate: UpdateState;
   updateConfig: UpdateConfigSnapshot | null;
   updateConfigError: string | null;
@@ -440,11 +449,10 @@ export interface AppStore {
 }
 
 export function hasBlockingDialog(
-  state: Pick<AppStore, 'modal' | 'settingsOpen' | 'markdownPrint' | 'workspaceDir'>,
+  state: Pick<AppStore, 'modal' | 'markdownPrint' | 'workspaceDir'>,
 ): boolean {
   return Boolean(
     state.modal ||
-    state.settingsOpen ||
     state.markdownPrint ||
     shouldShowConfirm(useSyncStore.getState().pendingConfirm, state.workspaceDir),
   );
@@ -469,16 +477,25 @@ function normalizeSplit(docs: DocRecord[], split: DocumentSplit | null): Documen
       seen.add(doc.id);
     }
   }
-  const cleanPane = (pane: PaneState, ids: string[]): PaneState => ({
-    docIds: ids,
-    activeId:
-      pane.activeId && ids.includes(pane.activeId)
-        ? pane.activeId
-        : pane.welcomeTabOpen
-          ? null
-          : (ids[0] ?? null),
-    welcomeTabOpen: pane.welcomeTabOpen,
-  });
+  const cleanPane = (pane: PaneState, ids: string[]): PaneState => {
+    const settingsTabOpen = Boolean(pane.settingsTabOpen);
+    const activeId =
+      pane.activeId === SETTINGS_TAB_ID && settingsTabOpen
+        ? SETTINGS_TAB_ID
+        : pane.activeId && ids.includes(pane.activeId)
+          ? pane.activeId
+          : pane.welcomeTabOpen
+            ? null
+            : settingsTabOpen
+              ? SETTINGS_TAB_ID
+              : (ids[0] ?? null);
+    return {
+      docIds: ids,
+      activeId,
+      welcomeTabOpen: pane.welcomeTabOpen,
+      settingsTabOpen,
+    };
+  };
   return {
     direction: split.direction,
     activePane: split.activePane,
@@ -487,7 +504,9 @@ function normalizeSplit(docs: DocRecord[], split: DocumentSplit | null): Documen
 }
 
 export function getPaneStates(
-  state: Pick<AppStore, 'docs' | 'activeId' | 'welcomeTabOpen' | 'split'>,
+  state: Pick<AppStore, 'docs' | 'activeId' | 'welcomeTabOpen' | 'split'> & {
+    settingsOpen?: boolean;
+  },
 ): PaneState[] {
   const normalized = normalizeSplit(state.docs, state.split);
   if (normalized) return normalized.panes;
@@ -496,12 +515,15 @@ export function getPaneStates(
       docIds: state.docs.map((doc) => doc.id),
       activeId: state.activeId,
       welcomeTabOpen: state.welcomeTabOpen,
+      settingsTabOpen: Boolean(state.settingsOpen),
     },
   ];
 }
 
 export function getPaneDocs(
-  state: Pick<AppStore, 'docs' | 'activeId' | 'welcomeTabOpen' | 'split'>,
+  state: Pick<AppStore, 'docs' | 'activeId' | 'welcomeTabOpen' | 'split'> & {
+    settingsOpen?: boolean;
+  },
   pane: PaneIndex,
 ): DocRecord[] {
   const target = getPaneStates(state)[pane];
@@ -523,6 +545,13 @@ export function orderedPaneTabs(docs: DocRecord[], pane: PaneState): Array<DocRe
     ...paneDocs.filter((doc) => doc.pinned),
     ...(pane.welcomeTabOpen ? [null] : []),
     ...paneDocs.filter((doc) => !doc.pinned),
+  ];
+}
+
+export function orderedPaneTabIds(docs: DocRecord[], pane: PaneState): Array<string | null> {
+  return [
+    ...orderedPaneTabs(docs, pane).map((doc) => doc?.id ?? null),
+    ...(pane.settingsTabOpen ? [SETTINGS_TAB_ID] : []),
   ];
 }
 
@@ -587,6 +616,7 @@ function mergeSplitPanes(
   docs: DocRecord[];
   activeId: string | null;
   welcomeTabOpen: boolean;
+  settingsOpen: boolean;
   split: null;
 } {
   const normalized = normalizeSplit(docs, split)!;
@@ -605,10 +635,14 @@ function mergeSplitPanes(
     ...allOrdered.filter((doc) => doc.pinned),
     ...allOrdered.filter((doc) => !doc.pinned),
   ];
+  const settingsOpen = kept.settingsTabOpen || closed.settingsTabOpen;
   const activeId =
-    kept.activeId ?? (kept.welcomeTabOpen ? null : (closed.activeId ?? mergedDocs[0]?.id ?? null));
+    kept.activeId ??
+    (kept.welcomeTabOpen
+      ? null
+      : (closed.activeId ?? mergedDocs[0]?.id ?? (settingsOpen ? SETTINGS_TAB_ID : null)));
   const welcomeTabOpen = kept.welcomeTabOpen || closed.welcomeTabOpen;
-  return { docs: mergedDocs, activeId, welcomeTabOpen, split: null };
+  return { docs: mergedDocs, activeId, welcomeTabOpen, settingsOpen, split: null };
 }
 
 function updateDoc(docs: DocRecord[], id: string, patch: Partial<DocRecord>): DocRecord[] {
@@ -861,6 +895,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       explorerVisible: true,
       folderSearch: null,
       welcomeTabOpen: false,
+      settingsOpen: false,
+      settingsReturnId: null,
       modal: keepModal ?? null,
     });
     recordRecent(path, true);
@@ -913,11 +949,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             docIds: firstIds,
             activeId: resolvePaneActive(remembered.split.panes[0].activePath, firstIds),
             welcomeTabOpen: false,
+            settingsTabOpen: false,
           };
           const pane1: PaneState = {
             docIds: secondIds,
             activeId: resolvePaneActive(remembered.split.panes[1].activePath, secondIds),
             welcomeTabOpen: false,
+            settingsTabOpen: false,
           };
           const activePane = remembered.split.activePane;
           const nextSplit: DocumentSplit = {
@@ -1660,6 +1698,111 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       }
     },
     settingsOpen: false,
+    settingsSection: 'general',
+    settingsReturnId: null,
+    openSettings: (section, pane) => {
+      const { activeId, split, docs, settingsReturnId } = get();
+      if (activeId && activeId !== SETTINGS_TAB_ID) {
+        const flushed = flushEditor(activeId);
+        if (flushed !== null) get().applyEdit(activeId, flushed);
+      }
+      const nextReturn = activeId === SETTINGS_TAB_ID ? settingsReturnId : activeId;
+      if (!split) {
+        set({
+          settingsOpen: true,
+          settingsReturnId: nextReturn,
+          activeId: SETTINGS_TAB_ID,
+          ...(section ? { settingsSection: section } : {}),
+        });
+        return;
+      }
+      const norm = normalizeSplit(docs, split)!;
+      const existing: PaneIndex | null = norm.panes[0].settingsTabOpen
+        ? 0
+        : norm.panes[1].settingsTabOpen
+          ? 1
+          : null;
+      const targetPane: PaneIndex = existing ?? pane ?? norm.activePane;
+      const panes: [PaneState, PaneState] = [
+        { ...norm.panes[0], docIds: [...norm.panes[0].docIds] },
+        { ...norm.panes[1], docIds: [...norm.panes[1].docIds] },
+      ];
+      panes[targetPane] = {
+        ...panes[targetPane],
+        settingsTabOpen: true,
+        activeId: SETTINGS_TAB_ID,
+      };
+      set({
+        split: { ...norm, activePane: targetPane, panes },
+        settingsOpen: true,
+        settingsReturnId: nextReturn,
+        activeId: SETTINGS_TAB_ID,
+        welcomeTabOpen: panes[targetPane].welcomeTabOpen,
+        ...(section ? { settingsSection: section } : {}),
+      });
+    },
+    closeSettings: (pane) => {
+      useSyncStore.getState().clearOpenRuleRoots();
+      const { settingsOpen, docs, activeId, split, welcomeTabOpen, settingsReturnId } = get();
+      if (!settingsOpen) return;
+      if (!split) {
+        const fallback =
+          settingsReturnId &&
+          settingsReturnId !== SETTINGS_TAB_ID &&
+          docs.some((d) => d.id === settingsReturnId)
+            ? settingsReturnId
+            : settingsReturnId === null && welcomeTabOpen
+              ? null
+              : (docs.at(-1)?.id ?? (welcomeTabOpen ? null : null));
+        set({
+          settingsOpen: false,
+          settingsReturnId: null,
+          activeId: activeId === SETTINGS_TAB_ID ? fallback : activeId,
+        });
+        return;
+      }
+      const norm = normalizeSplit(docs, split)!;
+      const targetPane: PaneIndex =
+        pane ?? (norm.panes[0].settingsTabOpen ? 0 : norm.panes[1].settingsTabOpen ? 1 : 0);
+      const target = norm.panes[targetPane];
+      if (!target.settingsTabOpen) return;
+      if (target.docIds.length === 0 && !target.welcomeTabOpen) {
+        const other = norm.panes[targetPane === 0 ? 1 : 0];
+        set({
+          split: null,
+          activeId: other.activeId,
+          welcomeTabOpen: other.welcomeTabOpen,
+          settingsOpen: false,
+          settingsReturnId: null,
+        });
+        return;
+      }
+      const returnId =
+        settingsReturnId && target.docIds.includes(settingsReturnId) ? settingsReturnId : null;
+      const nextPaneActive =
+        target.activeId === SETTINGS_TAB_ID
+          ? settingsReturnId === null && target.welcomeTabOpen
+            ? null
+            : (returnId ?? target.docIds.at(-1) ?? null)
+          : target.activeId;
+      const panes: [PaneState, PaneState] = [
+        { ...norm.panes[0], docIds: [...norm.panes[0].docIds] },
+        { ...norm.panes[1], docIds: [...norm.panes[1].docIds] },
+      ];
+      panes[targetPane] = {
+        ...target,
+        settingsTabOpen: false,
+        activeId: nextPaneActive,
+      };
+      set({
+        split: { ...norm, panes },
+        settingsOpen: false,
+        settingsReturnId: null,
+        activeId: targetPane === norm.activePane ? nextPaneActive : activeId,
+        welcomeTabOpen: panes[norm.activePane].welcomeTabOpen,
+      });
+    },
+    setSettingsSection: (section) => set({ settingsSection: section }),
     markdownPrint: null,
     openMarkdownPrint: (docId) => {
       const state = get();
@@ -2302,7 +2445,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const { activeId: outgoing, split, docs } = get();
       if (!split) {
         if (id === outgoing) return;
-        if (outgoing) {
+        if (outgoing && outgoing !== SETTINGS_TAB_ID) {
           const flushed = flushEditor(outgoing);
           if (flushed !== null) get().applyEdit(outgoing, flushed);
         }
@@ -2310,17 +2453,23 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         return;
       }
       const norm = normalizeSplit(docs, split)!;
-      const owner =
-        id !== null
-          ? norm.panes[0].docIds.includes(id)
+      const owner: PaneIndex =
+        id === SETTINGS_TAB_ID
+          ? norm.panes[0].settingsTabOpen
             ? 0
-            : norm.panes[1].docIds.includes(id)
+            : norm.panes[1].settingsTabOpen
               ? 1
               : (pane ?? norm.activePane)
-          : (pane ?? norm.activePane);
+          : id !== null
+            ? norm.panes[0].docIds.includes(id)
+              ? 0
+              : norm.panes[1].docIds.includes(id)
+                ? 1
+                : (pane ?? norm.activePane)
+            : (pane ?? norm.activePane);
       const targetPaneState = norm.panes[owner];
       if (owner === norm.activePane && targetPaneState.activeId === id && outgoing === id) return;
-      if (outgoing && outgoing !== id) {
+      if (outgoing && outgoing !== id && outgoing !== SETTINGS_TAB_ID) {
         const flushed = flushEditor(outgoing);
         if (flushed !== null) get().applyEdit(outgoing, flushed);
       }
@@ -2338,19 +2487,22 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
     splitTab: (id, direction) => {
       flushAllEditors();
-      const { docs, activeId, split, welcomeTabOpen } = get();
-      if (!docs.some((doc) => doc.id === id)) return;
+      const { docs, activeId, split, welcomeTabOpen, settingsOpen } = get();
+      if (id === SETTINGS_TAB_ID || !docs.some((doc) => doc.id === id)) return;
 
       if (!split) {
         const docIds = docs.map((doc) => doc.id);
         const remainingIds = docIds.filter((entryId) => entryId !== id);
-        if (remainingIds.length > 0 || welcomeTabOpen) {
+        if (remainingIds.length > 0 || welcomeTabOpen || settingsOpen) {
           const pane0Active =
-            activeId && activeId !== id && remainingIds.includes(activeId)
+            activeId &&
+            activeId !== id &&
+            (remainingIds.includes(activeId) || (activeId === SETTINGS_TAB_ID && settingsOpen))
               ? activeId
-              : neighborDocId(docs, docIds, id, welcomeTabOpen);
+              : (neighborDocId(docs, docIds, id, welcomeTabOpen) ??
+                (!welcomeTabOpen && settingsOpen ? SETTINGS_TAB_ID : null));
           const unpinIds = new Set<string>([id]);
-          if (pane0Active) unpinIds.add(pane0Active);
+          if (pane0Active && pane0Active !== SETTINGS_TAB_ID) unpinIds.add(pane0Active);
           const updatedDocs = docs.map((doc) =>
             doc.preview && unpinIds.has(doc.id) ? { ...doc, preview: false } : doc,
           );
@@ -2358,8 +2510,13 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             direction,
             activePane: 1,
             panes: [
-              { docIds: remainingIds, activeId: pane0Active, welcomeTabOpen },
-              { docIds: [id], activeId: id, welcomeTabOpen: false },
+              {
+                docIds: remainingIds,
+                activeId: pane0Active,
+                welcomeTabOpen,
+                settingsTabOpen: settingsOpen,
+              },
+              { docIds: [id], activeId: id, welcomeTabOpen: false, settingsTabOpen: false },
             ],
           };
           set({
@@ -2379,8 +2536,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
             direction,
             activePane: 1,
             panes: [
-              { docIds: [id], activeId: id, welcomeTabOpen: false },
-              { docIds: [], activeId: null, welcomeTabOpen: false },
+              { docIds: [id], activeId: id, welcomeTabOpen: false, settingsTabOpen: false },
+              { docIds: [], activeId: null, welcomeTabOpen: false, settingsTabOpen: false },
             ],
           };
           set({
@@ -2417,11 +2574,12 @@ export const useAppStore = create<AppStore>((set, get, api) => {
 
       const source = panes[sourcePane];
       const target = panes[targetPane];
-      if (source.docIds.length > 1 || source.welcomeTabOpen) {
+      if (source.docIds.length > 1 || source.welcomeTabOpen || source.settingsTabOpen) {
         const nextSourceIds = source.docIds.filter((entryId) => entryId !== id);
         const nextSourceActive =
           source.activeId === id
-            ? neighborDocId(updatedDocs, source.docIds, id, source.welcomeTabOpen)
+            ? (neighborDocId(updatedDocs, source.docIds, id, source.welcomeTabOpen) ??
+              (!source.welcomeTabOpen && source.settingsTabOpen ? SETTINGS_TAB_ID : null))
             : source.activeId;
         panes[sourcePane] = {
           ...source,
@@ -2456,7 +2614,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const { activeId, split, docs } = get();
       if (!split || pane === split.activePane) return;
       const norm = normalizeSplit(docs, split)!;
-      if (activeId) {
+      if (activeId && activeId !== SETTINGS_TAB_ID) {
         const flushed = flushEditor(activeId);
         if (flushed !== null) get().applyEdit(activeId, flushed);
       }
@@ -2590,7 +2748,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           ...target.docIds.slice(insertIndex),
         ];
         // Moving the last tab out of a pane collapses the split cleanly.
-        if (remainingSourceIds.length === 0 && !source.welcomeTabOpen) {
+        if (remainingSourceIds.length === 0 && !source.welcomeTabOpen && !source.settingsTabOpen) {
           const collapsedSplit: DocumentSplit = {
             ...norm,
             activePane: targetPane,
@@ -2598,10 +2756,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               targetPane === 0
                 ? [
                     { ...target, docIds: nextTargetIds, activeId: id },
-                    { docIds: [], activeId: null, welcomeTabOpen: false },
+                    { docIds: [], activeId: null, welcomeTabOpen: false, settingsTabOpen: false },
                   ]
                 : [
-                    { docIds: [], activeId: null, welcomeTabOpen: false },
+                    { docIds: [], activeId: null, welcomeTabOpen: false, settingsTabOpen: false },
                     { ...target, docIds: nextTargetIds, activeId: id },
                   ],
           };
@@ -2617,7 +2775,8 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           docIds: remainingSourceIds,
           activeId:
             source.activeId === id
-              ? neighborDocId(state.docs, source.docIds, id, source.welcomeTabOpen)
+              ? (neighborDocId(state.docs, source.docIds, id, source.welcomeTabOpen) ??
+                (!source.welcomeTabOpen && source.settingsTabOpen ? SETTINGS_TAB_ID : null))
               : source.activeId,
         };
         panes[targetPane] = {
@@ -2646,16 +2805,18 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const targetPane = pane ?? norm.activePane;
       const target = norm.panes[targetPane];
       if (!target.welcomeTabOpen) return;
-      if (target.docIds.length === 0) {
+      if (target.docIds.length === 0 && !target.settingsTabOpen) {
         const other = norm.panes[targetPane === 0 ? 1 : 0];
         set({
           split: null,
           activeId: other.activeId,
           welcomeTabOpen: other.welcomeTabOpen,
+          settingsOpen: other.settingsTabOpen,
         });
         return;
       }
-      const nextPaneActive = target.activeId ?? target.docIds[0] ?? null;
+      const nextPaneActive =
+        target.activeId ?? target.docIds[0] ?? (target.settingsTabOpen ? SETTINGS_TAB_ID : null);
       const panes: [PaneState, PaneState] = [
         { ...norm.panes[0], docIds: [...norm.panes[0].docIds] },
         { ...norm.panes[1], docIds: [...norm.panes[1].docIds] },
@@ -3033,18 +3194,24 @@ export const useAppStore = create<AppStore>((set, get, api) => {
         const otherState = norm.panes[other];
         const remainingOwnerIds = ownerState.docIds.filter((entryId) => entryId !== id);
         // Closing the last tab in a split pane collapses back to the remaining pane.
-        if (remainingOwnerIds.length === 0 && !ownerState.welcomeTabOpen) {
+        if (
+          remainingOwnerIds.length === 0 &&
+          !ownerState.welcomeTabOpen &&
+          !ownerState.settingsTabOpen
+        ) {
           return {
             docs,
             split: null,
             activeId: otherState.activeId,
             welcomeTabOpen: otherState.welcomeTabOpen,
+            settingsOpen: otherState.settingsTabOpen,
             modal,
           };
         }
         const nextOwnerActive =
           ownerState.activeId === id
-            ? neighborDocId(s.docs, ownerState.docIds, id, ownerState.welcomeTabOpen)
+            ? (neighborDocId(s.docs, ownerState.docIds, id, ownerState.welcomeTabOpen) ??
+              (!ownerState.welcomeTabOpen && ownerState.settingsTabOpen ? SETTINGS_TAB_ID : null))
             : ownerState.activeId;
         const panes: [PaneState, PaneState] = [
           { ...norm.panes[0], docIds: [...norm.panes[0].docIds] },
@@ -3225,7 +3392,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
       const activeId = store.activeId;
       switch (action) {
         case 'settings':
-          set({ settingsOpen: true });
+          store.openSettings();
           break;
         case 'about':
           set({ modal: { kind: 'about', docId: '' } });
@@ -3254,7 +3421,7 @@ export const useAppStore = create<AppStore>((set, get, api) => {
               welcomeTabOpen: true,
               activeId: null,
             };
-            if (store.activeId) {
+            if (store.activeId && store.activeId !== SETTINGS_TAB_ID) {
               const flushed = flushEditor(store.activeId);
               if (flushed !== null) store.applyEdit(store.activeId, flushed);
             }
@@ -3267,10 +3434,10 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           break;
         }
         case 'split-right':
-          if (activeId) store.splitTab(activeId, 'right');
+          if (activeId && activeId !== SETTINGS_TAB_ID) store.splitTab(activeId, 'right');
           break;
         case 'split-down':
-          if (activeId) store.splitTab(activeId, 'down');
+          if (activeId && activeId !== SETTINGS_TAB_ID) store.splitTab(activeId, 'down');
           break;
         case 'focus-other-pane':
           if (store.split) store.focusPane(store.split.activePane === 0 ? 1 : 0);
@@ -3306,17 +3473,18 @@ export const useAppStore = create<AppStore>((set, get, api) => {
           }
           break;
         case 'save':
-          if (activeId) void store.save(activeId);
+          if (activeId && activeId !== SETTINGS_TAB_ID) void store.save(activeId);
           break;
         case 'save-as':
-          if (activeId) void store.saveAs(activeId);
+          if (activeId && activeId !== SETTINGS_TAB_ID) void store.saveAs(activeId);
           break;
         case 'save-all':
           void store.saveAll();
           break;
         case 'close-tab': {
           const activePane = getPaneStates(store)[getActivePaneIndex(store)];
-          if (activeId) store.requestClose(activeId);
+          if (activeId === SETTINGS_TAB_ID) store.closeSettings(getActivePaneIndex(store));
+          else if (activeId) store.requestClose(activeId);
           else if (activePane?.welcomeTabOpen) store.closeWelcome(getActivePaneIndex(store));
           else if (store.split) store.closePane(store.split.activePane);
           break;

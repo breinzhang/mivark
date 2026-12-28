@@ -92,8 +92,8 @@ export function ProjectSyncMenu({ root }: { root: string }) {
   }
   function editIgnore() {
     toggle(false);
-    useSyncStore.setState({ rulesProject: root });
-    useAppStore.setState({ settingsOpen: true });
+    useSyncStore.getState().requestRules(root);
+    useAppStore.getState().openSettings('sync');
   }
   return (
     <>

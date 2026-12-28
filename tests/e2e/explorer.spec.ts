@@ -22,13 +22,13 @@ test('hidden entries are shown by default and the setting persists', async ({ pa
   const hiddenEntries = [row('.root.md'), row('.hidden-folder'), row('.nested.md')];
   for (const entry of hiddenEntries) await expect(entry).toBeVisible();
 
-  const settings = page.getByRole('dialog', { name: '设置' });
+  const settings = page.getByTestId('settings-page');
   const checkbox = settings.getByRole('checkbox', { name: '显示隐藏文件和文件夹' });
-  const done = settings.getByRole('button', { name: '完成' });
+  const closeSettings = page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' });
   await page.keyboard.press('ControlOrMeta+,');
   await expect(checkbox).toBeChecked();
   await checkbox.uncheck();
-  await done.click();
+  await closeSettings.click();
   for (const entry of hiddenEntries) await expect(entry).toHaveCount(0);
   await expect(row('visible.md')).toBeVisible();
 
@@ -40,7 +40,7 @@ test('hidden entries are shown by default and the setting persists', async ({ pa
   await page.keyboard.press('ControlOrMeta+,');
   await expect(checkbox).not.toBeChecked();
   await checkbox.check();
-  await done.click();
+  await closeSettings.click();
   for (const entry of hiddenEntries) await expect(entry).toBeVisible();
 });
 

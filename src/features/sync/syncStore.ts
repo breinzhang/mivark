@@ -11,6 +11,7 @@ import type {
 
 export interface SyncStore {
   rulesProject: string | null;
+  openRuleRoots: Record<string, boolean>;
   config: SyncConfigView | null;
   /** By project root. */
   statuses: Record<string, ProjectSyncStatus>;
@@ -25,10 +26,14 @@ export interface SyncStore {
   setConfirm: (request: SyncConfirmRequest) => void;
   clearConfirm: (jobId: string) => void;
   refreshConfirms: () => Promise<void>;
+  toggleRuleRoot: (root: string) => void;
+  requestRules: (root: string) => void;
+  clearOpenRuleRoots: () => void;
 }
 
 export const useSyncStore = create<SyncStore>((set, get) => ({
   rulesProject: null,
+  openRuleRoots: {},
   config: null,
   statuses: {},
   pendingConfirm: null,
@@ -114,6 +119,16 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
       return { pendingConfirms, pendingConfirm: pendingConfirms[0] ?? null };
     });
   },
+  toggleRuleRoot: (root) =>
+    set((state) => ({
+      openRuleRoots: { ...state.openRuleRoots, [root]: !state.openRuleRoots[root] },
+    })),
+  requestRules: (root) =>
+    set((state) => ({
+      rulesProject: root,
+      openRuleRoots: { ...state.openRuleRoots, [root]: true },
+    })),
+  clearOpenRuleRoots: () => set({ openRuleRoots: {}, rulesProject: null }),
 }));
 
 export function shouldShowConfirm(request: SyncConfirmRequest | null, root: string | null) {

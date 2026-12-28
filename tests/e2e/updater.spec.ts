@@ -121,8 +121,10 @@ test('the software update setting stops an automatic download and persists acros
       },
     },
   });
-  const openSettings = () =>
-    page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  const openSettings = async () => {
+    await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+    await page.getByTestId('settings-page').getByRole('button', { name: '软件更新' }).click();
+  };
   const toggle = page
     .getByRole('group', { name: '软件更新' })
     .getByRole('switch', { name: '自动检查并下载更新' });
@@ -297,6 +299,7 @@ test('applies a custom mirror, reports GitHub fallback, and guides portable user
   await page.goto('/');
   await page.waitForFunction(() => '__mivark' in window);
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  await page.getByTestId('settings-page').getByRole('button', { name: '软件更新' }).click();
   const updates = page.getByRole('group', { name: '软件更新' });
   const source = updates.getByRole('combobox', { name: '更新源', exact: true });
   const check = updates.getByRole('button', { name: '立即检查更新' });

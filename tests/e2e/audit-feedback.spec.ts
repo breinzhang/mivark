@@ -13,13 +13,24 @@ const ready = async (page: Page) => {
 const open = (page: Page, path: string) =>
   page.evaluate((p) => (window as unknown as Harness).__mivark.openPaths([p]), path);
 
-test('settings and About open through menu actions; no gear remains', async ({ page }) => {
+test('settings open as a tab via StatusBar gear and menu; About remains a modal', async ({
+  page,
+}) => {
   await installMockIpc(page, { files: {} });
   await ready(page);
-  await expect(page.getByRole('button', { name: '设置', exact: true })).toHaveCount(0);
-  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  const gear = page.getByTestId('status-settings-button');
+  await expect(gear).toBeVisible();
+  const statusLeftFirst = page.getByTestId('status-bar').locator('.status-left > button').first();
+  await expect(statusLeftFirst).toHaveAttribute('data-testid', 'status-settings-button');
+  await gear.click();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
   await expect(page.getByLabel('字体大小', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '完成' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' }).click();
+  await expect(page.getByTestId('settings-page')).toHaveCount(0);
+
+  await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('settings'));
+  await expect(page.getByTestId('settings-page')).toBeVisible();
+  await page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' }).click();
   await page.evaluate(() => (window as unknown as Harness).__mivark.runMenuAction('about'));
   await expect(page.getByTestId('modal-about')).toContainText(/Mivark \d+\.\d+\.\d+/);
   await page.getByRole('button', { name: '好', exact: true }).click();
