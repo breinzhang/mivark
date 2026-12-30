@@ -5388,7 +5388,9 @@
   :is(ul, ol) {
     --list-marker-gap: 0.45em;
     --list-marker-chars: 0;
-    --list-indent: max(40px, calc(max(4, var(--list-marker-chars)) * 1ch + var(--list-marker-gap)));
+    --list-indent: calc(
+      0.35em + max(12px, 1.3em, var(--list-marker-chars) * 1ch) + var(--list-marker-gap)
+    );
     margin: 1em 0;
   }
 
@@ -5494,6 +5496,10 @@ html[data-theme-scheme='light']
       --list-item-spacing: 1em;
     }
 
+    &:has(> .milkdown-list-item-block > .list-item > .label-wrapper > input) {
+      --list-item-spacing: 0;
+    }
+
     > .milkdown-list-item-block + .milkdown-list-item-block {
       margin-block-start: var(--list-item-spacing);
     }
@@ -5570,15 +5576,24 @@ html[data-theme-scheme='light']
 }
 
 .mivark-rich-editor .milkdown .milkdown-list-item-block > .list-item {
-  /* Keep the row's box at the text edge so WebKit can select through the last
-     line when a drag ends in the gutter between lists. */
+  /* WebKit needs the row box to start at the text edge for gutter selection. */
   display: block;
   margin-inline-start: var(--list-indent);
 
+  &[data-label] {
+    margin-inline-start: calc(
+      0.5em + (var(--list-marker-chars) - 1) * 1ch + var(--list-marker-gap)
+    );
+  }
+
+  &[data-label='•'] {
+    margin-inline-start: calc(0.65em + var(--list-marker-gap));
+  }
+
   > .label-wrapper {
+    inset-inline-start: calc(0.35em - var(--list-indent));
     position: absolute;
     inset-block-start: 0;
-    inset-inline-end: calc(100% + var(--list-marker-gap));
     block-size: 1lh;
     inline-size: max-content;
     -webkit-user-select: none;

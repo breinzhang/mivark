@@ -337,6 +337,7 @@
   "markdownPagedHeadingUnavailable": "Heading navigation is unavailable in paged previews.",
   "richInitFailed": "Could not initialize the rich text editor: {error}",
   "richInitializing": "Starting rich text editor…",
+  "clearFormat": "Clear all formatting",
   "editParagraphDrag": "Edit paragraph. Hold to drag.",
   "editParagraph": "Edit paragraph",
   "imageSupportedFormats": "Choose a PNG, JPEG, GIF, WebP, or BMP image.",

@@ -7,25 +7,41 @@ interface Block {
   pos: number;
   node: MarkdownNode;
   element: HTMLElement;
+  cursor: number;
+  left: number;
 }
 
 function hoveredBlock(view: EditorView, target: EventTarget | null): Block | null {
   if (!(target instanceof Element)) return null;
-  const element = target.closest('p, h1, h2, h3, h4, h5, h6');
-  if (!(element instanceof HTMLElement) || element.parentElement !== view.dom) return null;
+  const element =
+    target.closest('p, h1, h2, h3, h4, h5, h6') ??
+    target.closest('.milkdown-list-item-block')?.querySelector('p,h1,h2,h3,h4,h5,h6');
+  if (!(element instanceof HTMLElement) || !view.dom.contains(element)) return null;
   const position = view.state.doc.resolve(view.posAtDOM(element, 0));
-  const pos = position.depth ? position.before(1) : position.pos;
+  const inList = position.node(-1).type.name === 'list_item';
+  if (!inList && position.depth !== 1) return null;
+  const pos = inList ? position.before(-1) : position.before();
   const node = view.state.doc.nodeAt(pos);
-  return node?.isTextblock ? { pos, node, element } : null;
+  const container = inList ? view.nodeDOM(pos) : element;
+  if (!node || !(container instanceof HTMLElement)) return null;
+  return {
+    pos,
+    node,
+    element,
+    cursor: position.start(),
+    left: container.getBoundingClientRect().left,
+  };
 }
 
-function dropTarget(view: EditorView, y: number) {
+function dropTarget(view: EditorView, y: number, item: boolean) {
   const editor = view.dom.getBoundingClientRect();
   const hit = view.posAtCoords({ left: editor.left + editor.width / 2, top: y });
   if (!hit) return null;
   const { doc } = view.state;
   const position = doc.resolve(hit.pos);
-  const pos = position.depth ? position.before(1) : position.pos;
+  let depth = position.depth;
+  while (depth > 1 && (!item || position.node(depth).type.name !== 'list_item')) depth--;
+  const pos = depth ? position.before(depth) : position.pos;
   const node = doc.nodeAt(pos);
   const element = view.nodeDOM(pos);
   if (!node || !(element instanceof HTMLElement)) {
@@ -87,7 +103,7 @@ export function blockEditPlugin(
           gesture.started = true;
           suppressClick = true;
           button.dataset.dragging = '';
-          const target = dropTarget(view, event.clientY);
+          const target = dropTarget(view, event.clientY, active.node.type.name === 'list_item');
           guide.hidden =
             !target ||
             (target.pos >= active.pos && target.pos <= active.pos + active.node.nodeSize);
@@ -106,7 +122,7 @@ export function blockEditPlugin(
           return;
         }
         const rect = block.element.getBoundingClientRect();
-        button.style.left = `${rect.left - origin.left - 30}px`;
+        button.style.left = `${block.left - origin.left - 30}px`;
         button.style.top = `${rect.top - origin.top}px`;
         active = block;
         button.hidden = false;
@@ -130,12 +146,34 @@ export function blockEditPlugin(
         if (!active || !canEdit() || view.state.doc.nodeAt(active.pos) !== active.node) return;
         const scroller = host.parentElement?.getBoundingClientRect();
         if (scroller && (event.clientY < scroller.top || event.clientY > scroller.bottom)) return;
-        const target = dropTarget(view, event.clientY);
+        const target = dropTarget(view, event.clientY, active.node.type.name === 'list_item');
         const end = active.pos + active.node.nodeSize;
         if (!target || (target.pos >= active.pos && target.pos <= end)) return;
-        const transaction = view.state.tr.delete(active.pos, end);
+        const source = view.state.doc.resolve(active.pos);
+        const item = active.node.type.name === 'list_item';
+        const onlyItem = item && source.parent.childCount === 1;
+        const transaction = onlyItem
+          ? view.state.tr.delete(source.before(), source.after())
+          : view.state.tr.delete(active.pos, end);
         const position = transaction.mapping.map(target.pos);
-        transaction.insert(position, active.node);
+        let moved = active.node;
+        if (item) {
+          const destination = transaction.doc.resolve(position).parent;
+          if (destination.type.name === 'bullet_list' || destination.type.name === 'ordered_list') {
+            const ordered = destination.type.name === 'ordered_list';
+            moved = moved.type.create(
+              {
+                ...moved.attrs,
+                listType: ordered ? 'ordered' : 'bullet',
+                label: ordered ? '1.' : '•',
+              },
+              moved.content,
+            );
+          } else {
+            moved = source.parent.type.create(source.parent.attrs, moved);
+          }
+        }
+        transaction.insert(position, moved);
         transaction.setSelection(TextSelection.near(transaction.doc.resolve(position + 1)));
         view.dispatch(transaction);
         view.focus();
@@ -148,7 +186,7 @@ export function blockEditPlugin(
         if (!active || !canEdit() || view.state.doc.nodeAt(active.pos) !== active.node) return;
         const { doc } = view.state;
         view.focus();
-        view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, active.pos + 1)));
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, active.cursor)));
         hide();
         openCommands();
       });

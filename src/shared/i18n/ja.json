@@ -337,6 +337,7 @@
   "markdownPagedHeadingUnavailable": "ページ表示では見出しへ移動できません。",
   "richInitFailed": "リッチテキストエディターを初期化できませんでした：{error}",
   "richInitializing": "リッチテキストエディターを起動中…",
+  "clearFormat": "すべての書式をクリア",
   "editParagraphDrag": "段落を編集。長押しでドラッグできます。",
   "editParagraph": "段落を編集",
   "imageSupportedFormats": "PNG、JPEG、GIF、WebP、BMP の画像を選んでください。",

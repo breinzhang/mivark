@@ -1,3 +1,4 @@
+import { clearFormatPath, clearSelectedMarks } from './rowFormat';
 import { subscribeLocale } from '../../shared/i18n/locale';
 import type { MessageKey } from '../../shared/i18n/messages';
 import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
@@ -402,6 +403,16 @@ export class RichMarkdownAdapter implements RichMarkdownAdapterLike {
             });
             const linkItem = byKey.get('link');
             if (linkItem) unified.addItem('link', linkItem);
+            unified.addItem('clear-format', {
+              icon: svgIcon(clearFormatPath),
+              label: t('clearFormat'),
+              active: () => false,
+              onRun: (ctx) => {
+                const view = ctx.get(editorViewCtx);
+                view.dispatch(clearSelectedMarks(view.state));
+                view.focus();
+              },
+            });
           },
         },
         [Crepe.Feature.ImageBlock]: { onUpload: uploadImage },

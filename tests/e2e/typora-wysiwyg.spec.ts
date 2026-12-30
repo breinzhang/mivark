@@ -364,15 +364,16 @@ test('WYSIWYG matches the reader typography and remains editable', async ({ page
         .map((block) => {
           const style = getComputedStyle(block);
           const box = block.getBoundingClientRect();
+          const parent = block.closest('li')?.getBoundingClientRect() ?? origin;
           return {
             tag: block.tagName,
             fontSize: style.fontSize,
             fontWeight: style.fontWeight,
             lineHeight: style.lineHeight,
-            width: Math.round(box.width),
+            right: Math.round(parent.right - box.right),
             height: Math.round(box.height),
             top: Math.round(box.top - origin.top),
-            left: Math.round(box.left - origin.left),
+            left: Math.round(box.left - parent.left),
           };
         });
     });
@@ -574,7 +575,7 @@ test('double-clicking and vertically dragging bullet, ordered, and task items ne
   await expect(checkbox).toBeChecked();
 });
 
-test('bullet, ordered and task markers share the same alignment as the font scales', async ({
+test('bullet and ordered marker gaps scale with the font without changing task alignment', async ({
   page,
 }) => {
   await page.goto('/');
@@ -626,11 +627,18 @@ test('bullet, ordered and task markers share the same alignment as the font scal
     expect(marker).toEqual({ content: '"999."', whiteSpace: 'nowrap' });
     const orderedLeft = (await orderedItem.boundingBox())!.x;
     expect((await nextOrderedItem.boundingBox())!.x).toBeCloseTo(orderedLeft, 0);
-    expect((await bullet.boundingBox())!.x).toBeCloseTo((await paragraph.boundingBox())!.x, 0);
-    const markerGap =
-      parseFloat(await bullet.evaluate((element) => getComputedStyle(element, '::before').right)) -
-      (await bullet.boundingBox())!.width;
-    expect((await paragraph.boundingBox())!.x - box.x - box.width).toBeCloseTo(markerGap, 0);
+    for (const item of [bullet, orderedItem, nextOrderedItem]) {
+      const gap = await item.evaluate((el) => {
+        const marker = getComputedStyle(el, '::before');
+        return parseFloat(marker.right) - el.getBoundingClientRect().width;
+      });
+      expect(gap).toBeCloseTo(0.45 * fontSize, 0);
+    }
+    expect(box.x).toBeCloseTo(
+      (await task.evaluate((el) => el.closest('ul')!.getBoundingClientRect().left)) +
+        0.35 * fontSize,
+      0,
+    );
   }
 });
 
@@ -1221,7 +1229,7 @@ test('selection toolbar supports underline and blockquote without dividers, keep
   await expect(toolbar.getByRole('button', { name: '行内公式' })).toHaveCount(0);
 
   const buttons = toolbar.locator('> button');
-  await expect(buttons).toHaveCount(7);
+  await expect(buttons).toHaveCount(8);
   await expect(buttons.nth(3)).toHaveAccessibleName('下划线');
   await expect(buttons.nth(5)).toHaveAccessibleName('引用');
 

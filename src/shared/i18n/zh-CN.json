@@ -337,6 +337,7 @@
   "markdownPagedHeadingUnavailable": "分页预览不支持 Markdown 标题跳转。",
   "richInitFailed": "富文本初始化失败:{error}",
   "richInitializing": "正在初始化富文本编辑器…",
+  "clearFormat": "清除所有格式",
   "editParagraphDrag": "编辑段落，按住可拖动",
   "editParagraph": "编辑段落",
   "imageSupportedFormats": "请选择 PNG、JPEG、GIF、WebP 或 BMP 图片。",

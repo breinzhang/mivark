@@ -1,3 +1,4 @@
+import { clearFormatPath, formatRow } from './rowFormat';
 import { pickFileLink } from './richFileLinks';
 import { subscribeLocale, t } from '../../shared/i18n/locale';
 // Typora-style slash command menu (user goal 2026-11-04): typing "/" at the
@@ -447,7 +448,21 @@ class MivarkSlashView implements SlashMenuHandle {
   };
 
   private render(): void {
-    this.filtered = filterSlashItems(this.items, this.filter);
+    if (this.blockMenu) {
+      const clear: SlashMenuItem = {
+        key: 'clear-format',
+        label: t('clearFormat'),
+        keywords: [],
+        icon: icon(clearFormatPath),
+        onRun: () => {
+          const tr = formatRow(this.view.state, 'clear-format');
+          if (tr) this.view.dispatch(tr);
+        },
+      };
+      this.filtered = [clear, ...this.items];
+    } else {
+      this.filtered = filterSlashItems(this.items, this.filter);
+    }
     this.hover = Math.min(this.hover, Math.max(this.filtered.length - 1, 0));
     this.content.replaceChildren();
     if (this.filtered.length === 0) {
@@ -538,7 +553,10 @@ class MivarkSlashView implements SlashMenuHandle {
     if (!this.isViewActive()) return;
     // A command needs the original block or a deletable "/command" range.
     if (fromBlock ? !validBlock : !this.clearSlashText()) return;
-    item.onRun(this.ctx);
+    const tr =
+      fromBlock && item.key !== 'clear-format' ? formatRow(this.view.state, item.key) : null;
+    if (tr) this.view.dispatch(tr);
+    else item.onRun(this.ctx);
   }
 }
 
