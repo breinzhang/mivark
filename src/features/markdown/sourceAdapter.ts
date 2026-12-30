@@ -4,13 +4,20 @@ import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
 import { captureEditorScroll } from '../../documents/editorRegistry';
 // SourceMarkdownAdapter over CodeMirror 6 (04-INTERFACES §3).
 import { Compartment, EditorState, StateEffect, type Extension } from '@codemirror/state';
-import { EditorView, keymap, drawSelection, highlightActiveLine } from '@codemirror/view';
+import {
+  EditorView,
+  keymap,
+  drawSelection,
+  highlightActiveLine,
+  rectangularSelection,
+} from '@codemirror/view';
 import {
   defaultKeymap,
   history,
   historyKeymap,
   indentWithTab,
   isolateHistory,
+  selectLine,
 } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import {
@@ -57,6 +64,8 @@ export interface SourceMarkdownAdapterLike extends MarkdownHeadingTarget {
 }
 
 export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
+  constructor(private readonly sourceMode: boolean) {}
+
   private view: EditorView | null = null;
   private captureScroll?: () => StateEffect<unknown> | undefined;
   private cbs: Array<(text: string) => void> = [];
@@ -85,6 +94,18 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
       indentOnInput(),
       history(),
       drawSelection(),
+      this.sourceMode
+        ? [
+            EditorState.allowMultipleSelections.of(true),
+            EditorView.clickAddsSelectionRange.of(
+              (event) => event.altKey && !event.shiftKey && event.button === 0,
+            ),
+            rectangularSelection({
+              eventFilter: (event) => event.altKey && event.shiftKey && event.button === 0,
+            }),
+            keymap.of([{ key: 'Mod-l', run: selectLine }]),
+          ]
+        : [],
       EditorView.lineWrapping,
       mivarkCodeMirror,
       localizedCodeMirror('sourceEditor'),
@@ -110,7 +131,10 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
     const selection = anchor === undefined ? undefined : { anchor: Math.min(anchor, text.length) };
     // Reconfigure the same state to retain undo history and selection when the text matches.
     const state = reuse
-      ? reuseState.update({ effects: StateEffect.reconfigure.of(extensions) }).state
+      ? reuseState.update({
+          selection: this.sourceMode ? undefined : reuseState.selection.asSingle(),
+          effects: StateEffect.reconfigure.of(extensions),
+        }).state
       : EditorState.create({ doc: text, extensions, selection });
     const scrollTo = reuse
       ? viewState?.scrollSnapshot
@@ -221,6 +245,6 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   }
 }
 
-export function createSourceMarkdownAdapter(): SourceMarkdownAdapterLike {
-  return new SourceMarkdownAdapter();
+export function createSourceMarkdownAdapter(sourceMode: boolean): SourceMarkdownAdapterLike {
+  return new SourceMarkdownAdapter(sourceMode);
 }

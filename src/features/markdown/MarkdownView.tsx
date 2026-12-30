@@ -94,7 +94,12 @@ export function MarkdownView({ doc }: { doc: DocRecord }): React.ReactElement {
   // Search targets are registered against the editor’s mounted mode.
   const sourceEditor = showSource ? (
     <Suspense key={`source-${mode}`} fallback={loading}>
-      <SourceEditor docId={id} text={canonicalText} headingTarget={setSource} />
+      <SourceEditor
+        sourceMode={mode === 'source'}
+        docId={id}
+        text={canonicalText}
+        headingTarget={setSource}
+      />
     </Suspense>
   ) : null;
   return (

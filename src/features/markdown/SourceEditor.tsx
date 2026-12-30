@@ -24,11 +24,12 @@ import { registerSearchTarget, staysInSearchScope } from '../search/searchRoutin
  * scroll survive mode/tab switches via the editor-state cache (R13).
  */
 export default function SourceEditor(props: {
+  sourceMode: boolean;
   docId: string;
   text: string;
   headingTarget(target: MarkdownHeadingTarget | null): void;
 }): React.ReactElement {
-  const { docId, text, headingTarget } = props;
+  const { docId, text, headingTarget, sourceMode } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<SourceMarkdownAdapterLike | null>(null);
   const viewState = useRef<SourceViewState | undefined>(undefined);
@@ -46,7 +47,7 @@ export default function SourceEditor(props: {
     const host = hostRef.current;
     if (!host) return;
     const scope = host.closest<HTMLElement>('[data-search-scope]')?.dataset.searchScope;
-    const adapter = createSourceMarkdownAdapter();
+    const adapter = createSourceMarkdownAdapter(sourceMode);
     const unregisterSearch = registerSearchTarget(
       host,
       (replace) => adapter.openSearch(replace),
@@ -118,7 +119,7 @@ export default function SourceEditor(props: {
       unregisterSearch();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount exactly once per key
-  }, [docId, headingTarget]);
+  }, [docId, headingTarget, sourceMode]);
 
   return <div className="source-editor-wrap" data-search-pane="source" ref={hostRef} />;
 }
