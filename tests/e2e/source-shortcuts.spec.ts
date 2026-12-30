@@ -108,11 +108,11 @@ test('source line commands and keyboard multi-cursor editing', async ({ page }, 
   await page.keyboard.press('Escape');
   await click(3);
   await page.keyboard.press(mod + '+d');
-  await page.keyboard.press(mod + '+Shift+l');
+  await page.keyboard.press(mod + '+Shift+KeyL');
   await page.keyboard.type('Beta');
   await expect(lines).toHaveText(['# Release notes', '', 'Alpha', 'Beta', 'Beta', 'Delta']);
   await page.keyboard.press('Escape');
-  await page.keyboard.press(mod + '+Shift+k');
+  await page.keyboard.press(mod + '+Shift+KeyK');
   await expect(lines).toHaveText(['# Release notes', '', 'Alpha', 'Beta', 'Delta']);
   await page.keyboard.press('Alt+Shift+ArrowUp');
   await page.keyboard.press('Alt+ArrowUp');
