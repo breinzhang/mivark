@@ -6,6 +6,17 @@ import { tags as t } from '@lezer/highlight';
 
 export const mivarkCmTheme = EditorView.theme({
   '&': { color: 'var(--fg)', backgroundColor: 'var(--bg)' },
+  '.cm-panels-bottom:has(.cm-vim-panel)': {
+    backgroundColor: 'var(--bg)',
+    color: 'var(--fg)',
+    borderTop: '1px solid var(--border)',
+  },
+  '.cm-vim-panel': {
+    fontFamily: 'var(--document-code-font)',
+    fontSize: '12px',
+    lineHeight: '24px',
+  },
+  '.cm-vim-panel input': { color: 'inherit' },
   '.cm-content': { caretColor: 'var(--fg)', lineHeight: '1.6', padding: '12px 0' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)', borderLeftWidth: '1.8px' },
   '.cm-activeLine': { backgroundColor: 'var(--cm-active-line)' },

@@ -201,3 +201,87 @@ test('selection alone preserves clean Markdown through every mode and closes wit
   await expect(page.getByTestId('tab')).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
+
+test('Vim normal, insert and visual commands edit the canonical source', async ({ page }, info) => {
+  const { lines, click } = await openSource(page);
+  const toggle = page.getByTestId('vim-toggle');
+  const status = page.locator('.cm-vim-panel');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(
+    page.locator('[data-testid="vim-toggle"] + [data-testid="markdown-print"]'),
+  ).toBeVisible();
+  await click(2);
+  await toggle.click();
+  await expect(status).toContainText('NORMAL');
+  await page.keyboard.type('j0');
+  await expect(lines.nth(3)).toHaveClass(/cm-activeLine/);
+  await capture(page, info, 'vim-normal');
+  await page.keyboard.type('iNew ');
+  await expect(status).toContainText('INSERT');
+  await expect(lines.nth(3)).toHaveText('New Bravo');
+  await capture(page, info, 'vim-insert');
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('0v3l');
+  await expect(status).toContainText('VISUAL');
+  await expect(page.locator('.cm-selectionBackground').first()).toBeVisible();
+  await capture(page, info, 'vim-visual');
+  await page.keyboard.press('d');
+  await expect(status).toContainText('NORMAL');
+  await expect(lines.nth(3)).toHaveText('Bravo');
+  await page.keyboard.press('u');
+  await expect(lines.nth(3)).toHaveText('New Bravo');
+  await page.keyboard.press('Control+r');
+  await expect(lines.nth(3)).toHaveText('Bravo');
+  await page.keyboard.type('yyp');
+  await expect(lines).toHaveText(['# Release notes', '', 'Alpha', 'Bravo', 'Bravo', 'Delta']);
+  await page.keyboard.type('dd');
+  await expect(lines).toHaveText(original.split('\n'));
+  await toggle.click();
+  await expect(status).toHaveCount(0);
+  await page.keyboard.press(mod + '+z');
+  await expect(lines).toHaveText(['# Release notes', '', 'Alpha', 'Bravo', 'Bravo', 'Delta']);
+  await click(4);
+  await page.keyboard.type('i');
+  await expect(lines.nth(4)).toHaveText('iBravo');
+});
+
+test('Vim settings persist, mirror the toolbar and leave split editing unchanged', async ({
+  page,
+}, info) => {
+  const { click, lines } = await openSource(page);
+  const toggle = page.getByTestId('vim-toggle');
+  const toolbar = page.getByTestId('mode-switch');
+  const closeSettings = page
+    .getByTestId('tab-settings')
+    .getByRole('button', { name: /关闭 设置|Close Settings/ });
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await toolbar.screenshot({ path: info.outputPath('vim-toolbar-off.png') });
+  await page.keyboard.press('Control+,');
+  const setting = page.getByRole('checkbox', { name: /Vim/ });
+  await expect(setting).not.toBeChecked();
+  await page.screenshot({ path: info.outputPath('vim-settings-default.png') });
+  await closeSettings.click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toolbar.screenshot({ path: info.outputPath('vim-toolbar-on.png') });
+  await page.keyboard.press('Control+,');
+  await expect(setting).toBeChecked();
+  await info.attach('vim-settings', {
+    body: await page.screenshot({ path: info.outputPath('vim-settings.png') }),
+    contentType: 'image/png',
+  });
+  await setting.uncheck();
+  await closeSettings.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Control+,');
+  await setting.check();
+  await openSource(page);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.cm-vim-panel')).toContainText('NORMAL');
+  await page.getByTestId('mode-split').click();
+  await expect(toggle).toHaveCount(0);
+  await expect(page.locator('.cm-vim-panel')).toHaveCount(0);
+  await click(2);
+  await page.keyboard.type('dd');
+  await expect(lines.nth(2)).toHaveText('ddAlpha');
+});

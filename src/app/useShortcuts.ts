@@ -65,6 +65,17 @@ export function useShortcuts(): void {
         }
         return;
       }
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.target instanceof Element &&
+        ((['f', 'n', 'p'].includes(key) && e.target.closest('.cm-vimMode .cm-content')) ||
+          (['o', 'w'].includes(key) &&
+            e.target.closest('.cm-editor:has(.cm-vim-panel) .cm-content')))
+      )
+        return;
       if (customWindowsChrome && !mod && !e.altKey && !e.shiftKey && key === 'f11') {
         if (e.isComposing) return;
         e.preventDefault();

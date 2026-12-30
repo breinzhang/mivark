@@ -3,7 +3,8 @@ import { revealTextLocation } from '../search/folderSearchNavigation';
 import { localizedCodeMirror } from '../../shared/i18n/codeMirror';
 import { captureEditorScroll } from '../../documents/editorRegistry';
 // SourceMarkdownAdapter over CodeMirror 6 (04-INTERFACES §3).
-import { Compartment, EditorState, StateEffect, type Extension } from '@codemirror/state';
+import { CodeMirror, vim } from '@replit/codemirror-vim';
+import { Facet, Compartment, EditorState, StateEffect, type Extension } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -40,6 +41,9 @@ import type { MarkdownHeading, MarkdownHeadingTarget } from './headings';
 import { mivarkCodeMirror } from '../../shared/cmTheme';
 import { selectableLineNumbers } from '../../shared/cmLineNumbers';
 
+const vimSave = Facet.define<() => void>();
+CodeMirror.commands.save = (cm: CodeMirror) => cm.cm6.state.facet(vimSave)[0]?.();
+
 export interface SourceViewState {
   anchor?: number;
   scrollSnapshot?: StateEffect<unknown>;
@@ -59,6 +63,7 @@ export interface SourceMarkdownAdapterLike extends MarkdownHeadingTarget {
   openSearch(replace: boolean): void;
   closeSearch(): void;
   dispose(): void;
+  setVim(on: boolean, save: () => void): void;
   setLineNumbers(on: boolean): void;
   isDirtySinceMount(): boolean;
 }
@@ -72,6 +77,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
   private el: HTMLElement | null = null;
   private initialText = '';
   private lineNumbersOn = true;
+  private readonly vimComp = new Compartment();
   private readonly lineNumComp = new Compartment();
 
   mount(
@@ -87,6 +93,7 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
     el.appendChild(host);
 
     const extensions: Extension[] = [
+      this.vimComp.of([]),
       this.lineNumComp.of(this.lineNumbersOn ? selectableLineNumbers : []),
       highlightActiveLine(),
       highlightSelectionMatches(),
@@ -198,6 +205,13 @@ export class SourceMarkdownAdapter implements SourceMarkdownAdapterLike {
 
   focus(): void {
     this.view?.focus();
+  }
+
+  setVim(on: boolean, save: () => void): void {
+    if (!this.sourceMode || !this.view) return;
+    this.view.dispatch({
+      effects: this.vimComp.reconfigure(on ? [vim({ status: true }), vimSave.of(save)] : []),
+    });
   }
 
   setLineNumbers(on: boolean): void {

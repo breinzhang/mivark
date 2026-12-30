@@ -121,6 +121,7 @@
   "defaultFont": "Geist（内蔵・既定）",
   "monoFont": "Geist Mono（内蔵）",
   "fontSize": "フォントサイズ",
+  "vimMode": "Markdown ソースモードで Vim を有効にする",
   "autoSave": "編集可能なファイルを自動保存",
   "autoSaveDelayMs": "自動保存の待機時間（ミリ秒）",
   "autoSaveDelay": "自動保存の待機時間",

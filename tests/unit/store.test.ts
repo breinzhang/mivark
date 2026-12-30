@@ -1730,6 +1730,7 @@ describe('prefs', () => {
         maxReadingWidth: 800,
         fontFamily: '',
         fontSize: 16,
+        vimMode: false,
         autoSave: false,
         autoSaveDelay: 1500,
         showHiddenFiles: false,
@@ -1740,9 +1741,11 @@ describe('prefs', () => {
         autoUpdate: false,
       },
     });
-    useAppStore.getState().updatePrefs({ theme: 'dark' });
+    useAppStore.getState().updatePrefs({ theme: 'dark', vimMode: true });
     expect(useAppStore.getState().prefs.theme).toBe('dark');
     expect(localStorage.getItem('mivark.prefs')).toContain('"theme":"dark"');
+
+    expect(localStorage.getItem('mivark.prefs')).toContain('"vimMode":true');
 
     // Another window of the same origin writes prefs straight to localStorage;
     // the storage-event handler routes that through syncPrefsFromStorage.
@@ -1762,6 +1765,7 @@ describe('prefs', () => {
     useAppStore.getState().syncPrefsFromStorage();
     expect(useAppStore.getState().prefs).toMatchObject({
       theme: 'light',
+      vimMode: false,
       showHiddenFiles: true,
       showSelectionToolbar: true,
       showBlockEditButtons: true,

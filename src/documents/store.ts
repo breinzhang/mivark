@@ -95,6 +95,7 @@ export interface Prefs {
   recentFilesEnabled: boolean;
   fontFamily: string;
   fontSize: number;
+  vimMode: boolean;
   autoSave: boolean;
   autoSaveDelay: number;
   showHiddenFiles: boolean;
@@ -110,6 +111,7 @@ const DEFAULT_PREFS: Prefs = {
   recentFilesEnabled: true,
   fontFamily: '',
   fontSize: 16,
+  vimMode: false,
   autoSave: false,
   autoSaveDelay: 1500,
   showHiddenFiles: true,
@@ -144,6 +146,7 @@ function loadPrefs(): Prefs {
       return {
         ...DEFAULT_PREFS,
         ...stored,
+        vimMode: stored.vimMode === true,
         fontFamily: stored.fontFamily ?? '',
         theme: getTheme(stored.theme)?.id ?? preferredTheme,
         showHiddenFiles:

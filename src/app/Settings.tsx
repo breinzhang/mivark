@@ -212,6 +212,14 @@ export function SettingsView(): React.ReactElement {
                   <label className="settings-row settings-checkbox">
                     <input
                       type="checkbox"
+                      checked={prefs.vimMode}
+                      onChange={(e) => update({ vimMode: e.target.checked })}
+                    />
+                    {t('vimMode')}
+                  </label>
+                  <label className="settings-row settings-checkbox">
+                    <input
+                      type="checkbox"
                       checked={prefs.autoSave}
                       onChange={(e) => update({ autoSave: e.target.checked })}
                     />

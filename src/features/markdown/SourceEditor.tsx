@@ -33,6 +33,7 @@ export default function SourceEditor(props: {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<SourceMarkdownAdapterLike | null>(null);
   const viewState = useRef<SourceViewState | undefined>(undefined);
+  const vimMode = useAppStore((s) => s.prefs.vimMode);
   const applyEdit = useAppStore((s) => s.applyEdit);
 
   useLayoutEffect(
@@ -120,6 +121,10 @@ export default function SourceEditor(props: {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount exactly once per key
   }, [docId, headingTarget, sourceMode]);
+
+  useEffect(() => {
+    adapterRef.current?.setVim(vimMode, () => void useAppStore.getState().save(docId));
+  }, [docId, headingTarget, sourceMode, vimMode]);
 
   return <div className="source-editor-wrap" data-search-pane="source" ref={hostRef} />;
 }
