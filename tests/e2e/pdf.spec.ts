@@ -329,10 +329,10 @@ test('keeps the open PDF search and navigation localized when switching language
   await expect(search.getByText('无可搜索文字')).toBeVisible();
 
   await page.keyboard.press('Control+,');
-  const settings = page.getByRole('dialog');
+  const settings = page.getByTestId('settings-page');
   await settings.getByRole('button', { name: /^界面语言 / }).click();
   await settings.getByRole('radio', { name: 'English' }).click();
-  await settings.getByRole('button', { name: 'Done' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: 'Close Settings' }).click();
 
   await expect(pdf).toHaveAccessibleName('PDF viewer');
   await expect(search.getByRole('textbox', { name: 'Find' })).toHaveValue('draft');
@@ -342,7 +342,7 @@ test('keeps the open PDF search and navigation localized when switching language
   await page.keyboard.press('Control+,');
   await settings.getByRole('button', { name: /^Language / }).click();
   await settings.getByRole('radio', { name: '日本語' }).click();
-  await settings.getByRole('button', { name: '完了' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: '設定 を閉じる' }).click();
 
   await expect(search.getByRole('textbox', { name: '検索' })).toHaveValue('draft');
   await expect(search.getByText('検索できるテキストがありません')).toBeVisible();

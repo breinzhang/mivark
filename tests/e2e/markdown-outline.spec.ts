@@ -251,13 +251,13 @@ test('the open outline and fragment feedback follow the selected language', asyn
   ).toBeVisible();
 
   await page.keyboard.press('Control+,');
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^Language / }).click();
-  await dialog
+  const settings = page.getByTestId('settings-page');
+  await settings.getByRole('button', { name: /^Language / }).click();
+  await settings
     .getByRole('radiogroup', { name: 'Language' })
     .getByRole('radio', { name: '日本語' })
     .click();
-  await dialog.getByRole('button', { name: '完了' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: '設定 を閉じる' }).click();
 
   await expect(page.getByRole('button', { name: 'Markdown アウトライン' })).toHaveAttribute(
     'aria-expanded',

@@ -26,13 +26,14 @@ async function capture(page: Page, info: TestInfo, name: string) {
   });
 }
 
+const original = '# Release notes\n\nAlpha\nBravo\nDelta';
+
 async function openSource(page: Page) {
   await page.goto('/');
   await page.waitForFunction(() => '__mivark' in window);
-  await page.evaluate(() => {
-    const app = (window as unknown as Harness).__mivark;
-    app.openText('shortcuts.md', '# Release notes\n\nAlpha\nBravo\nDelta');
-  });
+  await page.evaluate((text) => {
+    (window as unknown as Harness).__mivark.openText('shortcuts.md', text);
+  }, original);
   await page.getByTestId('mode-source').click();
   const editor = page.locator('.mivark-source-editor');
   const lines = editor.locator('.cm-line');
@@ -121,4 +122,82 @@ test('source line commands and keyboard multi-cursor editing', async ({ page }, 
   await capture(page, info, 'line-edit');
   await page.keyboard.type('Start');
   await expect(lines).toHaveText(['# Release notes', '', 'StartAlpha', 'Beta', 'Delta']);
+});
+
+test('source restores independent carets across tabs and undoes a multi-cursor edit after switching modes', async ({
+  page,
+}) => {
+  const { click, cursors, lines } = await openSource(page);
+  await click(2);
+  await page.keyboard.press(mod + '+Alt+ArrowDown');
+  await expect(cursors).toHaveCount(2);
+  await page.evaluate(() => (window as unknown as Harness).__mivark.openText('other.md', 'Other'));
+  await page.getByTestId('mode-source').click();
+  await expect(lines).toHaveText(['Other']);
+  await expect(cursors).toHaveCount(1);
+  await page.getByRole('tab', { name: 'shortcuts.md' }).click();
+  await expect(cursors).toHaveCount(2);
+  const content = page.locator('.mivark-source-editor .cm-content');
+  await content.focus();
+  await page.keyboard.insertText('中');
+  await page.getByTestId('mode-split').click();
+  const edited = '# Release notes\n\n中Alpha\n中Bravo\nDelta';
+  const canonical = () =>
+    page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText);
+  await expect.poll(canonical).toBe(edited);
+  await expect(page.locator('.reader-scroll')).toContainText('中Bravo');
+  await expect(cursors).toHaveCount(1);
+  await content.focus();
+  await page.keyboard.press(mod + '+z');
+  await expect.poll(canonical).toBe(original);
+  await expect(cursors).toHaveCount(1);
+  await page.getByTestId('mode-source').click();
+  await content.focus();
+  await page.keyboard.press(mod === 'Meta' ? 'Meta+Shift+z' : 'Control+y');
+  await expect.poll(canonical).toBe(edited);
+  await page.getByRole('tab', { name: 'other.md' }).click();
+  await expect.poll(canonical).toBe('Other');
+  await expect(cursors).toHaveCount(1);
+});
+
+test('source line selection includes the line break only when one exists', async ({ page }) => {
+  const { lines, click } = await openSource(page);
+  const gutter = page.locator('.mivark-source-editor .cm-lineNumbers');
+  await gutter.getByText('2', { exact: true }).click();
+  await page.keyboard.insertText('正文');
+  await expect(lines).toHaveText(['# Release notes', '正文Alpha', 'Bravo', 'Delta']);
+  await click(3);
+  await page.keyboard.press(mod + '+l');
+  await page.keyboard.insertText('末尾');
+  await expect(lines).toHaveText(['# Release notes', '正文Alpha', 'Bravo', '末尾']);
+  await page.getByTestId('mode-read').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+    )
+    .toBe('# Release notes\n正文Alpha\nBravo\n末尾');
+});
+
+test('selection alone preserves clean Markdown through every mode and closes without prompting', async ({
+  page,
+}) => {
+  const { click, cursors } = await openSource(page);
+  await click(2);
+  await page.keyboard.press(mod + '+Alt+ArrowDown');
+  await expect(cursors).toHaveCount(2);
+  await page.keyboard.press(mod + '+l');
+  await expect(page.locator('.cm-selectionBackground').first()).toBeVisible();
+  for (const mode of ['split', 'read', 'wysiwyg', 'source']) {
+    const button = page.getByTestId('mode-' + mode);
+    await button.click();
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    if (mode === 'wysiwyg') await expect(page.locator('.ProseMirror')).toBeVisible();
+    await expect(page.getByTestId('tab')).toHaveAttribute('data-dirty', 'false');
+    expect(
+      await page.evaluate(() => (window as unknown as Harness).__mivark.docState().canonicalText),
+    ).toBe(original);
+  }
+  await page.getByTestId('tab-close').click();
+  await expect(page.getByTestId('tab')).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });

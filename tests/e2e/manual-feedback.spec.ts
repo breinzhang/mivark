@@ -439,7 +439,7 @@ test('settings persist font size and delayed autosave uses the save path', async
   await page.getByLabel('字体大小', { exact: true }).fill('20');
   await page.getByLabel('自动保存可编辑的文件').check();
   await page.getByLabel('自动保存延时', { exact: true }).fill('500');
-  await page.getByRole('button', { name: '完成' }).click();
+  await page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' }).click();
   await page.getByTestId('mode-source').click();
   expect(
     await page.locator('.cm-scroller').evaluate((el) => getComputedStyle(el).fontFamily),
@@ -478,11 +478,11 @@ test('settings auto-save writes named files only while enabled', async ({ page }
 
   await runAction('settings');
   const autoSave = page.getByLabel('自动保存可编辑的文件');
-  const done = page.getByRole('button', { name: '完成' });
+  const closeSettings = page.getByTestId('tab-settings').getByRole('button', { name: '关闭 设置' });
   await expect(autoSave).not.toBeChecked();
   await autoSave.check();
   await page.getByLabel('自动保存延时', { exact: true }).fill('500');
-  await done.click();
+  await closeSettings.click();
 
   await openPath(markdownPath);
   await page.getByTestId('mode-source').click();
@@ -516,7 +516,7 @@ test('settings auto-save writes named files only while enabled', async ({ page }
   await editor.fill('# Keep this edit local');
   await runAction('settings');
   await autoSave.uncheck();
-  await done.click();
+  await closeSettings.click();
   await page.clock.runFor(1000);
   expect(await writeCount(page)).toBe(3);
   expect(await diskText(page, markdownPath)).toBe('# Markdown draft');
